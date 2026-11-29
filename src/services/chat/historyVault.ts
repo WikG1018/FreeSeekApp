@@ -4,6 +4,7 @@ import { createId } from '../../utils/id.js'
 import { logEvent } from '../diagnostics/log.js'
 import * as db from './db.js'
 import { readJsonEntry } from './history/readJson.js'
+import { remapArchivedAttachments } from './history/nativeArchive.js'
 import { BackupError } from './history/errors.js'
 import { checkDiskOriginal, removeDiskOriginals } from './historyFiles.js'
 import {
@@ -12,7 +13,7 @@ import {
   type VaultStatus,
   type VaultOriginalEntry,
 } from './historyVaultNative.js'
-import { mapSessionFileIds, sessionOriginalIds } from './sessionData.js'
+import { sessionOriginalIds } from './sessionData.js'
 import type { Session } from './types.js'
 
 export { historyVaultAvailable }
@@ -626,7 +627,7 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
                     required.set(id, reserved.has(id) ? createId() : id)
                   }
                 }
-                await db.addStagingSession(mapSessionFileIds(session, (id) => required.get(id) ?? id))
+                await db.addStagingSession(remapArchivedAttachments(session, (id) => required.get(id) ?? id))
                 savedCount++
               }
               set({ processed: savedCount + kept })

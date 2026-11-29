@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { zipSync, strToU8 } from 'fflate'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { capturePortableSummary, runPortableSummaryCases, savePortableSummaryArchive } from './portable-summary-cases.mjs'
 
 const zip64Fixture = (entries) => {
   const archive = Buffer.from(zipSync(entries, { level: 0 }))
@@ -153,6 +154,7 @@ const branchBackup = (sessions, images = {}) => {
 }
 
 export const runImportCases = async ({ run }) => {
+  await runPortableSummaryCases(run)
   await run('merge import selects duplicate versions and keeps both sets of attachment bytes', async (page) => {
     const encoded = await page.evaluate(async () => {
       const a = window.__audit
@@ -896,7 +898,7 @@ export const runImportCases = async ({ run }) => {
   await run(
     'large native backup restores split parts and a missing part cannot replace history',
     async (page) => {
-      const result = await page.evaluate(async () => {
+      const result = await page.evaluate(async (capture) => {
         const a = window.__audit,
           f = a.fixtures,
           id = 'large-native'
@@ -963,14 +965,39 @@ export const runImportCases = async ({ run }) => {
           messages.at(-2).id,
           [f.assistant('alternative', 'Last alternative')]
         )
+        const inheritedRounds = a.compression.contextRounds(session.inherited.messages)
+        const rounds = a.compression.contextRounds(a.branches.getVisibleMessages(session), session.inherited)
+        const ownText = 'SPLIT OWN SUMMARY'.padEnd(120_000, '整')
+        const inheritedText = 'SPLIT INHERITED SUMMARY'.padEnd(90_000, '承')
+        const oldRecovered = 'History supplement for the original first turn'
+        session.contextSummary = {
+          ...a.compression.recentChatContext(rounds, undefined, rounds.length - 2),
+          text: ownText,
+          recentOnly: undefined,
+          supplements: [{
+            ranges: [{ start: 0, end: 1 }], text: oldRecovered,
+            firstAt: rounds[0][0].createdAt, lastAt: rounds[0][0].createdAt,
+          }],
+        }
+        session.inherited.contextSummary = {
+          ...a.compression.recentChatContext(inheritedRounds, undefined, 0),
+          text: inheritedText,
+          recentOnly: undefined,
+        }
+        session.compressionCheckpoint = {
+          scope: 'local-only', text: 'Unfinished summary', offset: 6,
+          segmentLimit: 256, outputTokens: 128, windowTokens: 4096,
+        }
         const original = new Blob(['original bytes'], { type: 'text/plain' })
         const zip = await a.exportArchive([session], async () => original)
+        if (capture) window.__portableSummaryArchive = zip
         const file = new File([zip], 'native-split.zip')
         const parts = []
-        let manifest
+        let manifest, head
         for await (const entry of a.readArchive(file)) {
           const blob = await a.readEntry(entry)
           if (entry.path === 'manifest.json') manifest = JSON.parse(await blob.text())
+          if (entry.path === 'freeseek/sessions/large-native.json') head = JSON.parse(await blob.text())
           if (entry.path !== 'freeseek/sessions/large-native/2.json')
             parts.push({ name: entry.path, blob })
         }
@@ -984,6 +1011,13 @@ export const runImportCases = async ({ run }) => {
         } catch (error) {
           rejected = error.key
         }
+        const legacyHeader = {
+          ...head, messages: session.messages,
+          inherited: { ...head.inherited, messages: session.inherited.messages },
+        }
+        delete legacyHeader.extendedContextSummaries.contextSummary.retainedContextDetails
+        const legacySummary = a.readNativeSession(legacyHeader).contextSummary
+        const legacyRaw = a.compression.uncompressedRounds(rounds, legacySummary)
         return {
           version: manifest.freeseek_backup_version,
           pieces: manifest.splitSessions[0].parts,
@@ -992,11 +1026,24 @@ export const runImportCases = async ({ run }) => {
           alternate: recovered.messages.at(-2).blocks.at(-1).text,
           inherited: recovered.inherited.messages[1].blocks[0].text,
           compression: recovered.compressionUsage[0].usage.output_tokens,
+          extendedHeader: head.extendedContextSummaries.version === 1 &&
+            head.extendedContextSummaries.contextSummary.text === ownText &&
+            head.extendedContextSummaries.inherited.text === inheritedText &&
+            !Object.hasOwn(head, 'contextSummary') && !Object.hasOwn(head.inherited, 'contextSummary') &&
+            !Object.hasOwn(head, 'compressionCheckpoint') && !Object.hasOwn(head, 'retainedCompressionCheckpoint'),
+          ownSummary: a.store.currentContextSummary(recovered)?.text === ownText,
+          recoveredSupplement: a.store.currentContextSummary(recovered)?.supplements?.[0].text === oldRecovered,
+          legacySupplementFallsBackToOriginal: Boolean(a.compression.applicableSummary(legacySummary, rounds)) &&
+            legacyRaw[0][0].id === 'iq' && legacyRaw[0][1].id === 'ia',
+          inheritedSummary: a.compression.applicableSummary(
+            recovered.inherited.contextSummary, a.compression.contextRounds(recovered.inherited.messages)
+          )?.text === inheritedText,
           original: await storedFile.text(),
           rejected,
           afterFailure: (await a.db.loadSession(id)).messages.length,
         }
-      })
+      }, capturePortableSummary)
+      await savePortableSummaryArchive(page, 'summary-split.zip')
       const { pieces, ...rest } = result
       assert.ok(pieces > 1)
       assert.deepEqual(rest, {
@@ -1006,6 +1053,11 @@ export const runImportCases = async ({ run }) => {
         alternate: 'Original answer 11999',
         inherited: 'Earlier output',
         compression: 80,
+        extendedHeader: true,
+        ownSummary: true,
+        recoveredSupplement: true,
+        legacySupplementFallsBackToOriginal: true,
+        inheritedSummary: true,
         original: 'original bytes',
         rejected: 'backupIncomplete',
         afterFailure: 24001,

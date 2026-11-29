@@ -196,6 +196,7 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
                 <ProviderConnectionPage
                   initial={connection}
                   onSaved={(id) => {
+                    setCatalog((previous) => previous?.id === id ? undefined : previous)
                     setConnectionId(id)
                     finish('providerModels')
                   }}

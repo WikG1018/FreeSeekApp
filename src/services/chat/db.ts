@@ -1,6 +1,13 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { toSessionSummary, type ChatMode, type Session, type SessionSummary } from './types.js'
+import {
+  toSessionSummary,
+  type ChatMode,
+  type CompressionCharge,
+  type CompressionCheckpoint,
+  type Session,
+  type SessionSummary,
+} from './types.js'
 import { sessionOriginalIds } from './sessionData.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { blobChunks, jsonBlob } from './history/jsonBlob.js'
@@ -30,6 +37,12 @@ export type StoredFile = {
   blob: Blob
 }
 type ArchivedFile = (StoredFile | { id: string; disk: DiskOriginal }) & { revision?: string }
+const originalRevision = (file?: ArchivedFile): string | null => {
+  if (!file) {
+    return null
+  }
+  return file.revision ?? ('disk' in file ? 'disk:' + file.disk.key : 'original-inline')
+}
 
 /** 文件引用留在摘要中，删除会话时通过索引判断原件是否仍被引用。 */
 type StoredSessionSummary = SessionSummary & {
@@ -37,6 +50,7 @@ type StoredSessionSummary = SessionSummary & {
   goalRunIds?: string[]
   revision?: string
   vaultRevision?: string
+  compressionIdentity?: string
 }
 
 // Large conversations can exceed WebView's single IndexedDB value limit. Store their text in a
@@ -47,7 +61,16 @@ type StoredSession = Session | PackedSession
 type EditVersion = {
   exists: boolean
   revision?: string
-  writing?: { session: Session; files?: StoredFile[]; promise: Promise<void> }
+  compressionIdentity?: string
+  compressionRevision?: string
+  tail?: Promise<unknown>
+  writing?: {
+    session: Session
+    files?: StoredFile[]
+    commitCompression: boolean
+    originalVersions?: ReadonlyMap<string, string | null>
+    promise: Promise<CompressionCharge[] | undefined>
+  }
 }
 const editVersions = new WeakMap<Session, EditVersion>()
 export const continueSessionEdit = (previous: Session, next: Session) => {
@@ -63,6 +86,16 @@ export class ChangedSessionError extends Error {
   }
 }
 const isPacked = (session: StoredSession): session is PackedSession => 'payload' in session
+type CompressionRecord = {
+  compression: {
+    revision?: string
+    checkpoint?: CompressionCheckpoint
+    retainedCheckpoint?: CompressionCheckpoint
+    charges?: CompressionCharge[]
+  }
+}
+type HistoryState = boolean | StartupPagePreference |
+  { activeChat: string | null } | { vaultCommit: string } | CompressionRecord
 
 interface ChatDB extends DBSchema {
   /** Each pair can be active or staging. IndexedDB commits the selection with the chat list. */
@@ -70,7 +103,7 @@ interface ChatDB extends DBSchema {
   files: { key: string; value: ArchivedFile }
   sessionsStaging: { key: string; value: StoredSession }
   filesStaging: { key: string; value: ArchivedFile }
-  historyState: { key: string; value: boolean | StartupPagePreference | { activeChat: string | null } | { vaultCommit: string } }
+  historyState: { key: string; value: HistoryState }
   sessionSummaries: {
     key: string
     value: StoredSessionSummary
@@ -90,6 +123,43 @@ const COMMITTED_HISTORY_KEY = 'committedUseStagingStores'
 const CONFIRMED_EMPTY_KEY = 'confirmedEmpty'
 const INCOMPLETE_STAGING_KEY = 'incompleteStaging'
 const INCOMPLETE_FILE_REFERENCES_KEY = 'incompleteFileReferences'
+const compressionKey = (id: string) => 'compression:' + id
+const compressionKeys = () => IDBKeyRange.bound('compression:', 'compression;', false, true)
+const compressionRecord = (state?: HistoryState) =>
+  state && typeof state === 'object' && 'compression' in state ? state.compression : undefined
+const compressionIdentity = (summary: StoredSessionSummary) =>
+  summary.compressionIdentity ?? summary.revision ?? 'legacy-' + summary.createdAt
+
+export const mergeCompressionCharges = (
+  existing?: CompressionCharge[],
+  incoming?: CompressionCharge[],
+) => {
+  if (!incoming?.length) {
+    return existing
+  }
+  const requests = new Set(existing?.map(({ requestId }) => requestId))
+  const added = incoming.filter(({ requestId }) => {
+    if (!requestId) {
+      return true
+    }
+    if (requests.has(requestId)) {
+      return false
+    }
+    requests.add(requestId)
+    return true
+  })
+  return added.length ? [...existing ?? [], ...added] : existing
+}
+
+const withCompressionRecord = (session: Session, record?: CompressionRecord['compression']): Session =>
+  record
+    ? {
+        ...session,
+        compressionCheckpoint: record.revision ? record.checkpoint : session.compressionCheckpoint,
+        retainedCompressionCheckpoint: record.revision ? record.retainedCheckpoint : session.retainedCompressionCheckpoint,
+        compressionUsage: mergeCompressionCharges(session.compressionUsage, record.charges),
+      }
+    : session
 
 export type HistoryRecoveryReason =
   | 'empty-after-known-history'
@@ -171,7 +241,14 @@ const recoverSummary = (
     const summary = recordSummary(value)
     if (validSummary(summary) && summary.id === id) {
       return {
-        summary: previous?.revision ? { ...summary, revision: previous.revision } : summary,
+        summary: previous
+          ? {
+              ...summary,
+              revision: previous.revision ?? summary.revision,
+              vaultRevision: previous.vaultRevision ?? summary.vaultRevision,
+              compressionIdentity: previous.compressionIdentity ?? summary.compressionIdentity,
+            }
+          : summary,
         incomplete: false,
       }
     }
@@ -194,6 +271,8 @@ const recoverSummary = (
         ? previous.fileIds.filter((id) => typeof id === 'string')
         : [],
       revision: previous?.revision,
+      vaultRevision: previous?.vaultRevision,
+      compressionIdentity: previous?.compressionIdentity,
     },
     incomplete: true,
   }
@@ -967,8 +1046,10 @@ export const backfillSessionModes = async (
 }
 
 export const loadSession = async (id: string): Promise<Session | undefined> => {
-  const { sessions, summaries, tx } = await historyTransaction('readonly')
-  let [record, summary] = await Promise.all([sessions.get(id), summaries.get(id)])
+  const { sessions, summaries, state, tx } = await historyTransaction('readonly')
+  let [record, summary, progress] = await Promise.all([
+    sessions.get(id), summaries.get(id), state.get(compressionKey(id)),
+  ])
   if (record === undefined) {
     record = (await sessions.openCursor(id))?.value
     if (record !== undefined) {
@@ -979,8 +1060,14 @@ export const loadSession = async (id: string): Promise<Session | undefined> => {
   if (record === undefined) {
     return undefined
   }
-  const session = await unpackSession(record)
-  editVersions.set(session, { exists: true, revision: summary?.revision })
+  const compression = compressionRecord(progress)
+  const session = withCompressionRecord(await unpackSession(record), compression)
+  editVersions.set(session, {
+    exists: true,
+    revision: summary?.revision,
+    compressionIdentity: summary && compressionIdentity(summary),
+    compressionRevision: compression?.revision,
+  })
   return session
 }
 
@@ -1023,19 +1110,24 @@ export const vaultSessionIndex = async (staging = false) => {
 
 const readVaultRecord = async (id: string, staging: boolean) => {
   const view = await historyTransaction('readonly')
-  const [record, summary] = await Promise.all([
+  const [record, summary, progress] = await Promise.all([
     (staging ? view.stagingSessions : view.sessions).get(id),
-    staging ? undefined : view.summaries.get(id), view.tx.done,
+    staging ? undefined : view.summaries.get(id),
+    staging ? undefined : view.state.get(compressionKey(id)),
+    view.tx.done,
   ])
   if (!record) {
     return undefined
   }
-  return { record, revision: summary ? vaultRevision(summary) : createId() }
+  return { record, compression: compressionRecord(progress), revision: summary ? vaultRevision(summary) : createId() }
 }
 
 export const vaultSession = async (id: string, staging: boolean) => {
   const saved = await readVaultRecord(id, staging)
-  return saved && { session: await unpackSession(saved.record), revision: saved.revision }
+  return saved && {
+    session: withCompressionRecord(await unpackSession(saved.record), saved.compression),
+    revision: saved.revision,
+  }
 }
 
 export const vaultSnapshot = async (id: string, staging: boolean, savedRevision?: string) => {
@@ -1043,13 +1135,13 @@ export const vaultSnapshot = async (id: string, staging: boolean, savedRevision?
   if (!saved) {
     return undefined
   }
-  const { record, revision } = saved
+  const { record, revision, compression } = saved
   // Only reuse JSON encoded and committed by this running client at the exact revision.
   // Existing or restored records still go through the usual parse and validation path.
-  if (isPacked(record) && revision === savedRevision && record.summary.revision === savedRevision) {
+  if (!compression && isPacked(record) && revision === savedRevision && record.summary.revision === savedRevision) {
     return { body: record.payload, fileIds: record.summary.fileIds, revision }
   }
-  const session = await unpackSession(record)
+  const session = withCompressionRecord(await unpackSession(record), compression)
   return { body: jsonBlob(session), fileIds: sessionOriginalIds(session), revision }
 }
 
@@ -1073,11 +1165,15 @@ export const vaultOriginal = async (id: string, staging: boolean) => {
 
 /** 读取全部会话详情；用于本地用量统计等一次性遍历 */
 export const loadAllSessions = async (): Promise<Session[]> => {
-  const { sessions, tx } = await historyTransaction('readonly')
-  const [records] = await Promise.all([sessions.getAll(), tx.done])
+  const { sessions, state, tx } = await historyTransaction('readonly')
+  const range = compressionKeys()
+  const [records, keys, values] = await Promise.all([
+    sessions.getAll(), state.getAllKeys(range), state.getAll(range), tx.done,
+  ])
+  const progress = new Map(keys.map((key, index) => [key, compressionRecord(values[index])]))
   const all: Session[] = []
   for (const record of records) {
-    all.push(await unpackSession(record))
+    all.push(withCompressionRecord(await unpackSession(record), progress.get(compressionKey(record.id))))
   }
   return all
 }
@@ -1088,8 +1184,9 @@ export const visitStoredSessions = async (
   signal?: AbortSignal
 ): Promise<void> => {
   signal?.throwIfAborted()
-  const { sessions, tx } = await historyTransaction('readonly')
-  const packed: PackedSession[] = []
+  const { sessions, state, tx } = await historyTransaction('readonly')
+  const progressKeys = new Set(await state.getAllKeys(compressionKeys()))
+  const packed: { value: PackedSession; compression?: CompressionRecord['compression'] }[] = []
   const stop = () => abortTransaction(tx)
   signal?.addEventListener('abort', stop, { once: true })
   try {
@@ -1099,10 +1196,13 @@ export const visitStoredSessions = async (
           signal?.throwIfAborted()
           for (let cursor = await sessions.openCursor(); cursor; cursor = await cursor.continue()) {
             const value = cursor.value
+            const key = compressionKey(value.id)
+            const compression = progressKeys.has(key)
+              ? compressionRecord(await state.get(key)) : undefined
             if (isPacked(value)) {
-              packed.push(value)
+              packed.push({ value, compression })
             } else {
-              visit(value)
+              visit(withCompressionRecord(value, compression))
             }
           }
         } catch (error) {
@@ -1112,11 +1212,11 @@ export const visitStoredSessions = async (
       })(),
       tx.done,
     ])
-    for (const value of packed) {
+    for (const { value, compression } of packed) {
       signal?.throwIfAborted()
       const session = await unpackSession(value)
       signal?.throwIfAborted()
-      visit(session)
+      visit(withCompressionRecord(session, compression))
     }
   } finally {
     signal?.removeEventListener('abort', stop)
@@ -1128,22 +1228,52 @@ export const saveSession = async (
   session: Session,
   files: StoredFile[] = [],
   edit?: EditVersion,
-  { originals, queueProtection = false }: { originals?: CopyOriginals; queueProtection?: boolean } = {}
-): Promise<void> => {
+  { originals, queueProtection = false, commitCompression = false, originalVersions }: {
+    originals?: CopyOriginals
+    queueProtection?: boolean
+    commitCompression?: boolean
+    originalVersions?: ReadonlyMap<string, string | null>
+  } = {}
+): Promise<CompressionCharge[] | undefined> => {
   const started = performance.now()
   const summary = { ...storedSummary(session), revision: createId() }
-  const record = sessionRecord(session, summary)
+  const snapshot = !commitCompression && edit?.compressionRevision
+    ? { ...session, compressionCheckpoint: undefined, retainedCompressionCheckpoint: undefined }
+    : session
+  let record = commitCompression ? undefined : sessionRecord(snapshot, summary)
+  let committedCharges: CompressionCharge[] | undefined
   const history = await historyTransaction('readwrite', true)
   let newSessionCount: number | undefined
   await Promise.all([
     (async () => {
       try {
-        const existing = await history.sessions.getKey(session.id)
+        const [existing, saved] = await Promise.all([
+          history.sessions.getKey(session.id),
+          history.summaries.get(session.id),
+        ])
         if (edit && (
           edit.exists !== (existing !== undefined) ||
-          (edit.exists && (await history.summaries.get(session.id))?.revision !== edit.revision)
+          (edit.exists && saved?.revision !== edit.revision)
         )) {
           throw new ChangedSessionError()
+        }
+        summary.compressionIdentity = saved ? compressionIdentity(saved) : summary.revision
+        if (originalVersions?.size) {
+          const sameOriginals = await Promise.all([...originalVersions].map(async ([id, version]) =>
+            originalRevision(await history.files.get(id)) === version
+          ))
+          if (sameOriginals.some((same) => !same) || files.some(({ id }) => originalVersions.has(id))) {
+            throw new ChangedSessionError()
+          }
+        }
+        if (commitCompression) {
+          const progress = compressionRecord(await history.state.get(compressionKey(session.id)))
+          // Two windows may both have started with the same conversation revision.
+          if (progress?.revision !== edit?.compressionRevision) {
+            throw new ChangedSessionError()
+          }
+          committedCharges = mergeCompressionCharges(session.compressionUsage, progress?.charges)
+          await history.state.delete(compressionKey(session.id))
         }
         for (const file of files) {
           await history.files.put({ ...file, revision: createId() })
@@ -1158,6 +1288,7 @@ export const saveSession = async (
             }
           }
         }
+        record ??= sessionRecord({ ...session, compressionUsage: committedCharges }, summary)
         await history.sessions.put(record)
         await history.summaries.put(summary)
         await history.state.delete(CONFIRMED_EMPTY_KEY)
@@ -1177,6 +1308,10 @@ export const saveSession = async (
   const committed = edit ?? { exists: true }
   committed.exists = true
   committed.revision = summary.revision
+  committed.compressionIdentity = summary.compressionIdentity
+  if (commitCompression) {
+    delete committed.compressionRevision
+  }
   editVersions.set(session, committed)
   recordHistoryCheckpoint(true, newSessionCount)
   if (newSessionCount !== undefined) {
@@ -1188,11 +1323,12 @@ export const saveSession = async (
   if (historyVaultAvailable()) {
     if (queueProtection) {
       const elapsedMs = Math.round(performance.now() - started)
-      if (isPacked(record) || elapsedMs >= 500) {
+      const packed = record && isPacked(record) ? record : undefined
+      if (packed || elapsedMs >= 500) {
         logEvent('storage', 'history.chat-committed', {
           elapsedMs,
           messageCount: session.messages.length,
-          bytes: isPacked(record) ? record.payload.size : undefined,
+          bytes: packed?.payload.size,
         })
       }
       void import('./historyVault.js')
@@ -1202,24 +1338,112 @@ export const saveSession = async (
       await (await import('./historyVault.js')).protectChangedSession(session.id)
     }
   }
+  return committedCharges
 }
 
 /** Serialize this window’s snapshots and compare the revision again inside each write transaction. */
-export const saveEditedSession = (session: Session, files?: StoredFile[]) => {
+const serializeSessionEdit = <T>(edit: EditVersion, write: () => Promise<T>) => {
+  const pending = edit.tail
+  const promise = (pending ? pending.then(write, write) : write()).finally(() => {
+    if (edit.tail === promise) {
+      delete edit.tail
+    }
+  })
+  edit.tail = promise
+  return promise
+}
+export const saveEditedSession = (
+  session: Session,
+  files?: StoredFile[],
+  commitCompression = false,
+  originalVersions?: ReadonlyMap<string, string | null>,
+) => {
   const edit: EditVersion = editVersions.get(session) ?? { exists: false }
   editVersions.set(session, edit)
   const current = edit.writing
-  if (current?.session === session && current.files === files) {
+  if (current?.session === session && current.files === files && current.originalVersions === originalVersions &&
+    (!commitCompression || current.commitCompression)) {
     return current.promise
   }
-  const save = () => saveSession(session, files, edit, { queueProtection: true })
-  const promise = (current ? current.promise.then(save, save) : save()).finally(() => {
+  const promise = serializeSessionEdit(
+    edit,
+    () => saveSession(session, files, edit, { queueProtection: true, commitCompression, originalVersions })
+  ).finally(() => {
     if (edit.writing?.promise === promise) {
       delete edit.writing
     }
   })
-  edit.writing = { session, files, promise }
+  edit.writing = { session, files, commitCompression, originalVersions, promise }
   return promise
+}
+
+export const recordCompressionProgress = (
+  session: Session,
+  charge?: CompressionCharge,
+  checkpoint?: CompressionCheckpoint,
+  slot: 'compressionCheckpoint' | 'retainedCompressionCheckpoint' = 'compressionCheckpoint',
+) => {
+  const edit = editVersions.get(session)
+  if (!edit) {
+    throw new ChangedSessionError()
+  }
+  return serializeSessionEdit(edit, async () => {
+    const history = await historyTransaction('readwrite', true)
+    const key = compressionKey(session.id)
+    let revision: string | undefined
+    let conflict = false
+    try {
+      const [saved, exists, value] = await Promise.all([
+        history.summaries.get(session.id), history.sessions.getKey(session.id), history.state.get(key),
+      ])
+      if (!edit.exists || exists === undefined || !saved ||
+        compressionIdentity(saved) !== edit.compressionIdentity) {
+        throw new ChangedSessionError()
+      }
+      const previous = compressionRecord(value)
+      conflict = saved.revision !== edit.revision || previous?.revision !== edit.compressionRevision
+      const charges = !charge || (charge.requestId && session.compressionUsage?.some(
+        (entry) => entry.requestId === charge.requestId
+      )) ? previous?.charges : mergeCompressionCharges(previous?.charges, [charge])
+      const progress = !conflict && checkpoint
+      if (progress || charges !== previous?.charges) {
+        revision = progress ? createId() : previous?.revision
+        await history.state.put({
+          compression: {
+            revision,
+            checkpoint: progress && slot === 'compressionCheckpoint'
+              ? progress : previous?.revision ? previous.checkpoint : session.compressionCheckpoint,
+            retainedCheckpoint: progress && slot === 'retainedCompressionCheckpoint'
+              ? progress : previous?.revision ? previous.retainedCheckpoint : session.retainedCompressionCheckpoint,
+            charges,
+          },
+        }, key)
+        await history.summaries.put({ ...saved, vaultRevision: createId() })
+      }
+      await history.tx.done
+    } catch (error) {
+      abortTransaction(history.tx)
+      throw error
+    }
+    if (conflict) {
+      throw new ChangedSessionError()
+    }
+    if (checkpoint) {
+      edit.compressionRevision = revision
+    }
+  })
+}
+
+export const protectCompressionProgress = async (id: string) => {
+  if (!historyVaultAvailable()) {
+    return
+  }
+  const { summaries, state, tx } = await historyTransaction('readonly')
+  const [saved, progress] = await Promise.all([summaries.get(id), state.get(compressionKey(id)), tx.done])
+  if (saved && compressionRecord(progress)) {
+    const vault = await import('./historyVault.js')
+    vault.queueChangedSession(id, vaultRevision(saved))
+  }
 }
 
 /** 未打开的会话也可重命名，只读取该会话，原子更新详情和列表。 */
@@ -1230,15 +1454,20 @@ export const renameSession = async (id: string, title: string): Promise<void> =>
       try {
         const value = await sessions.get(id)
         if (value) {
+          const saved = await summaries.get(id)
           const mode =
             isPacked(value) && value.summary.mode === undefined
-              ? (await summaries.get(id))?.mode
+              ? saved?.mode
               : undefined
           const updated = isPacked(value)
             ? { ...value, summary: { ...value.summary, title, ...(mode && { mode }) } }
             : { ...value, title }
           await sessions.put(updated)
-          await summaries.put({ ...recordSummary(updated), revision: createId() })
+          await summaries.put({
+            ...recordSummary(updated),
+            revision: createId(),
+            compressionIdentity: saved && compressionIdentity(saved),
+          })
         }
       } catch (error) {
         abortTransaction(tx)
@@ -1277,6 +1506,7 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
         const incomplete = await state.get(INCOMPLETE_FILE_REFERENCES_KEY)
         await sessions.delete(sessionId)
         await summaries.delete(sessionId)
+        await state.delete(compressionKey(sessionId))
         if (receipt) {
           await state.put({ vaultCommit: receipt.id }, VAULT_COMMIT_KEY)
         }
@@ -1344,6 +1574,17 @@ export const saveFiles = async (files: StoredFile[]): Promise<void> => {
       await vault.protectChangedSession(sessionId)
     }
   }
+}
+
+/** Compare persistent attachment identities without reading their contents. */
+export const loadCompressionOriginalVersions = async (ids: string[]) => {
+  if (!ids.length) {
+    return new Map<string, string | null>()
+  }
+  const { files, tx } = await historyTransaction('readonly')
+  const records = await Promise.all(ids.map((id) => files.get(id)))
+  await tx.done
+  return new Map(ids.map((id, index) => [id, originalRevision(records[index])]))
 }
 
 const loadFileRecord = async (id: string): Promise<ArchivedFile | undefined> => {
@@ -1557,6 +1798,7 @@ const commitStagedRecords = async (allowEmpty: boolean, receipt?: VaultReceipt):
       history.state.put(expected === 0, CONFIRMED_EMPTY_KEY),
       history.state.delete(INCOMPLETE_STAGING_KEY),
       history.state.delete(INCOMPLETE_FILE_REFERENCES_KEY),
+      history.state.delete(compressionKeys()),
       history.sessions.clear(),
       history.files.clear(),
       history.tx.done,
@@ -1779,6 +2021,7 @@ const commitMergedRecords = async (
       }
       for (const summary of imported) {
         await summaries.put(summary)
+        await state.delete(compressionKey(summary.id))
       }
       keep = await diskKeys(stagingFiles)
       await Promise.all([

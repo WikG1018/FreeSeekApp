@@ -3,7 +3,7 @@ import { showToast } from '../../components/base/toastState.js'
 import { historyVaultAvailable } from './historyVaultNative.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
-import { translate, type TranslationParams } from '../../i18n/index.js'
+import { translate, type TranslationMessage, type TranslationParams } from '../../i18n/index.js'
 import {
   supportsOfficialChatExtensions,
   type ChatModel,
@@ -53,14 +53,19 @@ import { createLatestReminder } from './latestReminder.js'
 import {
   applicableSummary,
   approvedPrefixBeforeRefusal,
+  checkpointMatchesHistory,
   compressedRoundCount,
   compressionEstimateParams,
   compressionRefusals,
+  compressionSourceSignature,
+  compressionSourceSignatures,
   compressionWork,
   contextWasRejected,
+  contextInputBudget,
   contextLength,
   contextReplyReserve,
   contextRounds,
+  contextSummaryNote,
   describeCompressionFailure,
   estimateContextHistory,
   estimatedFileTokens,
@@ -69,7 +74,6 @@ import {
   estimatedUserTokens,
   generateContextSummary,
   isCompressionFailure,
-  MAX_SUMMARY_CHARS,
   planCompression,
   planRecoveryCompression,
   recentChatContext,
@@ -77,6 +81,12 @@ import {
   type ContextRound,
   type SummaryPlan,
 } from './contextCompression.js'
+import { remainingSummaryChars, retainedRetryRanges, validContextSummaryDetails } from './contextSummaryDetails.js'
+import {
+  applyRetainedRetry,
+  retainedCheckpointMatchesHistory,
+  retainedRetryWork,
+} from './retainedCompression.js'
 import { apiLimitCounts, isContextRejection } from '../api/knownErrors.js'
 import { activePersona } from '../personas.js'
 import {
@@ -135,6 +145,7 @@ import {
   setReasoningOverride,
   useProviders,
   ProviderConfigError,
+  providerModelContextLimits,
   providerModelParameters,
   providerOutputBudget,
   validModel,
@@ -161,6 +172,7 @@ import {
   type AssistantMessage,
   type ChatMode,
   type CompressionCheckpoint,
+  type CompressionRetainedReason,
   type ContextSummary,
   type FileAttachment,
   type InheritedContext,
@@ -260,7 +272,7 @@ type ChatState = {
     | { kind: 'send' }
     | null
   /** 正在生成回复的会话 */
-  compressing: Record<string, { percent: number }>
+  compressing: Record<string, CompressionProgress>
   streaming: Record<string, AbortController>
 }
 
@@ -318,6 +330,7 @@ const pendingFiles = new Map<string, db.StoredFile[]>()
 const deletingSessions = new Set<string>()
 const deletionTasks = new Set<Promise<boolean>>()
 const streamFlushes = new Map<string, () => void>()
+const contextWrites = new Map<string, Promise<void>>()
 let accessSequence = 0
 let historyEpoch = 0
 let inheritSequence = 0
@@ -413,7 +426,19 @@ const saveFailure = (error: unknown): ChatSaveFailure => {
   return 'write'
 }
 
-const persist = async (sessionId: string): Promise<boolean> => {
+const persist = async (
+  sessionId: string,
+  context?: {
+    summary: ContextSummary | undefined
+    checkpoint?: CompressionCheckpoint
+    retainedCheckpoint?: CompressionCheckpoint
+    originalVersions?: ReadonlyMap<string, string | null>
+  },
+): Promise<boolean> => {
+  const contextWrite = !context && contextWrites.get(sessionId)
+  if (contextWrite) {
+    return contextWrite.catch(() => {}).then(() => persist(sessionId))
+  }
   const session = getSession(sessionId)
   if (session) {
     unsavedSessions.add(sessionId)
@@ -422,16 +447,65 @@ const persist = async (sessionId: string): Promise<boolean> => {
     }
     const epoch = historyEpoch
     const files = pendingFiles.get(sessionId)
+    let discardProgress = false
+    let discardRetained = false
+    if (!context && !get().compressing[sessionId] &&
+      (session.compressionCheckpoint?.version === 2 || session.retainedCompressionCheckpoint)) {
+      const rounds = contextRounds(getVisibleMessages(session), session.inherited)
+      const prior = applicableSummary(session.contextSummary, rounds)
+      discardProgress = session.compressionCheckpoint?.version === 2 &&
+        !checkpointMatchesHistory(rounds, prior, session.compressionCheckpoint)
+      discardRetained = Boolean(session.retainedCompressionCheckpoint &&
+        !retainedCheckpointMatchesHistory(rounds, prior, session.retainedCompressionCheckpoint))
+    }
+    const snapshot = context ? {
+      ...session,
+      contextSummary: context.summary,
+      compressionCheckpoint: context.checkpoint,
+      retainedCompressionCheckpoint: context.retainedCheckpoint,
+    } : discardProgress || discardRetained ? {
+      ...session,
+      ...(discardProgress && { compressionCheckpoint: undefined }),
+      ...(discardRetained && { retainedCompressionCheckpoint: undefined }),
+    } : session
+    db.continueSessionEdit(session, snapshot)
     return db
-      .saveEditedSession(session, files)
-      .then(() => {
+      .saveEditedSession(
+        snapshot, files, Boolean(context) || discardProgress || discardRetained, context?.originalVersions
+      )
+      .then((committedCharges) => {
         if (epoch !== historyEpoch || !getSession(sessionId)) {
           return false
         }
         if (pendingFiles.get(sessionId) === files) {
           pendingFiles.delete(sessionId)
         }
-        if (getSession(sessionId) === session) {
+        const unchanged = getSession(sessionId) === session
+        if (context || discardProgress || discardRetained) {
+          updateSession(sessionId, (current) => {
+            // The transaction returns the complete ledger, including older charges without request IDs.
+            const charges = committedCharges
+            const summary = context ? context.summary : current.contextSummary
+            const checkpoint = context
+              ? context.checkpoint
+              : discardProgress && current.compressionCheckpoint === session.compressionCheckpoint
+                ? undefined : current.compressionCheckpoint
+            const retainedCheckpoint = context ? context.retainedCheckpoint
+              : discardRetained && current.retainedCompressionCheckpoint === session.retainedCompressionCheckpoint
+                ? undefined : current.retainedCompressionCheckpoint
+            return charges !== current.compressionUsage || summary !== current.contextSummary ||
+              checkpoint !== current.compressionCheckpoint || retainedCheckpoint !== current.retainedCompressionCheckpoint
+              ? {
+                  ...current,
+                  contextSummary: summary,
+                  compressionUsage: charges,
+                  compressionCheckpoint: checkpoint,
+                  retainedCompressionCheckpoint: retainedCheckpoint,
+                }
+              : current
+          })
+        }
+        if (unchanged) {
           unsavedSessions.delete(sessionId)
           set((state) => ({
             sessionSaveErrors: Object.fromEntries(
@@ -584,7 +658,7 @@ export const saveChatsBeforeRestart = async () => {
   }
   flushChatUpdates()
   const ids = new Set([...unsavedSessions, ...streamFlushes.keys()])
-  const saved = await Promise.all([...ids].map(persist))
+  const saved = await Promise.all([...ids].map((id) => persist(id)))
   return saved.every(Boolean) && !get().importingHistory && unsavedSessions.size === 0
 }
 
@@ -1232,7 +1306,7 @@ export const mergeHistory = (
         forReplacement: true,
       })
       flushChatUpdates()
-      const saved = await Promise.all([...unsavedSessions].map(persist))
+      const saved = await Promise.all([...unsavedSessions].map((id) => persist(id)))
       if (saved.some((ok) => !ok)) {
         throw new BackupError('backupSaveBeforeMerge')
       }
@@ -2882,33 +2956,60 @@ export const currentContextSummary = (session: Session) =>
   )
 
 type CompressionMode = 'ask' | 'compress' | 'recover' | 'send' | 'recent'
+type CompressionProgressDetails = {
+  phase: 'leaf' | 'merge'
+  processedRounds: number
+  totalRounds: number
+  retainedRounds: number
+}
+type CompressionProgress = { percent: number; details?: CompressionProgressDetails }
+
+export const compressionProgressMessage = ({ percent, details }: CompressionProgress): TranslationMessage =>
+  details
+    ? {
+        key: details.phase === 'merge' ? 'compressionProgressMerging' : 'compressionProgressCollecting',
+        params: { ...details, percent },
+      }
+    : { key: 'compressionProgress', params: { percent } }
+
+const compressionSaveError = (id: string) =>
+  new ApiError('protocol', {
+    key: get().sessionSaveErrors[id] === 'conflict' ? 'compressionFailedConflict' : 'compressionFailedSave',
+  })
+
 const saveContext = async (
   id: string,
   summary: ContextSummary | undefined,
   signal?: AbortSignal,
-  checkpoint?: CompressionCheckpoint
-) => {
-  signal?.throwIfAborted()
-  const previous = getSession(id)
-  updateSession(id, (session) => ({
-    ...session,
-    contextSummary: summary,
-    compressionCheckpoint: checkpoint,
-  }))
-  if (!(await persist(id))) {
-    updateSession(id, (session) =>
-      session.contextSummary === summary
-        ? {
-            ...session,
-            contextSummary: previous?.contextSummary,
-            compressionCheckpoint: previous?.compressionCheckpoint,
-          }
-        : session
-    )
-    signal?.throwIfAborted()
-    throw new ApiError('protocol', { key: 'compressionFailedSave' })
+  checkpoint?: CompressionCheckpoint,
+  guard?: {
+    clearRetained?: true
+    originalVersions?: ReadonlyMap<string, string | null>
+    verify?: () => void
   }
-  signal?.throwIfAborted()
+) => {
+  if (contextWrites.has(id)) {
+    throw new ApiError('protocol', { key: 'compressionFailedConflict' })
+  }
+  const write = Promise.resolve().then(async () => {
+    signal?.throwIfAborted()
+    const session = getSession(id)
+    if (!session || get().importingHistory || deletingSessions.has(id)) {
+      throw new ApiError('protocol', { key: 'compressionFailedConflict' })
+    }
+    guard?.verify?.()
+    const previousRetry = guard?.clearRetained ? undefined : session.retainedCompressionCheckpoint
+    const retainedCheckpoint = previousRetry && retainedCheckpointMatchesHistory(
+      contextRounds(getVisibleMessages(session), session.inherited), summary, previousRetry
+    ) ? previousRetry : undefined
+    if (!(await persist(id, { summary, checkpoint, retainedCheckpoint, originalVersions: guard?.originalVersions }))) {
+      signal?.throwIfAborted()
+      throw compressionSaveError(id)
+    }
+    signal?.throwIfAborted()
+  }).finally(() => contextWrites.delete(id))
+  contextWrites.set(id, write)
+  await write
 }
 
 const keepApprovedCompression = async (
@@ -2942,16 +3043,20 @@ const keepApprovedCompression = async (
   })
   return summary
 }
-const markCompressing = (id: string, percent?: number) =>
+const markCompressing = (id: string, percent?: number, details?: CompressionProgressDetails) =>
   set((state) => {
-    if (state.compressing[id]?.percent === percent) {
+    const previous = state.compressing[id]
+    if (previous?.percent === percent && previous?.details?.phase === details?.phase &&
+      previous?.details?.processedRounds === details?.processedRounds &&
+      previous?.details?.totalRounds === details?.totalRounds &&
+      previous?.details?.retainedRounds === details?.retainedRounds) {
       return state
     }
     return {
       compressing:
         percent === undefined
           ? Object.fromEntries(Object.entries(state.compressing).filter(([key]) => key !== id))
-          : { ...state.compressing, [id]: { percent } },
+          : { ...state.compressing, [id]: { percent, details } },
     }
   })
 
@@ -2961,47 +3066,164 @@ const compressRounds = async (
   rounds: ContextRound[],
   prior: ContextSummary | undefined,
   plan: SummaryPlan,
-  signal: AbortSignal
+  signal: AbortSignal,
+  backgroundProgress?: () => void,
+  retryRetained = true,
+  retryWork?: ReturnType<typeof retainedRetryWork>,
 ) => {
+  const operation = {
+    sessionId: id,
+    operationId: createId(),
+    model: connection.model,
+    purpose: retryWork ? 'retained' as const : 'ordinary' as const,
+  }
+  const slot = retryWork ? 'retainedCompressionCheckpoint' : 'compressionCheckpoint'
+  const epoch = historyEpoch
+  const original = getSession(id)
+  const currentSession = () => {
+    const current = getSession(id)
+    if (!current || !original || epoch !== historyEpoch || deletingSessions.has(id) ||
+      current.contextSummary !== original.contextSummary) {
+      throw new ApiError('protocol', { key: 'compressionFailedConflict' })
+    }
+    return current
+  }
+  const allSignatures = compressionSourceSignatures(rounds)
+  const workRounds = retryWork?.rounds ?? rounds
+  const workSignatures = retryWork
+    ? allSignatures.slice(retryWork.source.start, retryWork.source.end)
+    : allSignatures
+  const fileIds = (items: ContextRound[]) =>
+    [...new Set(items.flatMap(([question]) => question.files.map(({ id }) => id)))]
+  let originalVersions = new Map<string, string | null>()
+  const coveredOriginals = (items: ContextRound[]) =>
+    new Map(fileIds(items).map((id) => [id, originalVersions.get(id) ?? null]))
+  const verifyLive = (count: number) => {
+    const current = currentSession()
+    const live = contextRounds(getVisibleMessages(current), current.inherited)
+    if (live.length < count ||
+      compressionSourceSignature(compressionSourceSignatures(live.slice(0, count)), count) !==
+      compressionSourceSignature(allSignatures, count)) {
+      throw new ApiError('protocol', { key: 'compressionFailedConflict' })
+    }
+    return live
+  }
   markCompressing(id, 0)
   logEvent('chat', 'compression.started', {
-    sessionId: id,
-    coveredRounds: plan.start,
-    targetRounds: plan.end,
+    ...operation,
+    coveredRounds: retryWork?.source.start ?? plan.start,
+    targetRounds: retryWork?.source.end ?? plan.end,
   })
   try {
-    const generated = await generateContextSummary(connection, rounds, prior, plan, signal, {
-      sessionId: id,
-      checkpoint: getSession(id)?.compressionCheckpoint,
-      progress: (percent) => markCompressing(id, percent),
-      record: async (charge, checkpoint) => {
-        if (get().importingHistory || deletingSessions.has(id)) {
+    if (unsavedSessions.has(id) && !(await persist(id))) {
+      throw compressionSaveError(id)
+    }
+    originalVersions = await db.loadCompressionOriginalVersions(fileIds(rounds))
+    signal.throwIfAborted()
+    const saved = retryWork ? retryWork.checkpoint : currentSession().compressionCheckpoint
+    const savedTarget = saved?.targetRounds
+    const checkpoint = saved && (
+      !saved.sourceMetadataSignature ||
+      (savedTarget !== undefined && savedTarget <= workRounds.length &&
+        saved.sourceMetadataSignature === compressionSourceSignature(workSignatures, savedTarget) &&
+        saved.originalFileVersions?.every(([id, revision]) => (originalVersions.get(id) ?? null) === revision))
+    ) ? saved : undefined
+    const sourceVersions = new Map<number, {
+      sourceMetadataSignature: string
+      originalFileVersions: [string, string | null][]
+    }>()
+    const generated = await generateContextSummary(
+      connection, workRounds, retryWork ? undefined : prior, plan, signal, {
+      ...operation,
+      checkpoint,
+      knownRefusals: retryWork?.knownRefusals,
+      retryRetained,
+      progress: (percent, details) => {
+        markCompressing(id, percent, details)
+        backgroundProgress?.()
+      },
+      record: async (charge, result) => {
+        let checkpoint: CompressionCheckpoint | undefined
+        if (result) {
+          const count = result.targetRounds ?? workRounds.length
+          let versions = sourceVersions.get(count)
+          if (!versions) {
+            versions = {
+              sourceMetadataSignature: compressionSourceSignature(workSignatures, count),
+              originalFileVersions: [...coveredOriginals(workRounds.slice(0, count))],
+            }
+            sourceVersions.set(count, versions)
+          }
+          checkpoint = {
+            ...result,
+            ...versions,
+            ...(retryWork && { retainedSource: retryWork.source }),
+          }
+        }
+        if (!charge && !checkpoint) {
           return
         }
+        if (signal.aborted && (epoch !== historyEpoch || deletingSessions.has(id))) {
+          return
+        }
+        try {
+          await db.recordCompressionProgress(currentSession(), charge, checkpoint, slot)
+        } catch (error) {
+          db.reportStorageError('save compression progress')(error)
+          throw new ApiError('protocol', {
+            key: error instanceof db.ChangedSessionError
+              ? 'compressionFailedConflict' : 'compressionFailedSave',
+          })
+        }
+        currentSession()
+        // Publish the charge to the UI only after the write can survive an app restart.
         updateSession(id, (session) => ({
           ...session,
-          ...(charge ? { compressionUsage: [...(session.compressionUsage ?? []), charge] } : {}),
-          ...(checkpoint ? { compressionCheckpoint: checkpoint } : {}),
+          ...(charge && { compressionUsage: db.mergeCompressionCharges(session.compressionUsage, [charge]) }),
+          ...(checkpoint ? { [slot]: checkpoint } : {}),
         }))
-        if (!(await persist(id))) {
-          signal.throwIfAborted()
-          throw new ApiError('protocol', { key: 'compressionFailedSave' })
-        }
       },
     })
     signal.throwIfAborted()
+    const current = currentSession()
+    const candidate = retryWork && prior
+      ? applyRetainedRetry(rounds, prior, retryWork, generated, current[slot])
+      : generated
+    if (!candidate) {
+      throw new ApiError('protocol', { key: 'compressionFailedNoSavings' })
+    }
+    if (!validContextSummaryDetails(candidate)) {
+      throw new ApiError('protocol', { key: 'compressionFailedResponseLimit' })
+    }
+    const live = verifyLive(candidate.coveredRounds)
+    const applicable = applicableSummary(candidate, live)
+    if (!applicable) {
+      throw new ApiError('protocol', { key: 'compressionFailedConflict' })
+    }
     const historyEstimate = {
-      before: plan.historyEstimate?.before ?? estimateContextHistory(rounds, prior).tokens,
-      after: estimateContextHistory(rounds, generated).tokens,
+      before: estimateContextHistory(live, applicableSummary(prior, live)).tokens,
+      after: estimateContextHistory(live, applicable).tokens,
     }
     if (historyEstimate.after >= historyEstimate.before) {
       // 断点是真实的进度：留着它，下次从这里接着压，不要把已经花掉的额度作废。
       throw new ApiError('protocol', { key: 'compressionFailedNoSavings' })
     }
-    const summary = { ...generated, historyEstimate }
-    await saveContext(id, summary, signal)
+    const summary = { ...applicable, historyEstimate }
+    const retainedReasons = retryWork ? summary.retainedReasons ?? []
+      : (current.compressionCheckpoint?.retainedReasons ?? [])
+        .filter(({ start }) => start < summary.coveredRounds)
+        .map((range) => ({ ...range, end: Math.min(range.end, summary.coveredRounds) }))
+    const normal = retryWork ? current.compressionCheckpoint : undefined
+    await saveContext(
+      id, summary, signal, normal && checkpointMatchesHistory(live, summary, normal) ? normal : undefined,
+      {
+        ...(retryWork && { clearRetained: true }),
+        verify: () => verifyLive(summary.coveredRounds),
+        originalVersions: coveredOriginals(rounds.slice(0, summary.coveredRounds)),
+      }
+    )
     logEvent('chat', 'compression.completed', {
-      sessionId: id,
+      ...operation,
       coveredRounds: summary.coveredRounds,
       historyTokensBefore: historyEstimate.before,
       historyTokensAfter: historyEstimate.after,
@@ -3014,14 +3236,14 @@ const compressRounds = async (
         params: { ...compressionEstimateParams(historyEstimate), retained: retainedRounds },
       })
     }
-    return summary
+    return { summary, retainedReasons }
   } catch (error) {
     const failure = describeCompressionFailure(error)
     logEvent(
       'chat',
       'compression.failed',
       {
-        sessionId: id,
+        ...operation,
         ...diagnosticError(error),
         failureKey: failure.key,
         cancelled: signal.aborted,
@@ -3029,11 +3251,24 @@ const compressRounds = async (
       signal.aborted ? 'info' : 'warn'
     )
     if (!signal.aborted && failure.key === 'compressionFailedRefused') {
-      await keepApprovedCompression(id, connection, rounds, prior, signal)
+      if (retryWork && prior) {
+        const current = currentSession()
+        const marked = applyRetainedRetry(rounds, prior, retryWork, undefined, current[slot])
+        if (marked && applicableSummary(marked, verifyLive(marked.coveredRounds))) {
+          await saveContext(id, marked, signal, current.compressionCheckpoint, {
+            clearRetained: true,
+            verify: () => verifyLive(marked.coveredRounds),
+            originalVersions: coveredOriginals(rounds.slice(0, marked.coveredRounds)),
+          })
+        }
+      } else {
+        await keepApprovedCompression(id, connection, rounds, prior, signal)
+      }
     }
     throw error
   } finally {
     markCompressing(id)
+    void db.protectCompressionProgress(id).catch(db.reportStorageError('protect compression progress'))
   }
 }
 
@@ -3044,30 +3279,35 @@ const compressRounds = async (
 export const compressionPreflight = (id: string) => {
   const session = getSession(id)
   if (!session) {
-    return { available: false, pendingRounds: 0, saves: false, refused: false }
+    return { available: false, pendingRounds: 0, retryRounds: 0, saves: false, refused: false }
   }
   try {
     const connection = activeConnection()
     const rounds = contextRounds(getVisibleMessages(session), session.inherited)
     const prior = applicableSummary(session.contextSummary, rounds)
+    const retryRounds = retainedRetryRanges(prior).reduce((count, range) => count + range.end - range.start, 0)
     const plan = planCompression(rounds, prior, connection)
     const skipped = compressionRefusals(connection, rounds, prior, session.compressionCheckpoint)
     const { pending: pendingRounds } = compressionWork(plan, rounds, skipped)
     const before = plan.historyEstimate?.before ?? 0
     const after = plan.historyEstimate?.after ?? 0
     return {
-      available: pendingRounds > 0,
+      available: retryRounds > 0 || pendingRounds > 0,
       pendingRounds,
-      saves: skipped.length ? pendingRounds > 0 : after < before,
-      refused: skipped.length > 0 && pendingRounds === 0,
+      retryRounds,
+      saves: retryRounds > 0 || (skipped.length ? pendingRounds > 0 : after < before),
+      refused: retryRounds === 0 && skipped.length > 0 && pendingRounds === 0,
     }
   } catch {
     // 还在渲染层调用：拿不到连接（没配 Key 等）时只禁用按钮，别让面板崩掉。
-    return { available: false, pendingRounds: 0, saves: false, refused: false }
+    return { available: false, pendingRounds: 0, retryRounds: 0, saves: false, refused: false }
   }
 }
 
-export const compressSession = async (id: string) => {
+export const compressSession = async (
+  id: string,
+  showRetained?: (reasons: CompressionRetainedReason[]) => void,
+) => {
   const session = getSession(id)
   if (!session || deletingSessions.has(id) || get().importingHistory || getStreamController(id)) {
     throw new ApiError('protocol', { key: 'compressionUnavailable' })
@@ -3075,29 +3315,39 @@ export const compressSession = async (id: string) => {
   const connection = activeConnection(),
     rounds = contextRounds(getVisibleMessages(session), session.inherited)
   const prior = applicableSummary(session.contextSummary, rounds)
+  const work = retainedRetryWork(rounds, prior, session.retainedCompressionCheckpoint)
+  const plan = work ? { start: 0, end: work.rounds.length } : planCompression(rounds, prior, connection)
   const controller = new AbortController()
   set((state) => ({ streaming: { ...state.streaming, [id]: controller } }))
+  const retention = retainBackgroundReply(id, false, useSettings.getState().locale === 'zh-CN')
+  retention?.showProgress({ phase: 'compressing' })
   try {
-    return await compressRounds(
+    const { summary, retainedReasons } = await compressRounds(
       id,
       connection,
       rounds,
       prior,
-      planCompression(rounds, prior, connection),
-      controller.signal
+      plan,
+      controller.signal,
+      retention?.progress,
+      true,
+      work,
     )
+    showRetained?.(retainedReasons)
+    return summary
   } finally {
+    retention?.finish('quiet')
     set((state) => {
       return {
         streaming: Object.fromEntries(
-          Object.entries(state.streaming).filter(([key]) => key !== id)
+          Object.entries(state.streaming).filter(([key, stream]) => key !== id || stream !== controller)
         ),
       }
     })
   }
 }
 
-export const editContextSummary = (id: string, original: ContextSummary, text: string) => {
+export const editContextSummary = async (id: string, original: ContextSummary, text: string) => {
   const session = getSession(id)
   const summary = session && currentContextSummary(session)
   if (
@@ -3105,20 +3355,19 @@ export const editContextSummary = (id: string, original: ContextSummary, text: s
     summary.recentOnly ||
     summary !== original ||
     !text.trim() ||
-    text.length > MAX_SUMMARY_CHARS ||
+    text.length > remainingSummaryChars(summary) ||
     getStreamController(id) ||
     deletingSessions.has(id) ||
     get().importingHistory
   ) {
     return false
   }
-  updateSession(id, (s) => ({
-    ...s,
-    contextSummary: { ...summary, text: text.trim(), updatedAt: Date.now() },
-    compressionCheckpoint: undefined,
-  }))
-  persist(id)
-  return true
+  try {
+    await saveContext(id, { ...summary, text: text.trim(), updatedAt: Date.now() })
+    return true
+  } catch {
+    return false
+  }
 }
 
 export const restoreFullContext = async (id: string, original: ContextSummary) => {
@@ -3155,7 +3404,7 @@ export const retryContextReply = (
     previous = path[index]
   const local = previous?.role === 'assistant' ? previous.error?.localMessage : undefined
   const rejected = contextWasRejected(local)
-  const refused = local?.key === 'compressionFailedRefused'
+  const refused = !rejected && local?.key === 'compressionFailedRefused'
   if (
     question?.role !== 'user' ||
     previous?.role !== 'assistant' ||
@@ -3163,7 +3412,7 @@ export const retryContextReply = (
     (!rejected &&
       !['compressionSuggested', 'compressionUnavailable'].includes(local?.key ?? '') &&
       !isCompressionFailure(local?.key)) ||
-    (mode === 'send' && rejected && !refused) ||
+    (mode === 'send' && rejected) ||
     (refused && mode !== 'send')
   ) {
     return
@@ -3201,14 +3450,11 @@ export const retryContextReply = (
 }
 
 const withSummaryText = (request: Request, summary?: ContextSummary): Request => {
-  if (!summary || summary.recentOnly) {
+  const note = contextSummaryNote(summary)
+  if (!note) {
     return request
   }
   // Keep the summary at user priority. The active persona remains the only system prompt.
-  const header = summary.retainedRanges?.length
-    ? '[Summary of omitted earlier turns. Original turns from that period are included below.]'
-    : '[Earlier conversation summary]'
-  const note = header + '\n' + summary.text + '\n[End of earlier summary]\n\n'
   const withNote = (q: UserMessage) => ({ ...q, content: note + q.content })
   const first = request.history[0]
   return first?.role === 'user'
@@ -3650,7 +3896,7 @@ const streamReply = async (
   let summary = applicableSummary(getSession(sessionId)?.contextSummary, rounds)
   const automaticCompression = mode === 'ask'
   const keepHistoryOnRetry = mode === 'send' && rejection?.compressionRefused === 1
-  let usesRetainedHistory = keepHistoryOnRetry || Boolean(summary?.retainedRanges?.length)
+  let hasRefusedHistory = keepHistoryOnRetry
   let compressionAttempted = false
   let checkPressure = true
   let recentKeep = 4
@@ -3741,6 +3987,28 @@ const streamReply = async (
         const serverExtensions = !taskMode && officialWebTools
         if (checkPressure) {
           checkPressure = false
+          const beforeCompression = summary
+          const documentRejection = rejection?.rejectionKey === 'replyDocumentCountLimit' ||
+            rejection?.rejectionKey === 'replyDocumentTextLimit'
+          const documentCountIn = (candidate?: ContextSummary) => {
+            const history = candidate ? uncompressedRounds(rounds, candidate) : rounds
+            const documents = [original.question, ...history.map(([question]) => question)]
+            return documents.reduce((count, question) => count + question.files.filter(
+              ({ id, isImage, serverId }) => !isImage && !omitted.has(id) &&
+                !(serverId && documentTexts?.has(serverId))
+            ).length, 0)
+          }
+          const improvesRejectedInput = (candidate: ContextSummary, requiredSavings = 0) => {
+            if (documentRejection) {
+              const remaining = documentCountIn(candidate)
+              return remaining < documentCountIn(beforeCompression) &&
+                (rejection?.rejectionKey !== 'replyDocumentCountLimit' ||
+                  !Number(rejection?.documentLimit) || remaining <= Number(rejection?.documentLimit))
+            }
+            const savings = estimateContextHistory(rounds, beforeCompression).tokens -
+              estimateContextHistory(rounds, candidate).tokens
+            return savings > 0 && savings >= requiredSavings
+          }
           if (keepHistoryOnRetry) {
             summary = await keepApprovedCompression(
               sessionId,
@@ -3758,22 +4026,33 @@ const streamReply = async (
                   ...original,
                   system: (initial.systemPrompt ?? original.persona?.prompt ?? '') + taskPrompt,
                 })
-          const plan = recovering
+          const recoveryPlan = recovering
             ? planRecoveryCompression(rounds, summary, connection, rejection)
-            : pressure?.near && !pressure.currentTooLarge
+            : undefined
+          const plan = recoveryPlan ?? (pressure?.near && !pressure.currentTooLarge
               ? planRecoveryCompression(rounds, summary, connection)
-              : pressure
+              : pressure)
           const skipped = compressionRefusals(
             connection, rounds, summary, getSession(sessionId)?.compressionCheckpoint
           )
           if (mode !== 'recent' && skipped.length) {
-            usesRetainedHistory = true
+            hasRefusedHistory = true
           }
           const canReduce = plan && compressionWork(plan, rounds, skipped).pending > 0
           if (mode === 'recent') {
             summary = recentChatContext(rounds, summary, recentKeep)
             if (!summary) {
               throw new ApiError('protocol', { key: 'compressionInputLarge', params: rejection })
+            }
+            if (rejection?.recoverContext === 1 && !improvesRejectedInput(summary)) {
+              recentKeep = 0
+              summary = recentChatContext(rounds, beforeCompression, recentKeep)
+              if (!summary || !improvesRejectedInput(summary)) {
+                throw new ApiError('protocol', {
+                  key: documentRejection ? 'replyDocumentInputLimit' : 'compressionInputLarge',
+                  params: rejection,
+                })
+              }
             }
             try {
               await saveContext(sessionId, summary, controller.signal)
@@ -3791,10 +4070,10 @@ const streamReply = async (
             }
           }
           if ((mode === 'compress' || recovering) && !canReduce) {
-            if (recovering && usesRetainedHistory) {
+            if (recovering && hasRefusedHistory) {
               throw new ApiError('protocol', { key: 'compressionRefusalTooLong', params: rejection })
             }
-            if (usesRetainedHistory) {
+            if (hasRefusedHistory) {
               throw new ApiError('protocol', { key: 'compressionFailedRefused' })
             }
             if (recovering && summary) {
@@ -3828,15 +4107,18 @@ const streamReply = async (
             compressionAttempted = true
             retention?.showProgress({ phase: 'compressing' })
             try {
-              summary = await compressRounds(
+              const compressed = await compressRounds(
                 sessionId,
                 connection,
                 rounds,
                 summary,
                 plan,
-                controller.signal
+                controller.signal,
+                retention?.progress,
+                !automaticCompression,
               )
-              usesRetainedHistory = Boolean(summary.retainedRanges?.length)
+              summary = compressed.summary
+              hasRefusedHistory ||= compressed.retainedReasons.some(({ reason }) => reason === 'refusal')
             } catch (error) {
               controller.signal.throwIfAborted()
               const failure = describeCompressionFailure(error)
@@ -3854,7 +4136,7 @@ const streamReply = async (
                     : failure.params,
                 })
               }
-              usesRetainedHistory = true
+              hasRefusedHistory = true
               const retained = applicableSummary(getSession(sessionId)?.contextSummary, rounds)
               // The same request already failed on the server. Retry only if we saved a smaller context.
               if (recovering && retained === summary) {
@@ -3867,6 +4149,12 @@ const streamReply = async (
               logEvent('chat', 'compression.refusal.continued', {
                 sessionId,
                 coveredRounds: summary?.coveredRounds ?? 0,
+              })
+            }
+            if (recovering && (!summary || !improvesRejectedInput(summary, recoveryPlan?.requiredSavings))) {
+              throw new ApiError('protocol', {
+                key: documentRejection ? 'replyDocumentInputLimit' : 'compressionStillTooLong',
+                params: rejection,
               })
             }
           }
@@ -3940,7 +4228,8 @@ const streamReply = async (
             getSession(sessionId), initial.agent, useSettings.getState().locale,
             original.prefix ? [...original.history, original.prefix] : original.history
           )
-        const windowTokens = contextLength(connection)
+        const memoryBudget = contextInputBudget(connection, 0.95)
+        const taskPromptBudget = contextInputBudget(connection, 0.94)
         const library = useAssistantLibrary.getState()
         const availableMemory =
           omitMemory ||
@@ -3949,12 +4238,11 @@ const streamReply = async (
           getSession(sessionId)?.memoryPaused ||
           initial.agent?.memory === 'off'
             ? 0
-            : windowTokens
-              ? Math.floor(windowTokens * 0.95) -
+            : memoryBudget !== undefined
+              ? memoryBudget -
                 estimateContextHistory(contextRounds(prepared.history, prepared.inherited)).tokens -
                 estimatedSystemTokens(baseSystem) -
-                estimatedUserTokens(prepared.question) -
-                contextReplyReserve(connection)
+                estimatedUserTokens(prepared.question)
               : 800
         const useNativeWeb = serverExtensions && (initial.agent?.search ?? true)
         const memory = await memoryForRequest({
@@ -4279,13 +4567,7 @@ const streamReply = async (
               load: loadBackupFile,
               blockIndex: () => reply.blocks.length,
               promptBudget:
-                connection && contextLength(connection) !== undefined
-                  ? Math.max(
-                      1_500,
-                      Math.floor((contextLength(connection) ?? 0) * 0.94) -
-                        contextReplyReserve(connection)
-                    )
-                  : undefined,
+                taskPromptBudget === undefined ? undefined : Math.max(1_500, taskPromptBudget),
               commit: () => persist(sessionId),
               publish: (task) => {
                 const waiting = task.pendingMcp !== undefined && !task.pendingMcp.submitted
@@ -4747,6 +5029,9 @@ const streamReply = async (
           if (!params.contextLimitTokens && rejection?.contextLimitTokens) {
             params.contextLimitTokens = rejection.contextLimitTokens
           }
+          const customLimits = connection.kind === 'custom'
+            ? providerModelContextLimits(connection.profile, connection.model) : undefined
+          const reportedTotal = Number(params.contextLimitTokens) || undefined
           if (preparedContext) {
             const sentRounds = contextRounds(preparedContext.history, preparedContext.inherited)
             const question = preparedContext.question
@@ -4755,7 +5040,8 @@ const streamReply = async (
               estimatedSystemTokens(initial.systemPrompt ?? '') +
               estimatedUserTokens(question) +
               (preparedContext.prefix ? estimatedTokens(getReplyText(preparedContext.prefix)) : 0) +
-              contextReplyReserve(connection)
+              (customLimits?.inputWindow !== undefined && customLimits.totalWindow === undefined
+                && reportedTotal === undefined ? 0 : contextReplyReserve(connection))
             params.estimatedRequestTokens += sentMemoryTokens
             params.requestQuestionFiles = question.files.length
           }
@@ -4771,7 +5057,6 @@ const streamReply = async (
             { sessionId, replyId: reply.id, ...params },
             'warn'
           )
-          const limit = Number(params.contextLimitTokens) || contextLength(connection)
           if (
             !receivedContent &&
             !inlineAttempted &&
@@ -4784,8 +5069,7 @@ const streamReply = async (
             const allowed = Number(params.documentLimit)
             // 官方连接带上文档时，服务端报的上限往往是把文档摊成正文的解析限制，比聊天窗口小得多；
             // 内联重试要按真实聊天窗口算预算，否则会误判“放不下”而放弃改用本地文字发送。
-            const inlineLimit =
-              (connection.kind === 'deepseek' ? contextLength(connection) : limit) ?? Infinity
+            const inlineLimit = contextLength(connection) ?? Infinity
             const texts = await localDocumentRetry(
               sessionId,
               preparedContext,
@@ -4804,12 +5088,13 @@ const streamReply = async (
               continue
             }
           }
+          const sharedLimit = reportedTotal ?? customLimits?.totalWindow
           if (
             !receivedContent &&
             local.key === 'replyContextTooLong' &&
             connection.kind === 'custom' &&
-            limit &&
-            providerOutputBudget(connection.profile, connection.model) >= limit
+            sharedLimit &&
+            providerOutputBudget(connection.profile, connection.model) >= sharedLimit
           ) {
             reply = settleReply(reply, 'error', Date.now(), {
               kind: 'protocol',
@@ -4871,7 +5156,7 @@ const streamReply = async (
             mode = 'recover'
             continue
           }
-          if (!receivedContent && usesRetainedHistory) {
+          if (!receivedContent && hasRefusedHistory) {
             reply = settleReply(reply, 'error', Date.now(), {
               kind: 'protocol',
               message: '',

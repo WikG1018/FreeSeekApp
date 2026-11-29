@@ -11,7 +11,9 @@ import {
 } from '../../speech/roleMarkers.js'
 import { fail } from './errors.js'
 import { isTranslationKey, type TranslationMessage } from '../../../i18n/index.js'
-import { MAX_SUMMARY_CHARS, validRetainedRanges } from '../contextCompression.js'
+import { LEGACY_SUMMARY_CHARS, MAX_SUMMARY_CHARS, mergeRetainedRanges, validRetainedRanges } from '../contextCompression.js'
+import { compressionRetentionReasons, validContextSummaryDetails } from '../contextSummaryDetails.js'
+import type { ContextSummary } from '../types.js'
 import { validModel } from '../../providers.js'
 import { isReasoningAdapter, isReasoningLevel } from '../../reasoning.js'
 import {
@@ -664,30 +666,28 @@ const message = (value: unknown): Message => {
   }
 }
 
-const contextSummary = (value: unknown) => {
-  const raw = record(value),
-    text = string(raw.text),
-    coveredRounds = number(raw.coveredRounds)
-  const signature = string(raw.signature)
-  if (
-    !text.trim() ||
-    text.length > MAX_SUMMARY_CHARS ||
-    !Number.isSafeInteger(coveredRounds) ||
-    coveredRounds < 1 ||
-    !/^[a-z0-9]{1,7}-[a-z0-9]{1,7}$/.test(signature)
-  ) {
+const summarySignature = (value: unknown) => {
+  const signature = string(value)
+  return /^[a-z0-9]{1,7}-[a-z0-9]{1,7}$/.test(signature) ? signature : invalid()
+}
+const summaryRanges = (value: unknown) => list(value, (item) => {
+  const range = record(item)
+  return { start: number(range.start), end: number(range.end) }
+})
+const summaryEstimate = (value: unknown) => {
+  const estimate = record(value)
+  return { before: number(estimate.before), after: number(estimate.after) }
+}
+
+const contextSummary = (value: unknown, minChars: number, maxChars: number): ContextSummary => {
+  const raw = record(value)
+  const text = string(raw.text)
+  const coveredRounds = number(raw.coveredRounds)
+  if (!text.trim() || text.length < minChars || text.length > maxChars ||
+      !Number.isSafeInteger(coveredRounds) || coveredRounds < 1) {
     return invalid()
   }
-  const historyEstimate = optional(raw.historyEstimate, (value) => {
-    const estimate = record(value)
-    return { before: number(estimate.before), after: number(estimate.after) }
-  })
-  const retainedRanges = optional(raw.retainedRanges, (value) =>
-    list(value, (item) => {
-      const range = record(item)
-      return { start: number(range.start), end: number(range.end) }
-    })
-  )
+  const retainedRanges = optional(raw.retainedRanges, summaryRanges)
   if (
     retainedRanges?.length &&
     (raw.recentOnly === true ||
@@ -696,15 +696,73 @@ const contextSummary = (value: unknown) => {
   ) {
     return invalid()
   }
-  return {
+  const base = {
     text,
     coveredRounds,
-    signature,
+    signature: summarySignature(raw.signature),
     updatedAt: number(raw.updatedAt),
-    historyEstimate,
+    historyEstimate: optional(raw.historyEstimate, summaryEstimate),
     ...(retainedRanges?.length && { retainedRanges }),
     ...(raw.recentOnly === undefined ? {} : { recentOnly: boolean(raw.recentOnly) }),
   }
+  if (raw.retainedContextDetails === undefined) {
+    return base
+  }
+  const details = record(raw.retainedContextDetails)
+  if (details.version !== 1 || base.recentOnly) {
+    return invalid()
+  }
+  const restored = {
+    ...base,
+    signature: summarySignature(details.signature),
+    historyEstimate: optional(details.historyEstimate, summaryEstimate),
+    retainedRanges: optional(details.retainedRanges, summaryRanges),
+    retainedReasons: optional(details.retainedReasons, (value) => list(value, (item) => {
+      const range = record(item)
+      const reason = compressionRetentionReasons.find((option) => option === range.reason)
+      return reason ? { start: number(range.start), end: number(range.end), reason } : invalid()
+    })),
+    supplements: optional(details.supplements, (value) => list(value, (item) => {
+      const note = record(item)
+      return {
+        ranges: summaryRanges(note.ranges),
+        text: string(note.text),
+        firstAt: number(note.firstAt),
+        lastAt: number(note.lastAt),
+      }
+    })),
+  }
+  const sameRanges = (ranges: NonNullable<ContextSummary['retainedRanges']>) =>
+    mergeRetainedRanges(ranges).map(({ start, end }) => start + ':' + end).join(',')
+  if (
+    (!restored.retainedReasons?.length && !restored.supplements?.length) ||
+    !validRetainedRanges(restored.retainedRanges ?? [], 0, coveredRounds) ||
+    !validContextSummaryDetails(restored) ||
+    sameRanges(retainedRanges ?? []) !== sameRanges([
+      ...restored.retainedRanges ?? [], ...(restored.supplements ?? []).flatMap((note) => note.ranges),
+    ])
+  ) {
+    return invalid()
+  }
+  return restored
+}
+
+const legacyContextSummary = (value: unknown) => contextSummary(value, 1, LEGACY_SUMMARY_CHARS)
+const longContextSummary = (value: unknown) =>
+  contextSummary(value, LEGACY_SUMMARY_CHARS + 1, MAX_SUMMARY_CHARS)
+
+/** Optional ZIP extension for completed summaries too long for older readers. */
+const extendedContextSummaries = (value: unknown) => {
+  const raw = record(value)
+  if (raw.version !== 1) {
+    return invalid()
+  }
+  const own = optional(raw.contextSummary, longContextSummary)
+  const inherited = optional(raw.inherited, longContextSummary)
+  if (!own && !inherited) {
+    return invalid()
+  }
+  return { own, inherited }
 }
 
 const MIMO_PRESETS = ['冰糖', '茉莉', '苏打', '白桦', 'Mia', 'Chloe', 'Milo', 'Dean', 'mimo_default'] as const
@@ -814,6 +872,13 @@ export const readNativeSession = (value: unknown): Session => {
   const inherited =
     item.inherited == null ? (item.inherited as null | undefined) : record(item.inherited)
   const persona = item.persona == null ? (item.persona as null | undefined) : record(item.persona)
+  const extended = optional(item.extendedContextSummaries, extendedContextSummaries)
+  if (
+    (extended?.own && item.contextSummary !== undefined) ||
+    (extended?.inherited && (!inherited || inherited.contextSummary !== undefined))
+  ) {
+    invalid()
+  }
   return {
     id: id(item.id),
     title: string(item.title),
@@ -835,7 +900,7 @@ export const readNativeSession = (value: unknown): Session => {
       return { sessionId: id(source.sessionId), messageId: id(source.messageId) }
     }),
     messages,
-    contextSummary: optional(item.contextSummary, contextSummary),
+    contextSummary: extended?.own ?? optional(item.contextSummary, legacyContextSummary),
     compressionPromptShown: optional(item.compressionPromptShown, boolean),
     compressionUsage: optional(item.compressionUsage, (value) =>
       list(value, (raw) => {
@@ -850,6 +915,18 @@ export const readNativeSession = (value: unknown): Session => {
           createdAt: number(entry.createdAt),
           model: validModel(entry.model) ? entry.model : invalid(),
           connection: { providerId, revision: optional(ref.revision, id) },
+          ...(entry.requestId !== undefined && { requestId: id(entry.requestId) }),
+          ...(entry.phase !== undefined && {
+            phase: entry.phase === 'leaf' || entry.phase === 'merge' ? entry.phase : invalid(),
+          }),
+          ...(entry.requestedOutputTokens !== undefined && {
+            requestedOutputTokens: number(entry.requestedOutputTokens),
+          }),
+          ...(entry.stopReason !== undefined && {
+            stopReason: entry.stopReason === 'end_turn' || entry.stopReason === 'max_tokens' ||
+              entry.stopReason === 'tool_use' || entry.stopReason === 'refusal' ? entry.stopReason : invalid(),
+          }),
+          ...(entry.sourceChars !== undefined && { sourceChars: number(entry.sourceChars) }),
         }
       })
     ),
@@ -858,7 +935,7 @@ export const readNativeSession = (value: unknown): Session => {
       ? {
           fromId: id(inherited.fromId),
           fromTitle: string(inherited.fromTitle),
-          contextSummary: optional(inherited.contextSummary, contextSummary),
+          contextSummary: extended?.inherited ?? optional(inherited.contextSummary, legacyContextSummary),
           messages: list(inherited.messages, message),
           ...(inherited.voiceRoles !== undefined && { voiceRoles: voiceRoles(inherited.voiceRoles) }),
         }

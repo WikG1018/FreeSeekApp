@@ -1,5 +1,12 @@
 # Release notes
 
+## v3.1.19
+
+- Fixed repeated output-limit errors when compressing long conversations. FreeSeek sizes each batch for the selected DeepSeek or custom model and adjusts the output budget using the service response.
+- If one batch cannot be summarized, its messages and attachments are kept while later history is processed. Choose Continue compression to retry unfinished history. Pending messages and attachments are sent after the summary is saved.
+- Interrupted compression can resume. Large conversations require fewer full saves, and older compression usage is counted once. Diagnostics now correlate compression requests with the conversation, model and failure reason.
+- Backups can restore long summaries and recovered history notes. Fixed the official Anthropic endpoint for Xiaomi MiMo Token Plan.
+
 ## v3.1.18
 
 - Fixed long waits after sending or editing messages in large Android conversations. Chats can send and continue as soon as the local conversation is saved. The on-device recovery copy updates in the background and combines rapid changes.

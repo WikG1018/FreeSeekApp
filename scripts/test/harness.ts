@@ -25,6 +25,7 @@ import * as speech from '../../src/services/api/speech.js'
 import { sumMessageUsage } from '../../src/services/chat/usage.js'
 import type { Session, UserMessage, AssistantMessage } from '../../src/services/chat/types.js'
 import type { MessageUsage, StopReason } from '../../src/services/api/types.js'
+import { readCompressionInput } from './compression-payload.mjs'
 
 const user = (id: string, content: string, patch: Partial<UserMessage> = {}): UserMessage => ({
   id,
@@ -117,6 +118,8 @@ import * as diagnosticShare from '../../src/services/shareDiagnostics.js'
 import * as drafts from '../../src/services/chat/drafts.js'
 import * as uploads from '../../src/services/attachments.js'
 import * as reply from '../../src/services/chat/reply.js'
+import * as compression from '../../src/services/chat/contextCompression.js'
+import * as compressionBudget from '../../src/services/chat/compressionBudget.js'
 import * as backup from '../../src/services/chat/backup.js'
 import * as usage from '../../src/services/usage.js'
 import * as screenTime from '../../src/services/screenTime.js'
@@ -132,6 +135,7 @@ import * as roleVoiceProfile from '../../src/services/speech/roleVoiceProfile.js
 import * as historyCheckpoint from '../../src/services/chat/historyCheckpoint.js'
 import { readNativeSession } from '../../src/services/chat/history/nativeSchema.js'
 import * as searchPanel from '../../src/components/search/searchPanelState.js'
+import { openContextSummary } from '../../src/components/messages/ContextSummaryDialog.js'
 import * as mobileSider from '../../src/components/sider/mobileSiderState.js'
 import * as settingsDialog from '../../src/components/settings/settingsDialogState.js'
 import { toSessionFile } from '../../src/services/chat/history/toArchive.js'
@@ -161,6 +165,9 @@ Object.assign(window, {
     drafts,
     uploads,
     reply,
+    compression,
+    compressionBudget,
+    readCompressionInput,
     backup,
     usage,
     screenTime,
@@ -177,6 +184,7 @@ Object.assign(window, {
     readNativeSession,
     settingsDialog,
     searchPanel,
+    openContextSummary,
     mobileSider,
     toSessionFile,
     toLocalSession,

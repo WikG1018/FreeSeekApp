@@ -15,7 +15,7 @@ export const normalizeSession = (session: Session): Session =>
       }
 
 /** 展示内容与请求上下文共用当前选中的分支路径。 */
-export const getVisibleMessages = (session: Session): Message[] => {
+export const getVisibleMessages = (session: Pick<Session, 'messages' | 'rootMessageId'>): Message[] => {
   if (session.rootMessageId === undefined) {
     return session.messages
   }

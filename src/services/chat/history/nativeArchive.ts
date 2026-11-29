@@ -1,7 +1,8 @@
 import * as db from '../db.js'
 import { mapSessionMessages, allSessionMessages, mapSessionFileIds, sessionOriginalIds } from '../sessionData.js'
 import { getVisibleMessages, normalizeSession } from '../branches.js'
-import { contextRounds, rebaseContextSummary } from '../contextCompression.js'
+import { contextRounds, LEGACY_SUMMARY_CHARS, rebaseContextSummary } from '../contextCompression.js'
+import { contextSummaryForArchive } from '../retainedCompression.js'
 import { logEvent, diagnosticError } from '../../diagnostics/log.js'
 import {
   discardImportedWorkspaces,
@@ -275,8 +276,35 @@ const packSession = (original: Session) => {
       ? { ...settled, task: { ...settled.task, pendingMcp: undefined } }
       : settled
   })
-  readNativeSession(session)
-  const snapshot = { ...session, compressionCheckpoint: undefined }
+  // Old clients ignore unknown fields. Keep the legacy summary field absent for a long
+  // summary so an old client can restore the original chat without treating a clipped
+  // fragment as a complete memory. The versioned extension is restored by new clients.
+  const own = contextSummaryForArchive(
+    session.contextSummary, contextRounds(getVisibleMessages(session), session.inherited)
+  )
+  const inherited = session.inherited ? contextSummaryForArchive(
+    session.inherited.contextSummary, contextRounds(session.inherited.messages)
+  ) : undefined
+  const longOwn = typeof own?.text === 'string' && own.text.length > LEGACY_SUMMARY_CHARS
+  const longInherited = typeof inherited?.text === 'string' && inherited.text.length > LEGACY_SUMMARY_CHARS
+  const snapshot = {
+    ...session,
+    contextSummary: longOwn ? undefined : own,
+    inherited: session.inherited ? {
+      ...session.inherited,
+      contextSummary: longInherited ? undefined : inherited,
+    } : session.inherited,
+    ...(longOwn || longInherited ? {
+      extendedContextSummaries: {
+        version: 1,
+        ...(longOwn && { contextSummary: own }),
+        ...(longInherited && { inherited }),
+      },
+    } : {}),
+    compressionCheckpoint: undefined,
+    retainedCompressionCheckpoint: undefined,
+  }
+  readNativeSession(snapshot)
   try {
     return { session, entries: [{ name: sessionPath(session.id), blob: json(snapshot) }] }
   } catch (error) {
@@ -447,7 +475,7 @@ const restoreSplitSession = async (
   return head
 }
 
-const remapArchivedAttachments = (session: Session, mapFileId: (id: string) => string) => {
+export const remapArchivedAttachments = (session: Session, mapFileId: (id: string) => string) => {
   const mapped = mapSessionFileIds(session, mapFileId)
   if (mapped === session) {
     return session
@@ -458,6 +486,11 @@ const remapArchivedAttachments = (session: Session, mapFileId: (id: string) => s
       contextRounds(getVisibleMessages(session), session.inherited),
       contextRounds(getVisibleMessages(mapped), mapped.inherited)
     )
+  }
+  // An unfinished local job is tied to its original attachment references.
+  if (mapped.compressionCheckpoint || mapped.retainedCompressionCheckpoint) {
+    mapped.compressionCheckpoint = undefined
+    mapped.retainedCompressionCheckpoint = undefined
   }
   if (session.inherited?.contextSummary && mapped.inherited) {
     mapped.inherited.contextSummary = rebaseContextSummary(

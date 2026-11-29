@@ -51,6 +51,11 @@ const goProtocolPath: Record<ProviderProfile['protocol'], string> = {
   anthropic: '/anthropic/v1',
   gemini: '/google/v1beta',
 }
+const isMiMoTokenPlanAnthropicBase = (profile: ProviderProfile, url: URL) =>
+  url.protocol === 'https:' && !url.port &&
+  profile.protocol === 'anthropic' && url.pathname.replace(/\/+$/, '') === '/anthropic' &&
+  /^token-plan-(cn|sgp|ams)\.xiaomimimo\.com$/.test(url.hostname)
+
 export const providerEndpoint = (
   profile: ProviderProfile,
   operation: 'models' | 'chat',
@@ -63,11 +68,12 @@ export const providerEndpoint = (
   const url = new URL(profile.url)
   const go = isOpenCodeGoUrl(url)
   let path = url.pathname.replace(/\/+$/, '')
-  path = path
-    .replace(/\/(chat\/completions|responses|messages)$/, '')
+  path = path.replace(/\/(chat\/completions|responses|messages)$/, '')
     .replace(/\/models\/[^/]+:(streamGenerateContent|generateContent)$/, '')
   if (go) {
     path = OPEN_CODE_GO_PATH + (operation === 'models' ? '/v1' : goProtocolPath[profile.protocol])
+  } else if (isMiMoTokenPlanAnthropicBase(profile, url)) {
+    path = operation === 'models' ? '/v1' : '/anthropic/v1'
   } else if (!path) {
     path = profile.protocol === 'gemini' ? '/v1beta' : '/v1'
   }
@@ -338,7 +344,20 @@ export const fetchProviderResponse = async (
     clearTimeout(timer)
   }
 }
-export type ProviderCatalogModel = { id: string; contextWindow?: number; outputLimit?: number }
+export type ProviderCatalogModel = {
+  id: string
+  contextWindow?: number
+  contextWindowKind?: 'total' | 'input'
+  inputWindow?: number
+  outputLimit?: number
+}
+const catalogLimit = (values: unknown[], minimum: number, maximum: number) => {
+  const valid = values.filter(
+    (value): value is number =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum && value <= maximum
+  )
+  return valid.length ? Math.min(...valid) : undefined
+}
 const loadProviderCatalog = async (
   input: ProviderProfile,
   signal: AbortSignal
@@ -371,23 +390,31 @@ const loadProviderCatalog = async (
         }
         const id = text(value.id || value.name).replace(gemini ? /^models\// : /$^/, '')
         if (id && id.length <= 200 && !Array.from(id).some((char) => char.charCodeAt(0) < 32)) {
-          const advertised =
-            value.context_length ??
-            value.context_window ??
-            value.inputTokenLimit ??
-            record(value.limit).context
-          const contextWindow =
-            typeof advertised === 'number' &&
-            Number.isSafeInteger(advertised) &&
-            advertised >= 512 &&
-            advertised <= 10000000
-              ? advertised
-              : undefined
-          const output = value.outputTokenLimit ?? value.max_output_tokens ?? value.max_completion_tokens ??
-            record(value.top_provider).max_completion_tokens
-          const outputLimit = typeof output === 'number' && Number.isSafeInteger(output) &&
-            output >= 16 && output <= 1048576 ? output : undefined
-          models.set(id, { id, contextWindow, ...(outputLimit !== undefined && { outputLimit }) })
+          const totalWindow = catalogLimit([
+            value.context_length,
+            value.context_window,
+            record(value.limit).context,
+          ], 512, 10000000)
+          const inputWindow = catalogLimit([
+            value.inputTokenLimit,
+            value.max_input_tokens,
+            record(value.limit).input,
+          ], 512, 10000000)
+          const contextWindow = totalWindow ?? inputWindow
+          const contextWindowKind = totalWindow !== undefined ? 'total' : 'input'
+          const outputLimit = catalogLimit([
+            value.outputTokenLimit,
+            value.max_output_tokens,
+            value.max_completion_tokens,
+            record(value.top_provider).max_completion_tokens,
+            record(value.limit).output,
+          ], 16, 1048576)
+          models.set(id, {
+            id,
+            ...(contextWindow !== undefined && { contextWindow, contextWindowKind }),
+            ...(totalWindow !== undefined && inputWindow !== undefined && { inputWindow }),
+            ...(outputLimit !== undefined && { outputLimit }),
+          })
         }
       }
       const token = gemini
@@ -558,6 +585,7 @@ const providerStopReason = (
     case 'image_safety':
     case 'image_prohibited_content':
     case 'image_recitation':
+    case 'model_armor':
       return 'refusal'
     case 'pause_turn':
       return 'interrupted'
@@ -589,12 +617,14 @@ export async function* streamProviderMessage(
     managedTools,
     task,
     retryInitialRequest,
+    requireComplete,
   }: RequestContext & {
     search?: SearchTool
     maxOutputTokens?: number
     managedTools?: boolean
     task?: TaskToolset
     retryInitialRequest?: boolean
+    requireComplete?: boolean
   } = {}
 ): AsyncGenerator<MessageStreamEvent> {
   validateProviderModelOutput(input, model)
@@ -630,7 +660,7 @@ export async function* streamProviderMessage(
     }
   }
   const context = { requestId, sessionId, operationId: requestId }
-  if (managedTools || task) {
+  if (managedTools || task || requireComplete) {
     // Agent runs expose the app's allowed tools, not tools inherited from provider options.
     delete body.tools
     delete body.tool_choice
@@ -638,6 +668,16 @@ export async function* streamProviderMessage(
     delete body.toolConfig
     delete body.functions
     delete body.function_call
+  }
+  if (requireComplete) {
+    // A summary must end naturally and must not activate provider-side tools.
+    delete body.stop
+    delete body.stop_sequences
+    delete body.web_search_options
+    delete body.mcp_servers
+    if (profile.protocol === 'gemini') {
+      delete record(body.generationConfig).stopSequences
+    }
   }
   // Keep explicitly configured provider tools intact.
   if (search && (array(body.tools).length || array(body.functions).length)) {
@@ -652,7 +692,10 @@ export async function* streamProviderMessage(
   }
   if (!search && !task) {
     const canRetry = retryInitialRequest && !array(body.tools).length && !array(body.functions).length
-    yield* streamProviderRound(profile, model, body, signal, context, undefined, false, canRetry)
+    yield* streamProviderRound(profile, model, body, signal, context, undefined, {
+      retryInitialRequest: canRetry,
+      requireComplete,
+    })
     return
   }
   if (
@@ -677,8 +720,7 @@ export async function* streamProviderMessage(
       requestSignal,
       { ...context, requestId },
       collector,
-      Boolean(task),
-      Boolean(!task && requestId && retryInitialRequest)
+      { showToolInput: Boolean(task), retryInitialRequest: Boolean(!task && requestId && retryInitialRequest) }
     )
   }
   if (task) {
@@ -696,8 +738,11 @@ async function* streamProviderRound(
   signal: AbortSignal,
   { requestId = createId(), sessionId, operationId }: RequestContext,
   collector?: SearchTurnCollector,
-  showToolInput = false,
-  retryInitialRequest = false
+  { showToolInput, retryInitialRequest, requireComplete }: {
+    showToolInput?: boolean
+    retryInitialRequest?: boolean
+    requireComplete?: boolean
+  } = {}
 ): AsyncGenerator<MessageStreamEvent, ReturnType<SearchTurnCollector['finish']>> {
   const url = providerEndpoint(profile, 'chat', model, profile.stream)
   let activeRequestId = requestId
@@ -723,6 +768,7 @@ async function* streamProviderRound(
   const progress = new ChatStreamProgress()
   let receivedToolInput = false
   let stopFailure: ApiError | undefined
+  let knownStop = false
   const readUsage = createProviderUsageReader(profile.protocol)
   const rememberUsage = (raw: unknown) => {
     usage = readUsage(raw) ?? usage
@@ -739,6 +785,7 @@ async function* streamProviderRound(
     } else if (parsed === undefined) {
       stopFailure ??= new ApiError('interrupted', { key: 'providerUnknownStopReason' })
     } else {
+      knownStop = true
       reason = parsed
     }
   }
@@ -787,11 +834,9 @@ async function* streamProviderRound(
         : { type: 'text_delta', text: value },
     }
   }
-  const consume = function* (data: Json): Generator<MessageStreamEvent> {
+  const consume = function* (data: Json, streaming: boolean): Generator<MessageStreamEvent> {
     if (data.error || data.type === 'error' || data.type === 'response.failed') {
-      if (data.type === 'response.failed') {
-        rememberUsage(record(data.response).usage)
-      }
+      rememberUsage(record(data.response).usage ?? data.usage ?? data.usageMetadata)
       throw new ApiError('stream', remoteLimit(data) ?? { key: 'providerRemoteError' })
     }
     collector?.read(data)
@@ -843,7 +888,7 @@ async function* streamProviderRound(
         yield* delta(data.delta, true)
       }
       const result = data.response ? record(data.response) : data
-      if (responseEnded(data.type) || (!data.type && Array.isArray(data.output))) {
+      if (responseEnded(data.type) || !streaming) {
         const includeText = !emittedText
         if (Array.isArray(result.output)) {
           for (const value of result.output) {
@@ -869,6 +914,7 @@ async function* streamProviderRound(
         const status = text(result.status)
         const incomplete = status === 'incomplete' || data.type === 'response.incomplete'
         if (
+          (requireComplete && !streaming && !status) ||
           (status && status !== 'completed' && status !== 'incomplete') ||
           data.type === 'response.cancelled' ||
           data.type === 'response.canceled' ||
@@ -880,7 +926,8 @@ async function* streamProviderRound(
       }
     } else if (profile.protocol === 'gemini') {
       const candidate = record(Array.isArray(data.candidates) ? data.candidates[0] : undefined)
-      if (record(data.promptFeedback).blockReason) {
+      const blocked = text(record(data.promptFeedback).blockReason)
+      if (blocked && blocked !== 'BLOCK_REASON_UNSPECIFIED') {
         reason = 'refusal'
         completed = true
       }
@@ -936,12 +983,12 @@ async function* streamProviderRound(
         const stop = text(record(data.delta).stop_reason)
         setReason(stop)
         rememberUsage(data.usage)
-        if (stop && !receivedToolInput && reason !== 'tool_use') {
+        if (!requireComplete && stop && !receivedToolInput && reason !== 'tool_use') {
           completed = true
         }
       }
       if (data.type === 'message_stop') {
-        completed = true
+        completed = !requireComplete || knownStop
       }
       if (data.type === 'message' && Array.isArray(data.content)) {
         for (const part of data.content) {
@@ -950,7 +997,7 @@ async function* streamProviderRound(
         }
         setReason(data.stop_reason)
         rememberUsage(data.usage)
-        completed = true
+        completed = !requireComplete || knownStop
       }
     }
     if (completed && !receivedToolInput && reason !== 'tool_use') {
@@ -972,23 +1019,32 @@ async function* streamProviderRound(
         undefined,
         progress
       )) {
-        if (event.data.trim() === '[DONE]') {
-          completed = true
+        if (event.event !== 'error' && event.data.trim() === '[DONE]') {
+          completed ||= profile.protocol === 'openai'
           break
         }
         let data: Json
         try {
           data = record(JSON.parse(event.data))
         } catch {
+          if (event.event === 'error') {
+            throw new ApiError('stream', describeKnownApiError(event.data) ?? { key: 'providerRemoteError' })
+          }
           throw new ApiError('protocol', { key: 'providerInvalidResponse' })
         }
-        yield* consume(data)
-        if (data.type === 'message_stop' || responseEnded(data.type)) {
+        if (event.event === 'error') {
+          data.type = 'error'
+        }
+        yield* consume(data, true)
+        if (
+          (profile.protocol === 'anthropic' && data.type === 'message_stop') ||
+          (profile.protocol === 'responses' && responseEnded(data.type))
+        ) {
           break
         }
       }
     } else {
-      yield* consume(await readApiJson(response, signal))
+      yield* consume(await readApiJson(response, signal), false)
     }
     signal.throwIfAborted()
     const finalReason = reason as StopReason

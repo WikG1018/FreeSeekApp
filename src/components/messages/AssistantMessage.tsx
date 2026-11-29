@@ -9,6 +9,7 @@ import { canContinueReply } from '../../services/chat/reply.js'
 import { canBranchFromReply } from '../../services/chat/forkConversation.js'
 import {
   continueReply,
+  compressionProgressMessage,
   regenerateReply,
   newChat,
   retryContextReply,
@@ -91,7 +92,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const notice = streaming ? null : describeReply(message)
   const compressionPrompt = message.error?.localMessage?.key === 'compressionSuggested'
   const rejectedContext = contextWasRejected(message.error?.localMessage)
-  const compressionRefused = message.error?.localMessage?.key === 'compressionFailedRefused'
+  const compressionRefused = !rejectedContext && message.error?.localMessage?.key === 'compressionFailedRefused'
   const summaryExhausted = message.error?.localMessage?.key === 'compressionStillTooLong'
   const projection = compressionPrompt ? message.error?.localMessage?.params : undefined
   // 安全拒绝：已下发的思考与正文按协议丢弃，只显示模板答复。
@@ -113,6 +114,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const thinkingOnly = !responseText.trim() && message.blocks.some((block) => block.type === 'thinking')
   const copyText = responseText || message.task?.run?.question || notice?.text
   const compressing = useChatStore((s) => (streaming ? s.compressing[sessionId] : undefined))
+  const compressionProgress = compressing && compressionProgressMessage(compressing)
   const summaryEntry = `${message.id}-summary`
   return (
     <div ref={root} className={clsx(styles.message, fresh && styles.fresh)} data-message-id={message.id}>
@@ -202,8 +204,8 @@ export const AssistantMessage = memo(function AssistantMessage({
         !notice && (
           <AgentRunRecovery task={message.task} sessionId={sessionId} replyId={message.id} />
         )}
-      {compressing ? (
-        <div role="status">{t('compressionProgress', { percent: compressing.percent })}</div>
+      {compressionProgress ? (
+        <div role="status">{t(compressionProgress.key, compressionProgress.params)}</div>
       ) : null}
       {notice?.presentation === 'response' ? (
         <Markdown

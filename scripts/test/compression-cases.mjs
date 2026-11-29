@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { runAdaptiveCompressionCases } from './compression-adaptive-cases.mjs'
+import { readCompressionInput } from './compression-payload.mjs'
 
 export const runCompressionCases = async (run) => {
+  await runAdaptiveCompressionCases(run)
   await run(
     '1M context usage counts inherited history and drops the portion covered by a summary',
     async (page) => {
@@ -97,7 +100,7 @@ export const runCompressionCases = async (run) => {
                   .map((part) => part.source.file_id)
               : []
           )
-          const summary = String(body.system).includes('summar')
+          const summary = Boolean(a.readCompressionInput(body))
           sent.push({
             documents: documents.length,
             current: documents.includes('file-api-current'),
@@ -377,16 +380,18 @@ export const runCompressionCases = async (run) => {
         const ordinaryFetch = window.fetch
         window.fetch = async (url, init) => {
           if (!String(url).includes('model.example/')) return ordinaryFetch(url, init)
-          const body = JSON.parse(init.body),
-            user = body.messages.find((m) => m.role === 'user')
-          const content = Array.isArray(user.content) ? user.content[0].text : user.content
+          const body = JSON.parse(init.body)
           modelIds.push(body.model)
           let answer = 'fixture-answer'
-          if (body.messages[0].content.includes('Summarize the conversation')) {
-            const chunk = JSON.parse(content)
-            chunks.push(chunk.conversation_excerpt)
-            summaries.push(chunk.previous_summary)
-            answer = 'Earlier notes ' + chunks.length
+          const input = a.readCompressionInput(body)
+          if (input) {
+            summaries.push(input)
+            if (input.conversation_excerpt) {
+              chunks.push(input.conversation_excerpt)
+              answer = 'Earlier notes ' + chunks.length
+            } else {
+              answer = 'Earlier notes combined'
+            }
           } else sent.push(body)
           return new Response(
             JSON.stringify({
@@ -417,7 +422,7 @@ export const runCompressionCases = async (run) => {
         const summarized = a.store.currentContextSummary(state())
         if (!summarized)
           throw Error('Missing summary: ' + JSON.stringify(state().messages.at(-1).error))
-        const edited = a.store.editContextSummary('long', summarized, 'User edited facts')
+        const edited = await a.store.editContextSummary('long', summarized, 'User edited facts')
         const blob = (await a.backup.exportHistory()).blob
         await a.backup.importHistory(new File([blob], 'test.zip'), undefined, async () =>
           new Set(['long'])
@@ -474,9 +479,9 @@ export const runCompressionCases = async (run) => {
       assert.equal(result.originalFile, 'FILE')
       assert.deepEqual(result.models, ['small-context'])
       assert.equal(result.activePersona, 'Keep the persona')
-      assert.ok(result.chunkCount > 1 && result.charges === result.chunkCount)
-      assert.equal(result.summaries[0], '')
-      assert.equal(result.summaries.at(-1), 'Earlier notes ' + (result.chunkCount - 1))
+      assert.ok(result.chunkCount > 1 && result.charges === result.summaries.length)
+      assert.ok(result.summaries.filter(({ conversation_excerpt }) => conversation_excerpt)
+        .every(({ previous_summary }) => !previous_summary))
       assert.ok(
         result.inputs.includes('🌊末尾') &&
           result.inputs.includes('reference.txt') &&
@@ -499,13 +504,13 @@ export const runCompressionCases = async (run) => {
         a.settings.setAutoCompress(true)
         a.settings.setApiKey('fixture')
         const results = []
-        for (const mode of ['recover', 'exhaust', 'output', 'single']) {
+        for (const mode of ['recover', 'exhaust', 'shortfall', 'output', 'single']) {
           const existing = f.session({
             id: mode,
             messages:
               mode === 'single'
                 ? []
-                : [f.user('old', 'early fact'), f.assistant('reply', 'remembered')],
+                : [f.user('old', 'early fact ' + '合成记录'.repeat(100)), f.assistant('reply', 'remembered')],
           })
           await a.seed([existing])
           let summaries = 0,
@@ -528,7 +533,9 @@ export const runCompressionCases = async (run) => {
             const message =
               mode === 'output'
                 ? 'max_tokens must be less than or equal to 8192'
-                : 'maximum context length is 1048576 tokens'
+                : mode === 'shortfall'
+                  ? 'user input too long, 1056020 tokens exceeds max 1048576 tokens'
+                  : 'user input too long, 1048704 tokens exceeds max 1048576 tokens'
             return new Response(
               JSON.stringify({ error: { type: 'invalid_request_error', message } }),
               { status: 400 }
@@ -553,6 +560,13 @@ export const runCompressionCases = async (run) => {
         { attempts: 2, summaries: 1, status: 'done', error: null, userCount: 2 },
         {
           attempts: 2,
+          summaries: 1,
+          status: 'error',
+          error: 'compressionStillTooLong',
+          userCount: 2,
+        },
+        {
+          attempts: 1,
           summaries: 1,
           status: 'error',
           error: 'compressionStillTooLong',
@@ -672,7 +686,7 @@ export const runCompressionCases = async (run) => {
         const messages = [
           ...Array.from({ length: 6 }, (_, index) => [
             f.user('q' + index, 'earlier passage ' + index, {
-              files: index === 5 ? [earlier] : [],
+              files: index === 0 ? [earlier] : [],
             }),
             f.assistant('a' + index, 'earlier answer ' + index),
           ]).flat(),
@@ -695,6 +709,8 @@ export const runCompressionCases = async (run) => {
         const requests = []
         window.__contextRecoveryRequests = requests
         const order = (window.__contextRecoveryOrder = [])
+        let firstIncomplete = true
+        let firstComplete = true
         const open = XMLHttpRequest.prototype.open
         XMLHttpRequest.prototype.open = function (method, url, ...args) {
           if (method === 'POST' && String(url).endsWith('/files')) order.push('upload-current')
@@ -709,6 +725,16 @@ export const runCompressionCases = async (run) => {
             order.push('summary')
             const stream = await a.response('Compact earlier context').text()
             const end = stream.lastIndexOf('data:')
+            const healthy = window.__finishCompressionOnRetry === true
+            const hold = healthy ? firstComplete : firstIncomplete
+            if (!hold) {
+              order.push(healthy ? 'summary-complete' : 'summary-interrupted')
+              return new Response(healthy ? stream : stream.slice(0, end), {
+                headers: { 'Content-Type': 'text/event-stream' },
+              })
+            }
+            if (healthy) firstComplete = false
+            else firstIncomplete = false
             const encoder = new TextEncoder()
             return new Response(
               new ReadableStream({
@@ -740,22 +766,15 @@ export const runCompressionCases = async (run) => {
       await page.waitForFunction(() => typeof window.__finishContextSummary === 'function')
       assert.deepEqual(await page.evaluate(() => window.__contextRecoveryOrder), ['summary'])
       await page.evaluate(() => window.__finishContextSummary(false))
-      await page.waitForFunction(() => typeof window.__finishContextSummary === 'function')
-      await page.evaluate(() => window.__finishContextSummary(false))
       await page.getByText(/摘要只收到一部分/).waitFor()
-      assert.deepEqual(await page.evaluate(() => window.__contextRecoveryOrder), [
-        'summary',
-        'summary-interrupted',
-        'summary',
-        'summary-interrupted',
-      ])
+      const interrupted = await page.evaluate(() => window.__contextRecoveryOrder.slice())
+      assert.equal(interrupted.at(-1), 'summary-interrupted')
+      assert.ok(interrupted.every((event) => ['summary', 'summary-interrupted'].includes(event)))
+      await page.evaluate(() => { window.__finishCompressionOnRetry = true })
       await page.getByRole('button', { name: '继续压缩', exact: true }).click()
       await page.waitForFunction(() => typeof window.__finishContextSummary === 'function')
       assert.deepEqual(await page.evaluate(() => window.__contextRecoveryOrder), [
-        'summary',
-        'summary-interrupted',
-        'summary',
-        'summary-interrupted',
+        ...interrupted,
         'summary',
       ])
       await page.evaluate(() => window.__finishContextSummary(true))
@@ -765,37 +784,35 @@ export const runCompressionCases = async (run) => {
         const saved = a.store.useChatStore.getState().sessionCache.documents
         const requests = window.__contextRecoveryRequests
         return {
-          summaryRequests: requests.slice(0, 3).map((request) => JSON.stringify(request.messages)),
-          retry: JSON.stringify(requests[3].messages),
+          summaryRequests: requests.filter((request) => request.max_tokens).map((request) => JSON.stringify(request.messages)),
+          retries: requests.filter((request) => !request.max_tokens).map((request) => JSON.stringify(request.messages)),
           order: window.__contextRecoveryOrder,
           status: saved.messages.at(-1).status,
+          error: saved.messages.at(-1).error?.localMessage?.key,
           questions: saved.messages.filter((message) => message.role === 'user').length,
           originalFiles: saved.messages
             .filter((message) => message.role === 'user')
             .flatMap((message) => message.files.map((file) => file.id)),
         }
       })
+      assert.ok(result.summaryRequests.some((request) => request.includes('earlier-document.docx')))
       for (const summaryRequest of result.summaryRequests) {
-        assert.match(summaryRequest, /earlier-document\.docx/)
         assert.doesNotMatch(
           summaryRequest,
           /CURRENT_QUESTION_MARKER|current-document\.docx|file-api-/
         )
       }
-      assert.match(result.retry, /Compact earlier context/)
-      assert.match(result.retry, /CURRENT_QUESTION_MARKER/)
-      assert.match(result.retry, /file-api-new/)
-      assert.doesNotMatch(result.retry, /file-api-earlier-doc/)
-      assert.deepEqual(result.order, [
-        'summary',
-        'summary-interrupted',
-        'summary',
-        'summary-interrupted',
-        'summary',
-        'summary-complete',
-        'upload-current',
-        'retry-answer',
-      ])
+      assert.equal(result.retries.length, 1, JSON.stringify({
+        order: result.order, status: result.status, error: result.error,
+      }))
+      assert.match(result.retries[0], /Compact earlier context/)
+      assert.match(result.retries[0], /CURRENT_QUESTION_MARKER/)
+      assert.match(result.retries[0], /file-api-new/)
+      assert.doesNotMatch(result.retries[0], /file-api-earlier-doc/)
+      assert.deepEqual(result.order.slice(0, interrupted.length), interrupted)
+      assert.ok(result.order.slice(interrupted.length, -2).every((event) =>
+        ['summary', 'summary-complete'].includes(event)))
+      assert.deepEqual(result.order.slice(-3), ['summary-complete', 'upload-current', 'retry-answer'])
       assert.equal(result.status, 'done')
       assert.equal(result.questions, 7)
       assert.deepEqual(result.originalFiles, ['earlier-doc', 'current-doc'])
@@ -903,13 +920,14 @@ export const runCompressionCases = async (run) => {
                 serialized.includes('CURRENT_QUESTION') && serialized.includes('file-api-current'),
               recent: serialized.includes('LAST_HISTORICAL_TURN'),
               durable: Boolean((await a.db.loadSession(id)).contextSummary),
+              verified: serialized.includes('Legacy completed summary') && !serialized.includes('Partial summary'),
             }
             return a.response('Continued the same chat')
           }
-          const input = JSON.parse(body.messages[0].content)
+          const input = a.readCompressionInput(body)
           summaries.push({
-            previous: input.previous_summary,
-            size: input.conversation_excerpt.length,
+            carriesPriorInLeaf: Boolean(input.conversation_excerpt && input.previous_summary),
+            size: input.conversation_excerpt?.length ?? 0,
             includedCurrent: /CURRENT_QUESTION|current\.docx|EARLIEST_PRIVATE_FIXTURE/.test(
               input.conversation_excerpt
             ),
@@ -927,7 +945,7 @@ export const runCompressionCases = async (run) => {
               { headers: { 'Content-Type': 'text/event-stream' } }
             )
           }
-          return a.response('Completed earlier summary')
+          return a.response(input.summaries?.join('\n') || 'Completed earlier summary')
         }
         a.store.retryContextReply(id, 'failed', 'compress')
         await a.waitIdle()
@@ -955,10 +973,10 @@ export const runCompressionCases = async (run) => {
       })
       assert.ok(result.resumed && result.linked && result.covered > 0 && result.covered < 8490)
       assert.ok(result.summaries.length >= 2 && result.summaries.length <= 5)
-      assert.equal(result.summaries[0].previous, 'Legacy completed summary')
+      assert.ok(result.summaries.every(({ carriesPriorInLeaf }) => !carriesPriorInLeaf))
       assert.deepEqual(result.summaries[1], result.summaries[0])
       assert.ok(result.summaries.every(({ includedCurrent }) => !includedCurrent))
-      assert.deepEqual(result.answer, { current: true, recent: true, durable: true })
+      assert.deepEqual(result.answer, { current: true, recent: true, durable: true, verified: true })
       assert.equal(result.done, 'done')
       assert.equal(result.detail, 'compressionFailedNetwork')
       assert.equal(result.original, 16982)
@@ -977,7 +995,7 @@ export const runCompressionCases = async (run) => {
           f.session({
             id,
             messages: [
-              f.user('old', 'History before the waiting message. '.repeat(200)),
+              f.user('old', 'History before the waiting message. '.repeat(600)),
               f.assistant('answer', 'Earlier note'),
               f.user('pending', 'Waiting question'),
               f.assistant('last', '', {
@@ -1210,11 +1228,12 @@ export const runCompressionCases = async (run) => {
               }
             )
           }
-          const { conversation_excerpt: excerpt } = JSON.parse(body.messages[0].content)
+          const { conversation_excerpt: excerpt, summaries } = a.readCompressionInput(body)
           if (mode === 'refuse') {
             declinedCalls++
             return a.response('Declined', undefined, 'refusal')
           }
+          if (summaries) return a.response('Completed summary')
           segments.push(excerpt.length)
           outputBudgets.push(body.max_tokens)
           if (excerpt.length > 40000) {
@@ -1247,10 +1266,12 @@ export const runCompressionCases = async (run) => {
         return {
           summary: summary.text,
           estimate: summary.historyEstimate,
-          adaptive: segments[0] > 40000 && segments.slice(-5).every((length) => length <= 32768),
-          budgetRaised: Math.max(...outputBudgets) > 2048,
+          adaptive: segments[0] > 40_000 && segments.some((length) => length <= 40_000),
+          changedAfterTruncation: outputBudgets.some((budget, index) => index > 0 &&
+            (budget > outputBudgets[index - 1] || segments[index] < segments[index - 1])),
           explanation: reply.error?.localMessage?.key,
           recover: reply.error?.localMessage?.params?.recoverContext,
+          finalError: current().messages.at(-1).error?.localMessage?.key,
           preserved: current().contextSummary?.text === summary.text,
           checkpoint: current().compressionCheckpoint,
           declinedCalls,
@@ -1260,10 +1281,11 @@ export const runCompressionCases = async (run) => {
             .map((entry) => [entry.details.failureKey, entry.details.stopReason]),
         }
       })
-      assert.equal(result.summary, 'Completed summary')
+      assert.match(result.summary, /Completed summary/)
+      assert.doesNotMatch(result.summary, /Partial summary/)
       assert.ok(
         result.adaptive &&
-          result.budgetRaised &&
+          result.changedAfterTruncation &&
           result.preserved &&
           result.estimate.before > result.estimate.after
       )
@@ -1284,10 +1306,10 @@ export const runCompressionCases = async (run) => {
           ([cause, stop]) => cause === 'compressionFailedRefused' && stop === 'refusal'
         )
       )
-      await page.getByText(/模型拒绝生成这段聊天的摘要。原聊天记录已保留。/).waitFor()
-      await page.getByRole('button', { name: '保留上下文重试', exact: true }).waitFor()
+      assert.equal(result.finalError, 'compressionRefusalTooLong')
+      await page.getByText(/保留历史后，请求仍超出当前模型可处理的范围/).waitFor()
+      assert.equal(await page.getByRole('button', { name: '保留上下文重试', exact: true }).count(), 0)
       assert.equal(await page.getByRole('button', { name: '继续压缩', exact: true }).count(), 0)
-      assert.equal(await page.getByRole('button', { name: '用最近的聊天继续', exact: true }).count(), 0)
     }
   )
 
@@ -1315,7 +1337,7 @@ export const runCompressionCases = async (run) => {
           f.assistant('failed', '', {
             status: 'error',
             error: {
-              kind: 'http', status: 400, message: '', localMessage: { key: 'replyContextTooLong' },
+              kind: 'http', status: 400, message: '', localMessage: { key: 'compressionSuggested' },
             },
           })
         )
@@ -1338,9 +1360,9 @@ export const runCompressionCases = async (run) => {
       })
       assert.ok(before.calls.length > 0)
       assert.ok(before.calls.every((call) => !/PENDING_QUESTION|pending\.docx/.test(call)))
-      assert.equal(before.calls.filter((call) => call.includes('OLDER_TURN_4')).length, 1)
-      assert.deepEqual(before.checkpoint.retainedRanges, [{ start: 0, end: 6 }])
-      assert.equal(before.checkpoint.targetRounds, 6)
+      assert.ok(before.calls.every((call) => !call.includes('OLDER_TURN_4')))
+      assert.deepEqual(before.checkpoint.retainedRanges, [{ start: 0, end: 2 }])
+      assert.equal(before.checkpoint.targetRounds, 2)
 
       await page.setViewportSize({ width: 320, height: 740 })
       await page.reload()
@@ -1398,7 +1420,7 @@ export const runCompressionCases = async (run) => {
       assert.equal(after.calls[0].safety, 'high')
       assert.equal(after.calls[0].summary, false)
       assert.equal(after.hasSummary, false)
-      assert.deepEqual(after.retainedRounds, [{ start: 0, end: 6 }])
+      assert.deepEqual(after.retainedRounds, [{ start: 0, end: 2 }])
       assert.equal(after.oldTurnPreserved, true)
       assert.equal(after.status, 'done')
       assert.equal(after.attachment, 'file-original')
@@ -1445,7 +1467,7 @@ export const runCompressionCases = async (run) => {
       const requests = []
       await page.route('https://refusing-summary.example/v1/chat/completions', async (route) => {
         const body = route.request().postDataJSON()
-        const summary = body.messages[0]?.content.includes('Summarize the conversation')
+        const summary = Boolean(readCompressionInput(body))
         const messages = JSON.stringify(body.messages)
         const refused = summary && messages.includes('EARLIEST_FACT')
         requests.push({ summary, messages })
@@ -1477,8 +1499,12 @@ export const runCompressionCases = async (run) => {
         await a.seed([f.session({ id, messages: [
           f.user('origin', 'EARLIEST_FACT ' + '旧资料'.repeat(1950) + ' END_OF_HISTORY'),
           f.assistant('origin-reply', 'EARLIEST_ANSWER'),
-          f.user('other', 'LATER_FACT'),
+          f.user('other', 'LATER_FACT ' + '后续资料'.repeat(250)),
           f.assistant('other-reply', 'LATER_ANSWER'),
+          ...Array.from({ length: 4 }, (_, i) => [
+            f.user('recent-' + i, '最近的问题 ' + i),
+            f.assistant('recent-reply-' + i, '最近的答复 ' + i),
+          ]).flat(),
         ] })])
       }, id)
       const send = (question) => page.evaluate(async ({ id, question }) => {
@@ -1526,7 +1552,7 @@ export const runCompressionCases = async (run) => {
         a.settings.setAutoCompress(true)
         const fetch = window.fetch
         const earlier = 'COVERABLE_PREFIX ' + '早期记录'.repeat(550)
-        const unfinished = 'UNFINISHED_START ' + '保留这段原文。'.repeat(12000) + ' UNFINISHED_END'
+        const unfinished = 'UNFINISHED_START ' + '保留这段原文。'.repeat(32_000) + ' UNFINISHED_END'
         const results = []
         for (const savesPrefix of [false, true]) {
           const id = 'server-context-' + savesPrefix
@@ -1535,6 +1561,10 @@ export const runCompressionCases = async (run) => {
             f.assistant('early-reply', 'EARLY_REPLY'),
             f.user('long', unfinished),
             f.assistant('long-reply', 'UNFINISHED_REPLY'),
+            ...Array.from({ length: 4 }, (_, i) => [
+              f.user('recent-' + i, '最近的问题 ' + i),
+              f.assistant('recent-reply-' + i, '最近的答复 ' + i),
+            ]).flat(),
           ] })])
           const summaryRequests = [], replyRequests = []
           window.fetch = async (url, init) => {
@@ -1542,13 +1572,16 @@ export const runCompressionCases = async (run) => {
             const body = JSON.parse(init.body)
             if (body.max_tokens) {
               summaryRequests.push(JSON.stringify(body.messages))
-              return savesPrefix && summaryRequests.length === 1
+              return savesPrefix && summaryRequests.at(-1).includes('COVERABLE_PREFIX') &&
+                !summaryRequests.at(-1).includes('UNFINISHED_START')
                 ? a.response('APPROVED_PREFIX_SUMMARY')
                 : a.response('DISCARDED_SUMMARY', undefined, 'refusal')
             }
             replyRequests.push(JSON.stringify(body.messages))
             return replyRequests.length === 1 || !savesPrefix
-              ? Response.json({ error: { message: 'maximum context length is 1048576 tokens' } }, { status: 400 })
+              ? Response.json({
+                  error: { message: 'user input too long, 1049088 tokens exceeds max 1048576 tokens' },
+                }, { status: 400 })
               : a.response('Resumed using the saved prefix.')
           }
           a.drafts.setDraftText(id, 'CURRENT_QUESTION')
@@ -1667,25 +1700,23 @@ export const runCompressionCases = async (run) => {
             answerRequests.push(JSON.stringify(body.messages))
             return a.response('Reply with kept context')
           }
-          const input = JSON.parse(body.messages[0].content)
+          const input = a.readCompressionInput(body)
           summaryRequests.push(input)
+          if (input.summaries) return a.response(input.summaries.join('\n'))
           if (input.conversation_excerpt.includes('BASE_TURN')) {
             return a.response('BASE_APPROVED_SUMMARY')
           }
           if (input.conversation_excerpt.includes('NEVER_DROP_THE_ORIGINAL')) {
             return ++longSegments === 1
-              ? a.response(input.previous_summary + ' PARTIAL_AFFECTED_TURN')
+              ? a.response('PARTIAL_AFFECTED_TURN')
               : a.response('REJECTED_OUTPUT', undefined, 'refusal')
           }
-          return a.response(input.previous_summary + (
-            input.conversation_excerpt.includes('COVERED_AFTER_REFUSAL')
-              ? ' and LATER_APPROVED_SUMMARY'
-              : ' and NEW_APPROVED_SUMMARY'
-          ))
+          return a.response(input.conversation_excerpt.includes('COVERED_AFTER_REFUSAL')
+            ? 'LATER_APPROVED_SUMMARY' : 'NEW_APPROVED_SUMMARY')
         }
         await a.store.compressSession(id)
         const original = await a.db.loadSession(id)
-        const unfinished = 'KEEP_THE_START ' + '这是一段较长的内容。NEVER_DROP_THE_ORIGINAL '.repeat(4500) + ' KEEP_THE_END'
+        const unfinished = 'KEEP_THE_START ' + '这是一段较长的内容。NEVER_DROP_THE_ORIGINAL '.repeat(12_000) + ' KEEP_THE_END'
         const file = {
           id: 'refused-original', serverId: 'file-api-refused-original', name: 'refused.docx',
           mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -1701,6 +1732,10 @@ export const runCompressionCases = async (run) => {
           f.assistant('long-reply', 'Retain this reply in full'),
           f.user('following', 'COVERED_AFTER_REFUSAL ' + '后续需要压缩的历史。'.repeat(1700)),
           f.assistant('following-reply', 'Latest reply'),
+          ...Array.from({ length: 4 }, (_, i) => [
+            f.user('recent-' + i, '最近的问题 ' + i),
+            f.assistant('recent-reply-' + i, '最近的答复 ' + i),
+          ]).flat(),
           f.user('pending', 'WAITING_QUESTION'),
           f.assistant('failed', '', {
             status: 'error',
@@ -1738,10 +1773,10 @@ export const runCompressionCases = async (run) => {
         const { retainedRanges, ...legacySummary } = stored.contextSummary
         return {
           longSegments,
-          includedPending: summaryRequests.some(({ conversation_excerpt }) => conversation_excerpt.includes('WAITING_QUESTION')),
-          laterPrevious: summaryRequests.find(({ conversation_excerpt }) =>
-            conversation_excerpt.includes('COVERED_AFTER_REFUSAL')
-          )?.previous_summary,
+          includedPending: summaryRequests.some(({ conversation_excerpt }) => conversation_excerpt?.includes('WAITING_QUESTION')),
+          later: summaryRequests.find(({ conversation_excerpt }) =>
+            conversation_excerpt?.includes('COVERED_AFTER_REFUSAL')
+          ),
           retainedRanges,
           covered: current?.coveredRounds,
           legacyWouldUseSummary: Boolean(a.store.currentContextSummary({ ...stored, contextSummary: legacySummary })),
@@ -1762,8 +1797,8 @@ export const runCompressionCases = async (run) => {
       })
       assert.equal(result.longSegments, 2)
       assert.equal(result.includedPending, false)
-      assert.equal(result.laterPrevious, 'BASE_APPROVED_SUMMARY and NEW_APPROVED_SUMMARY')
-      assert.equal(result.appliedText, 'BASE_APPROVED_SUMMARY and NEW_APPROVED_SUMMARY and LATER_APPROVED_SUMMARY')
+      assert.ok(result.later && !result.later.previous_summary)
+      assert.match(result.appliedText, /BASE_APPROVED_SUMMARY[\s\S]*NEW_APPROVED_SUMMARY[\s\S]*LATER_APPROVED_SUMMARY/)
       assert.equal(result.covered, 5)
       assert.deepEqual(result.retainedRanges, [{ start: 3, end: 4 }])
       assert.equal(result.legacyWouldUseSummary, false)
@@ -1783,9 +1818,10 @@ export const runCompressionCases = async (run) => {
     async (page) => {
       let serverDown = true
       const events = []
+      const replyChecks = []
       await page.route('https://resume-after-refusal.example/v1/chat/completions', async (route) => {
         const { messages } = route.request().postDataJSON()
-        const summary = messages[0]?.content.includes('Summarize the conversation')
+        const summary = Boolean(readCompressionInput({ messages }))
         const text = JSON.stringify(messages)
         const refused = summary && text.includes('KEEP_VERBATIM')
         events.push(summary ? refused ? 'refused' : 'later-summary' : 'reply')
@@ -1801,12 +1837,12 @@ export const runCompressionCases = async (run) => {
             },
           })
         }
-        if (!summary) {
-          assert.match(text, /KEEP_VERBATIM/)
-          assert.match(text, /SUMMARY_OF_LATER_HISTORY/)
-          assert.match(text, /WAITING_AFTER_REFUSAL/)
-          assert.doesNotMatch(text, /LATER_HISTORY_BODY/)
-        }
+        if (!summary) replyChecks.push({
+          keptOriginal: text.includes('KEEP_VERBATIM'),
+          appliedSummary: text.includes('SUMMARY_OF_LATER_HISTORY'),
+          pendingQuestion: text.includes('WAITING_AFTER_REFUSAL'),
+          omittedCoveredOriginal: !text.includes('LATER_HISTORY_BODY'),
+        })
       })
       const checkpoint = await page.evaluate(async () => {
         const a = window.__audit, f = a.fixtures
@@ -1822,6 +1858,10 @@ export const runCompressionCases = async (run) => {
           f.assistant('old-reply', '保留原文。'),
           f.user('later', 'LATER_HISTORY_BODY ' + '后续历史。'.repeat(320)),
           f.assistant('later-reply', '整理这一轮。'),
+          ...Array.from({ length: 4 }, (_, i) => [
+            f.user('recent-' + i, '最近的问题 ' + i),
+            f.assistant('recent-reply-' + i, '最近的答复 ' + i),
+          ]).flat(),
         ] })])
         a.drafts.setDraftText(id, 'WAITING_AFTER_REFUSAL')
         a.store.sendMessage(id)
@@ -1839,6 +1879,9 @@ export const runCompressionCases = async (run) => {
       await page.getByRole('button', { name: '继续压缩', exact: true }).click()
       await page.getByText('收到这次提问。', { exact: true }).waitFor()
       assert.deepEqual(events, ['refused', 'later-summary', 'later-summary', 'reply'])
+      assert.deepEqual(replyChecks, [{
+        keptOriginal: true, appliedSummary: true, pendingQuestion: true, omittedCoveredOriginal: true,
+      }])
     }
   )
 
@@ -1884,13 +1927,10 @@ export const runCompressionCases = async (run) => {
             answerCalls++
             return a.response('Premature answer')
           }
-          const { conversation_excerpt: excerpt, previous_summary: previous } = JSON.parse(
-            body.messages[0].content
-          )
+          const { conversation_excerpt: excerpt } = a.readCompressionInput(body)
           excerpts.push({
             size: excerpt.length,
             starts: excerpt.includes('START_MARKER'),
-            previous,
           })
           if (excerpts.length === 1) return a.response('Verified first segment')
           return new Response('data: {"error":{"message":"Generation start timed out"}}\n\n', {
@@ -1914,8 +1954,9 @@ export const runCompressionCases = async (run) => {
       assert.equal(before.excerpts.length, 2)
       assert.equal(before.excerpts[0].starts, true)
       assert.equal(before.checkpoint.offset, before.excerpts[0].size)
-      assert.equal(before.checkpoint.text, 'Verified first segment')
-      assert.ok(before.excerpts.every(({ size }) => size <= 32768))
+      assert.equal(before.checkpoint.nodes[0].text, 'Verified first segment')
+      assert.equal(before.checkpoint.version, 2)
+      assert.ok(before.excerpts[0].size > 0 && before.excerpts[1].starts === false)
       await page.reload()
       await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
       await page.evaluate(() => window.__audit.store.selectSession('resume-compression'))
@@ -1930,11 +1971,10 @@ export const runCompressionCases = async (run) => {
           if (!String(url).endsWith('/messages')) return fetch(url, init)
           const body = JSON.parse(init.body)
           if (body.max_tokens) {
-            const { conversation_excerpt: excerpt, previous_summary: previous } = JSON.parse(
-              body.messages[0].content
-            )
+            const { conversation_excerpt: excerpt, previous_summary: previous, summaries } =
+              a.readCompressionInput(body)
             calls.push({ kind: 'summary', excerpt, previous })
-            return a.response('Completed history summary')
+            return a.response(summaries?.join('\n') || 'Completed history summary')
           }
           const session = a.store.useChatStore.getState().sessionCache['resume-compression']
           calls.push({
@@ -1960,13 +2000,13 @@ export const runCompressionCases = async (run) => {
       assert.equal(resumed.originalFile, 'waiting-file')
       const summaries = resumed.calls.slice(0, -1)
       assert.ok(summaries.length > 0 && summaries.every(({ kind }) => kind === 'summary'))
-      assert.equal(summaries[0].previous, 'Verified first segment')
+      assert.ok(summaries.every(({ previous }) => !previous))
       const calledHistory = summaries.map(({ excerpt }) => excerpt).join('')
       assert.doesNotMatch(calledHistory, /START_MARKER|WAITING_QUESTION_MARKER|waiting\.docx/)
       assert.match(calledHistory, /END_MARKER/)
       const answer = resumed.calls.at(-1)
       assert.equal(answer.kind, 'answer')
-      assert.equal(answer.summaryAtSend, 'Completed history summary')
+      assert.match(answer.summaryAtSend, /Verified first segment[\s\S]*Completed history summary/)
       assert.equal(answer.checkpointAtSend, false)
       assert.match(answer.body, /WAITING_QUESTION_MARKER/)
       assert.match(answer.body, /file-api-waiting/)
@@ -2089,7 +2129,7 @@ export const runCompressionCases = async (run) => {
           (error) => error.localMessage?.key === 'compressionFailedRefused'
         )
         const preserved = a.store.currentContextSummary(current())?.text === first.text
-        const edited = a.store.editContextSummary(
+        const edited = await a.store.editContextSummary(
           'branches', a.store.currentContextSummary(current()), 'verified edited summary'
         )
         mode = 'bloat'
@@ -2151,6 +2191,7 @@ export const runCompressionCases = async (run) => {
             models: [model],
             url: 'https://compat.example/v1',
             stream: true,
+            contextWindows: { [model]: 32_768 },
             maxOutputTokens: 512,
           },
           true
@@ -2159,7 +2200,7 @@ export const runCompressionCases = async (run) => {
           f.session({
             id: 'compat',
             messages: [
-              f.user('u0', '旧记录'.repeat(3000)),
+              f.user('u0', '旧记录'.repeat(1000)),
               f.assistant('a0', '答案'),
               ...Array.from({ length: 4 }, (_, i) => [
                 f.user('u' + (i + 1), 'recent-' + i),
@@ -2173,7 +2214,7 @@ export const runCompressionCases = async (run) => {
         window.fetch = async (url, init) => {
           if (!String(url).includes('compat.example/')) return ordinary(url, init)
           const body = JSON.parse(init.body)
-          if (String(body.messages[0].content).includes('Summarize the conversation')) {
+          if (a.readCompressionInput(body)) {
             summaries += 1
             // 兼容接口的常见写法：只有正文和 [DONE]，没有 finish_reason，也没有 message_stop
             const sse =
@@ -2285,7 +2326,7 @@ export const runCompressionCases = async (run) => {
   )
 
   await run(
-    'a custom model without a configured window compresses a long history in one pass and is honest about short ones',
+    'a custom model without a configured window starts conservatively and is honest about short history',
     async (page) => {
       const result = await page.evaluate(async () => {
         const a = window.__audit,
@@ -2303,7 +2344,7 @@ export const runCompressionCases = async (run) => {
           },
           true
         )
-        // 约 15000 字 ≈ 18000 估算 token：按旧的 8192 窗口要切三块，按新的 32768 一块就够
+        // A 15,000-character CJK round takes multiple requests at the conservative starting window.
         await a.seed([
           f.session({
             id: 'no-window-long',
@@ -2327,12 +2368,16 @@ export const runCompressionCases = async (run) => {
           }),
         ])
         const ordinary = window.fetch
-        let summaryRequests = 0
+        const summaryRequests = []
         window.fetch = async (url, init) => {
           if (!String(url).includes('nowindow.example/')) return ordinary(url, init)
           const body = JSON.parse(init.body)
-          if (String(body.messages[0].content).includes('Summarize the conversation')) {
-            summaryRequests += 1
+          const input = a.readCompressionInput(body)
+          if (input) {
+            summaryRequests.push({
+              budget: body.max_tokens ?? body.max_completion_tokens,
+              originalChars: (input.conversation_excerpt?.match(/中/g) ?? []).length,
+            })
             return new Response(
               JSON.stringify({
                 model,
@@ -2358,9 +2403,11 @@ export const runCompressionCases = async (run) => {
           longPreflight,
         }
       })
-      assert.equal(result.summaryRequests, 1, 'a 32k default window fits this history in one chunk')
+      assert.ok(result.summaryRequests.length > 1 && result.summaryRequests.length <= 12)
+      assert.ok(result.summaryRequests.every(({ budget }) => budget > 0 && budget <= 512))
+      assert.equal(result.summaryRequests.reduce((sum, { originalChars }) => sum + originalChars, 0), 15_000)
       assert.equal(result.covered, 1)
-      assert.equal(result.text, 'Compact notes')
+      assert.match(result.text, /Compact notes/)
       assert.equal(result.shortPreflight.saves, false, 'a short history is reported as not worth compressing')
       assert.equal(result.longPreflight.saves, true)
     }
@@ -2406,7 +2453,7 @@ export const runCompressionCases = async (run) => {
         window.fetch = async (url, init) => {
           if (!String(url).includes('strict.example/')) return ordinary(url, init)
           const body = JSON.parse(init.body)
-          if (!String(body.messages[0].content).includes('Summarize the conversation')) {
+          if (!a.readCompressionInput(body)) {
             return a.response('ok')
           }
           if (
@@ -2438,8 +2485,8 @@ export const runCompressionCases = async (run) => {
         return { rejected, accepted, text: summary.text, logs }
       })
       assert.equal(result.rejected, 1, 'the first request carries the reasoning controls')
-      assert.equal(result.accepted, 1, 'the retry drops them instead of failing')
-      assert.equal(result.text, 'Compact notes')
+      assert.ok(result.accepted >= 1, 'the retry drops them instead of failing')
+      assert.match(result.text, /Compact notes/)
       assert.equal(result.logs, true)
     }
   )

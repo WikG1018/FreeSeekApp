@@ -146,13 +146,24 @@ export type InheritedContext = {
 /** Zero-based history round indexes. The end is excluded. */
 export type ContextRoundRange = { start: number; end: number }
 
+export type ContextSummarySupplement = {
+  ranges: ContextRoundRange[]
+  text: string
+  firstAt: number
+  lastAt: number
+}
+
 export type ContextSummary = {
   text: string
   /** The user continued with recent turns while keeping the complete local history. */
   recentOnly?: boolean
   coveredRounds: number
-  /** Original rounds inside the processed prefix that the summarizer declined. */
+  /** Original rounds inside the processed prefix that remain in the request. */
   retainedRanges?: ContextRoundRange[]
+  /** Verified reasons for preserved rounds. Older summaries can have ranges without a reason. */
+  retainedReasons?: CompressionRetainedReason[]
+  /** Historical notes for recovered rounds, independent of the editable main summary. */
+  supplements?: ContextSummarySupplement[]
   signature: string
   updatedAt: number
   /** Estimated tokens in the retained chat history immediately before and after this compression. */
@@ -164,6 +175,54 @@ export type CompressionCharge = {
   model: string
   connection: ConnectionRef
   usage: MessageUsage
+  /** Absent on charges saved before compression tracked individual requests. */
+  requestId?: string
+  /** Metadata only; never stores source conversation text. */
+  phase?: 'leaf' | 'merge'
+  requestedOutputTokens?: number
+  stopReason?: 'end_turn' | 'max_tokens' | 'tool_use' | 'refusal'
+  sourceChars?: number
+}
+
+/** Character offsets into the source transcript for this compression pass. */
+export type CompressionNode = {
+  start: number
+  end: number
+  text: string
+  /** Explicit coverage when merging nodes on either side of retained original rounds. */
+  sources?: ContextRoundRange[]
+  /** A migrated v1 node, or a merge node, that already contains the prior summary. */
+  includesPrior?: true
+  /** This completed result remains available, but the provider refused a merge containing it. */
+  mergeBlocked?: true
+}
+
+export type CompressionRetainedReason = ContextRoundRange & {
+  reason:
+    | 'refusal'
+    | 'output-limit'
+    | 'context-limit'
+    | 'response-limit'
+    | 'incomplete'
+    | 'empty'
+    | 'no-savings'
+}
+
+export type CompressionLeafWork = {
+  end: number
+  reductions: number
+  desiredOutputTokens?: number
+  retriedOutput?: true
+  retriedRead?: true
+}
+
+export type CompressionMergeWork = {
+  cursor: number
+  count?: number
+  desiredOutputTokens?: number
+  retriedOutput?: true
+  failures: number
+  reduced?: true
 }
 
 /** Local continuation state for a summary that has yet to replace the active context. */
@@ -175,12 +234,36 @@ export type CompressionCheckpoint = {
   outputTokens: number
   windowTokens: number
   targetRounds?: number
+  /** The original conversation range projected into a user-initiated retry. */
+  retainedSource?: ContextRoundRange & { signature: string }
+  sourceMetadataSignature?: string
+  originalFileVersions?: [id: string, revision: string | null][]
   /** Original rounds already reviewed in this pass. */
   retainedRanges?: ContextRoundRange[]
   /** Snapshot before a split round, so a later refusal can keep the entire round verbatim. */
   completedText?: string
   /** Legacy marker from versions that stopped at the first refusal. */
   refused?: true
+  /** v2 stores verified child summaries separately from source offsets. */
+  version?: 2
+  phase?: 'leaf' | 'merge'
+  sourceFingerprint?: string
+  processedRounds?: number
+  nodes?: CompressionNode[]
+  retainedReasons?: CompressionRetainedReason[]
+  leafWork?: CompressionLeafWork
+  mergeWork?: CompressionMergeWork
+  priorMergeAttempted?: true
+  /** Already refused original rounds beyond a restarted cursor. */
+  knownRefusals?: ContextRoundRange[]
+  failedGroups?: number
+  inputTokenScale?: number
+  omitReasoning?: true
+  /** The last pass stopped without a usable result. An explicit retry may reopen local failures. */
+  retryRetained?: true
+  learnedContextLimit?: number
+  inferredContextLimit?: number
+  learnedOutputLimit?: number
 }
 
 /** Link back to the reply where this independent conversation started. */
@@ -195,6 +278,7 @@ export type Session = {
   compressionPromptShown?: boolean
   compressionUsage?: CompressionCharge[]
   compressionCheckpoint?: CompressionCheckpoint
+  retainedCompressionCheckpoint?: CompressionCheckpoint
   id: string
   title: string
   pinned?: boolean

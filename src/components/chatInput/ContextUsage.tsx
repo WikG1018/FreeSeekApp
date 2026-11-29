@@ -4,6 +4,7 @@ import { getVisibleMessages } from '../../services/chat/branches.js'
 import {
   applicableSummary,
   CONTEXT_NEAR_LIMIT,
+  contextInputBudget,
   contextWasRejected,
   contextLength,
   contextReplyReserve,
@@ -22,7 +23,7 @@ import {
   useChatStore,
 } from '../../services/chat/store.js'
 import { usePersonas } from '../../services/personas.js'
-import { providerModelLabel, useProviders } from '../../services/providers.js'
+import { providerModelContextLimits, providerModelLabel, useProviders } from '../../services/providers.js'
 import { IconCloseOutline16 } from '../base/icons.js'
 import { useOptionPanel } from '../base/OptionPanel.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
@@ -122,9 +123,13 @@ export const ContextUsage = memo(function ContextUsage({
   const history = historyContext && historyContext.tokens + systemTokens
   const reserved = connection ? contextReplyReserve(connection) : undefined
   const limit = connection ? contextLength(connection) : undefined
+  const inputBudget = connection ? contextInputBudget(connection) : undefined
+  const providerLimits = profile && providerModelContextLimits(profile, model)
+  const independentInput = providerLimits?.inputWindow !== undefined &&
+    inputBudget === providerLimits.inputWindow
   // 环形只量历史；单条消息本身就可能超限，这时压缩历史也腾不出空间，需要单独提醒。
-  const inputOnly = systemTokens + draftTokens + (reserved ?? 0)
-  const inputTooLarge = limit !== undefined && inputOnly > limit
+  const inputOnly = systemTokens + draftTokens
+  const inputTooLarge = inputBudget !== undefined && inputOnly > inputBudget
   const ratio = history !== undefined && limit ? history / limit : null
   const roundedPercent = Math.round((ratio ?? 0) * 100)
   const percent = ratio === null ? null : ratio < 1 ? Math.min(99, roundedPercent) : roundedPercent
@@ -223,9 +228,9 @@ export const ContextUsage = memo(function ContextUsage({
               )}
               {inputTooLarge && (
                 <p className={styles.overflow} role="status">
-                  {t('contextUsageDraftOverHint', {
-                    count: formatContextTokens(inputOnly),
-                    limit: formatContextTokens(limit ?? 0),
+                  {t(independentInput ? 'contextUsageDraftInputOverHint' : 'contextUsageDraftOverHint', {
+                    count: formatContextTokens(inputOnly + (independentInput ? 0 : reserved)),
+                    limit: formatContextTokens(independentInput ? inputBudget : (providerLimits?.totalWindow ?? limit ?? inputBudget)),
                   })}
                 </p>
               )}

@@ -91,6 +91,8 @@ export const en = {
     'This message had {count} attachments. The server counts tokens after parsing them.',
   contextUsageDraftOverHint:
     "This send would use about {count} tokens for the text, attachments and reserved reply, above this model's {limit}-token limit. Compressing history cannot make room, so split the attachment or send in several messages.",
+  contextUsageDraftInputOverHint:
+    "The text and attachments use about {count} tokens, above this model’s {limit}-token input limit. Split the attachment or send several messages.",
   replyDocumentCountLimit:
     'The request references too many documents. Compress earlier turns and retry, or reduce the number of documents in this message.',
   replyDocumentTextLimit:
@@ -1113,12 +1115,15 @@ export const en = {
     'The connection dropped or timed out during compression. Retrying will reuse the completed parts.',
   compressionFailedSave:
     'Could not save the summary. Check your device storage and retry. Your current message is still here.',
+  compressionFailedConflict: 'This chat changed while compression was running. Reopen the chat to continue.',
   compressionFailedPaused: 'Compression is paused. Retry to resume from where it stopped.',
   compressionFailedServer: 'The model service could not complete compression. Try again later.',
   compressionFailedContext:
     'The history still exceeds the model limit after splitting. Try a model with a larger context window.',
   compressionFailedOutput:
     'The summary reached the model output limit. Retry or use a model with a larger output budget.',
+  compressionFailedResponseLimit:
+    'This device reached its summary processing limit. The original conversation and completed results are preserved.',
   compressionFailedOutputParameter:
     'The model rejected the output length for the summary. Check the model’s maximum output setting.',
   compressionFailedRefused:
@@ -1129,6 +1134,20 @@ export const en = {
   compressionFailedNoSavings:
     'The summary did not free any context. Your chat and its existing summary are saved.',
   compressionProgress: 'Compressing chat history · {percent}%',
+  compressionProgressCollecting: 'Compressing chat history · {processedRounds}/{totalRounds} turns processed',
+  compressionProgressMerging: 'Combining summaries · {processedRounds}/{totalRounds} turns processed',
+  compressionProgressSaved: 'Progress saved · {processedRounds}/{totalRounds} turns processed. You can resume compression.',
+  compressionProgressRetained: 'Original text kept for {count} turns.',
+  compressionRetainedRefusal: 'The model declined to summarize {count} turns.',
+  compressionRetainedOutputLimit: 'Summaries for {count} turns reached the output limit.',
+  compressionRetainedContextLimit: 'The model could not fit {count} turns in its input.',
+  compressionRetainedRetryHint: '{count} turns remain after a compression failure. Continue compression to retry one group first.',
+  compressionRetainedUnknown: '{count} older turns remain in the original wording.',
+  compressionRecoveredTurns: 'Recovered notes · Original turns {ranges} · {date}',
+  compressionRetainedResponseLimit: 'Summaries for {count} turns reached the device processing limit.',
+  compressionRetainedIncomplete: 'Summaries for {count} turns were incomplete.',
+  compressionRetainedEmpty: 'Summaries for {count} turns had no usable text.',
+  compressionRetainedNoSavings: 'Summaries for {count} turns did not free any context.',
   compressionEstimatedResult:
     'Chat history is about {before} tokens. Estimated after compression: {after} tokens.',
   compressionFinishedResult: 'Chat history compressed from about {before} to {after} tokens.',

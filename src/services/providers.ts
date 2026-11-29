@@ -32,6 +32,11 @@ export type ProviderModelParameters = {
 export type ProviderModelSettings = Partial<ProviderModelParameters> & {
   name?: string
   advertisedOutputLimit?: number
+  advertisedContextWindow?: number
+  advertisedInputLimit?: number
+  /** Whether contextWindows[model] is a shared total or an input-only allowance. */
+  contextWindowKind?: 'total' | 'input'
+  contextWindowSource?: 'catalog' | 'manual'
   reasoningAdapter?: ReasoningAdapter | 'none'
   reasoningLevels?: ReasoningLevel[]
   defaultReasoning?: ReasoningLevel
@@ -73,6 +78,8 @@ export type Connection =
 
 const KEY = 'freeseek:providers'
 export const OFFICIAL_MODELS = ['deepseek-flash', 'deepseek-v4-pro'] as const
+export const OFFICIAL_CONTEXT_WINDOW = 1_048_576
+export const OFFICIAL_OUTPUT_LIMIT = 393_216
 const fallback: ModelSelection = { providerId: 'deepseek', model: 'deepseek-flash' }
 const protocols: ProviderProtocol[] = ['openai', 'responses', 'anthropic', 'gemini']
 const MODEL_LIMIT = 5000
@@ -82,6 +89,8 @@ const tokenParameters = ['max_tokens', 'max_completion_tokens'] as const
 const booleanParameters = ['vision', 'pdf', 'stream', 'streamUsage'] as const
 const validOutputBudget = (value: number) =>
   Number.isSafeInteger(value) && value >= 16 && value <= 1048576
+const validContextWindow = (value: number) =>
+  Number.isSafeInteger(value) && value >= 512 && value <= 10_000_000
 const validTemperature = (value: number | null) =>
   value === null || (Number.isFinite(value) && value >= 0 && value <= 2)
 export class ProviderConfigError extends Error {
@@ -144,10 +153,29 @@ export const modelSettingsFor = (profile: ProviderProfile | undefined, model: st
     ? profile.modelSettings?.[model]
     : undefined
 
-export const providerModelContextWindow = (profile: ProviderProfile, model: string) =>
-  Object.hasOwn(profile.contextWindows ?? {}, model)
+const smallerLimit = (a?: number, b?: number) =>
+  a === undefined ? b : b === undefined ? a : Math.min(a, b)
+
+export const providerModelContextLimits = (profile: ProviderProfile, model: string) => {
+  const configured = Object.hasOwn(profile.contextWindows ?? {}, model)
     ? profile.contextWindows?.[model]
-    : isOfficialMiMoV26(profile.url, model) ? MIMO_V26_CONTEXT_WINDOW : undefined
+    : undefined
+  const settings = modelSettingsFor(profile, model)
+  const inputOnly = settings?.contextWindowKind === 'input'
+  const knownTotal = smallerLimit(
+    settings?.advertisedContextWindow,
+    isOfficialMiMoV26(profile.url, model) ? MIMO_V26_CONTEXT_WINDOW : undefined
+  )
+  return {
+    totalWindow: smallerLimit(knownTotal, inputOnly ? undefined : configured),
+    inputWindow: smallerLimit(settings?.advertisedInputLimit, inputOnly ? configured : undefined),
+  }
+}
+
+export const providerModelContextWindow = (profile: ProviderProfile, model: string) => {
+  const { totalWindow, inputWindow } = providerModelContextLimits(profile, model)
+  return smallerLimit(totalWindow, inputWindow)
+}
 
 export const providerModelOutputLimit = (profile: ProviderProfile, model: string) => {
   const advertised = modelSettingsFor(profile, model)?.advertisedOutputLimit
@@ -187,7 +215,7 @@ export const providerModelParameters = (
   const options = modelSettingsFor(profile, model)
   const mimo = isOfficialMiMoV26(profile.url, model)
   const modelDefault = mimo ? MIMO_V26_OUTPUT_LIMIT : defaults.maxOutputTokens
-  const context = providerModelContextWindow(profile, model)
+  const { totalWindow: context } = providerModelContextLimits(profile, model)
   // If a user sets a smaller total window, leave space for input as well as model output.
   const defaultOutput = mimo && context !== undefined && context <= modelDefault
     ? Math.floor(context / 2) : modelDefault
@@ -257,7 +285,7 @@ export const validateProfile = (
       Array.isArray(input.contextWindows) ||
       Object.entries(input.contextWindows).some(
         ([model, size]) =>
-          !validModel(model) || !Number.isSafeInteger(size) || size < 512 || size > 10000000
+          !validModel(model) || !validContextWindow(size)
       ))
   ) {
     throw new ProviderConfigError('parameters')
@@ -276,6 +304,12 @@ export const validateProfile = (
           Array.isArray(item) ||
           (item.name !== undefined && !validModel(item.name)) ||
           (item.advertisedOutputLimit !== undefined && !validOutputBudget(item.advertisedOutputLimit)) ||
+          (item.advertisedContextWindow !== undefined && !validContextWindow(item.advertisedContextWindow)) ||
+          (item.advertisedInputLimit !== undefined && !validContextWindow(item.advertisedInputLimit)) ||
+          (item.contextWindowKind !== undefined &&
+            item.contextWindowKind !== 'total' && item.contextWindowKind !== 'input') ||
+          (item.contextWindowSource !== undefined &&
+            item.contextWindowSource !== 'catalog' && item.contextWindowSource !== 'manual') ||
           (item.maxOutputTokens !== undefined && !validOutputBudget(item.maxOutputTokens)) ||
           (item.temperature !== undefined && !validTemperature(item.temperature)) ||
           (item.tokenParameter !== undefined && !tokenParameters.includes(item.tokenParameter)) ||
@@ -453,19 +487,35 @@ export const saveProvider = (
   const state = useProviders.getState()
   const previous = state.profiles.find((p) => p.id === input.id)
   let value = validateProfile(input, Boolean(activate))
-  const changedEndpoint = previous && (previous.url !== value.url || previous.protocol !== value.protocol)
-  if (changedEndpoint && value.modelSettings) {
+  const changedConnection = previous && requestConfig(previous) !== requestConfig(value)
+  const changedCatalog = previous && (
+    changedConnection || previous.modelListUrl !== value.modelListUrl
+  )
+  if (changedCatalog && value.modelSettings) {
     // Catalog limits from the previous endpoint don't describe models served by the new one.
+    const catalogContext = new Set(Object.entries(value.modelSettings)
+      .filter(([, options]) => options.contextWindowSource === 'catalog')
+      .map(([model]) => model))
     value = {
       ...value,
+      contextWindows: value.contextWindows && Object.fromEntries(
+        Object.entries(value.contextWindows).filter(([model]) => !catalogContext.has(model))
+      ),
       modelSettings: Object.fromEntries(Object.entries(value.modelSettings).map(([model, options]) => [
-        model, { ...options, advertisedOutputLimit: undefined },
+        model, {
+          ...options,
+          advertisedOutputLimit: undefined,
+          advertisedContextWindow: undefined,
+          advertisedInputLimit: undefined,
+          contextWindowKind: undefined,
+          contextWindowSource: undefined,
+        },
       ])),
     }
   }
   for (const model of modelsInProfile(value)) {
     if (
-      !previous || changedEndpoint || model === activate || (activate === true && model === value.model) ||
+      !previous || changedCatalog || model === activate || (activate === true && model === value.model) ||
       modelSettingsFor(value, model)?.maxOutputTokens !== modelSettingsFor(previous, model)?.maxOutputTokens ||
       providerModelOutputLimit(value, model) !== providerModelOutputLimit(previous, model)
     ) {
@@ -478,8 +528,7 @@ export const saveProvider = (
   const saved = {
     ...value,
     id: previous?.id ?? `custom-${createId()}`,
-    revision:
-      previous && requestConfig(previous) === requestConfig(value) ? previous.revision : createId(),
+    revision: previous && !changedConnection ? previous.revision : createId(),
   }
   const profiles = previous
     ? state.profiles.map((p) => (p.id === previous.id ? saved : p))

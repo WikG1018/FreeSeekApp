@@ -7,6 +7,289 @@ const PRO_REMINDER_REJECTION =
   'The latest_reminder message is unavailable for model deepseek-v4-pro. Please use deepseek-flash instead. (request_id: test-pro-reminder)'
 
 export const runProviderCases = async ({ run }) => {
+  await run('four provider catalogs use conservative limits and permit ID-only gateways', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const signal = new AbortController().signal
+      const cases = [
+        ['openai', { data: [{ id: 'chat-model', context_length: 32768,
+          max_input_tokens: 24576, max_output_tokens: 8192, max_completion_tokens: 4096 }] }],
+        ['responses', { data: [{ id: 'responses-model' }] }],
+        ['anthropic', { data: [{ id: 'claude-model', context_length: 0,
+          max_input_tokens: 32768, max_output_tokens: 4096 }] }],
+        ['gemini', { models: [{ name: 'models/gemini-model', inputTokenLimit: 32768,
+          outputTokenLimit: 2048, supportedGenerationMethods: ['generateContent'] }] }],
+      ]
+      const catalogs = []
+      for (const [protocol, data] of cases) {
+        window.fetch = async () => Response.json(data)
+        catalogs.push(await a.providerClient.fetchProviderCatalog({
+          ...a.providers.emptyProfile(),
+          protocol,
+          model: 'selected-model',
+          url: 'https://fixture.example/v1',
+        }, signal))
+      }
+      return catalogs
+    })
+    assert.deepEqual(result[0], [
+      { id: 'chat-model', contextWindow: 32768, contextWindowKind: 'total', inputWindow: 24576, outputLimit: 4096 },
+    ])
+    assert.equal(result[1][0].id, 'responses-model')
+    assert.equal(result[1][0].contextWindow, undefined)
+    assert.equal(result[1][0].outputLimit, undefined)
+    assert.deepEqual(result[2], [
+      { id: 'claude-model', contextWindow: 32768, contextWindowKind: 'input', outputLimit: 4096 },
+    ])
+    assert.deepEqual(result[3], [
+      { id: 'gemini-model', contextWindow: 32768, contextWindowKind: 'input', outputLimit: 2048 },
+    ])
+  })
+
+  await run('compression budgets respect model, connection, window kind and user output cap', async (page) => {
+    const result = await page.evaluate(() => {
+      const a = window.__audit
+      const budget = a.compressionBudget
+      const official = { kind: 'deepseek', model: 'deepseek-flash', apiKey: 'fixture' }
+      const officialPro = { ...official, model: 'deepseek-v4-pro' }
+      const base = { ...a.providers.emptyProfile(),
+        id: 'custom-1', revision: 'revision-1', model: 'same-model',
+        url: 'https://gateway.example/v1', protocol: 'openai' }
+      const inputOnly = { kind: 'custom', model: 'same-model', profile: {
+        ...base, contextWindows: { 'same-model': 8192 },
+        modelSettings: { 'same-model': { contextWindowKind: 'input',
+          maxOutputTokens: 2048, advertisedOutputLimit: 4096 } },
+      } }
+      const shared = { kind: 'custom', model: 'same-model', profile: {
+        ...inputOnly.profile, modelSettings: { 'same-model': { contextWindowKind: 'total',
+          maxOutputTokens: 2048, advertisedOutputLimit: 4096 } },
+      } }
+      const both = { ...shared, profile: {
+        ...shared.profile, contextWindows: { 'same-model': 32768 },
+        modelSettings: { 'same-model': {
+          advertisedContextWindow: 16384, advertisedInputLimit: 8192, advertisedOutputLimit: 12288,
+        } },
+      } }
+      const wider = { kind: 'custom', model: 'same-model', profile: {
+        ...base, id: 'custom-2', contextWindows: { 'same-model': 32768 },
+        modelSettings: { 'same-model': { maxOutputTokens: 512 } },
+      } }
+      const unknown = { kind: 'custom', model: 'same-model', profile: {
+        ...base, contextWindows: undefined,
+      } }
+      const material = { materialTokens: 1_000_000, previousTokens: 0,
+        systemTokens: 300, stage: 'leaf' }
+      return {
+        flash: budget.compressionModelLimits(official),
+        pro: budget.compressionModelLimits(officialPro),
+        inputOnly: budget.planCompressionBudget(inputOnly, material),
+        shared: budget.planCompressionBudget(shared, material),
+        bothLimits: budget.compressionModelLimits(both),
+        both: budget.planCompressionBudget(both, { ...material, desiredOutputTokens: 4096 }),
+        bothLarge: budget.planCompressionBudget(both, { ...material, desiredOutputTokens: 12288 }),
+        unknownLimits: budget.compressionModelLimits(unknown),
+        unknown: budget.planCompressionBudget(unknown, material),
+        unknownLearned: budget.planCompressionBudget(unknown, {
+          ...material, workingWindowTokens: 32768,
+        }),
+        wider: budget.planCompressionBudget(wider, { ...material, desiredOutputTokens: 100000 }),
+        widerRejected: budget.planCompressionBudget(wider, {
+          ...material, learnedContextLimit: 8192, learnedOutputLimit: 256,
+          desiredOutputTokens: 100000,
+        }),
+        widerAgain: budget.planCompressionBudget(wider, material),
+        officialLarge: budget.planCompressionBudget(official, {
+          ...material, desiredOutputTokens: 393216,
+        }),
+      }
+    })
+    assert.equal(result.flash.totalWindow, 1048576)
+    assert.equal(result.pro.totalWindow, 1048576)
+    assert.equal(result.flash.outputLimit, 393216)
+    assert.equal(result.inputOnly.outputTokens, 2048)
+    assert.ok(result.inputOnly.segmentTokens > result.shared.segmentTokens)
+    assert.equal(result.bothLimits.totalWindow, 16384)
+    assert.equal(result.bothLimits.inputWindow, 8192)
+    assert.equal(result.both.inputTokens, result.inputOnly.inputTokens)
+    assert.equal(result.bothLarge.outputTokens, 12288)
+    assert.ok(result.bothLarge.inputTokens < result.both.inputTokens)
+    assert.equal(result.unknownLimits.totalWindow, undefined)
+    assert.equal(result.unknown.windowTokens, 8192)
+    assert.equal(result.unknownLearned.windowTokens, 32768)
+    assert.equal(result.wider.outputTokens, 512)
+    assert.equal(result.widerRejected.windowTokens, 8192)
+    assert.equal(result.widerRejected.outputTokens, 256)
+    assert.equal(result.widerAgain.windowTokens, 32768)
+    assert.equal(result.officialLarge.outputTokens, 393216)
+    assert.ok(result.officialLarge.segmentTokens > 0)
+  })
+
+  await run('a manual Gemini context window preserves the separate catalog input limit', async (page) => {
+    const button = (name) => page.getByRole('button', { name, exact: true })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.evaluate(() => {
+      const a = window.__audit
+      a.providers.saveProvider({
+        ...a.providers.emptyProfile(),
+        name: '独立输入额度',
+        url: 'https://gemini-window.example.test/v1beta',
+        protocol: 'gemini',
+        model: 'gemini-fixture',
+      })
+      const original = fetch
+      window.fetch = async (url, init) => String(url).startsWith('https://gemini-window.example.test/')
+        ? Response.json({ models: [{
+            name: 'models/gemini-fixture', inputTokenLimit: 16384, outputTokenLimit: 4096,
+          }] })
+        : original(url, init)
+      a.settingsDialog.openSettings('providers')
+    })
+    await button('独立输入额度').click()
+    await button('获取模型').click()
+    await page.getByText('已获取 1 个模型', { exact: true }).waitFor()
+    await button('gemini-fixture').click()
+    await button('上下文上限').click()
+    const dialog = page.getByRole('dialog', { name: '上下文上限', exact: true })
+    const input = dialog.getByRole('spinbutton', { name: '上下文上限（Token）' })
+    assert.equal(await input.inputValue(), '16384')
+    await input.fill('8192')
+    await input.press('Enter')
+    await dialog.waitFor({ state: 'detached' })
+    await button('保存').click()
+    await button('gemini-fixture').waitFor()
+    const settings = await page.evaluate(() => {
+      const a = window.__audit
+      const [profile] = a.providers.useProviders.getState().profiles
+      const model = 'gemini-fixture'
+      const connection = { kind: 'custom', profile, model }
+      const changed = a.providers.saveProvider({ ...profile, url: 'https://different.example.test/v1beta' })
+      return {
+        limits: a.providers.providerModelContextLimits(profile, model),
+        availableInput: a.compression.contextInputBudget(connection),
+        edited: a.providers.providerModelContextLimits(changed, model),
+      }
+    })
+    assert.deepEqual(settings, {
+      limits: { totalWindow: 8192, inputWindow: 16384 },
+      availableInput: 4096,
+      edited: { totalWindow: 8192, inputWindow: undefined },
+    })
+  })
+
+  await run('compression requests use protocol limits and reject an unverified stream ending', async (page) => {
+    const results = await page.evaluate(async () => {
+      const a = window.__audit
+      const model = 'summary-model'
+      const answer = '已核对施工编号。'
+      const stream = (items) => new Response(items.map((item) => (
+        'data: ' + (typeof item === 'string' ? item : JSON.stringify(item)) + '\n\n'
+      )).join(''), { headers: { 'content-type': 'text/event-stream' } })
+      const choice = { choices: [{ delta: { content: answer } }] }
+      const responseDelta = { type: 'response.output_text.delta', delta: answer }
+      const claudeText = { type: 'content_block_start', content_block: { type: 'text', text: answer } }
+      const claudeReason = { type: 'message_delta', delta: { stop_reason: 'end_turn' } }
+      const geminiText = { candidates: [{ content: { parts: [{ text: answer }] } }] }
+      const samples = [
+        ['openai', [choice, '[DONE]'], 'end_turn'],
+        ['openai', [choice], 'providerInterrupted'],
+        ['openai', { choices: [{ message: { content: answer }, finish_reason: 'length' }] }, 'max_tokens'],
+        ['responses', [responseDelta, '[DONE]'], 'providerInterrupted'],
+        ['responses', [responseDelta, { type: 'response.completed', response: { status: 'completed' } }], 'end_turn'],
+        ['responses', { status: 'incomplete', incomplete_details: { reason: 'content_filter' } }, 'refusal'],
+        ['responses', { status: 'failed', error: { message: 'service failure' } }, 'providerRemoteError'],
+        ['anthropic', [claudeText, claudeReason], 'providerInterrupted'],
+        ['anthropic', [claudeText, { type: 'message_stop' }], 'providerInterrupted'],
+        ['anthropic', [claudeText, claudeReason, { type: 'message_stop' }], 'end_turn'],
+        ['anthropic', { type: 'message', content: [{ type: 'text', text: answer }], stop_reason: 'refusal' }, 'refusal'],
+        ['gemini', [geminiText, '[DONE]'], 'providerInterrupted'],
+        ['gemini', [geminiText, { candidates: [{ finishReason: 'MAX_TOKENS' }] }], 'max_tokens'],
+        ['gemini', { candidates: [{ content: { parts: [{ text: answer }] }, finishReason: 'STOP' }] }, 'end_turn'],
+        ['gemini', { promptFeedback: { blockReason: 'SAFETY' } }, 'refusal'],
+      ]
+      const observations = []
+      for (const [protocol, fixture, expected] of samples) {
+        let body
+        const streaming = Array.isArray(fixture)
+        window.fetch = async (_url, init) => {
+          body = JSON.parse(init.body)
+          return streaming ? stream(fixture) : Response.json(fixture)
+        }
+        const profile = {
+          ...a.providers.emptyProfile(), url: 'https://summary.example.test/v1', model, protocol,
+          modelSettings: { [model]: { stream: streaming, maxOutputTokens: 2048 } },
+          extraBody: { stop: ['premature'], web_search_options: { search_context_size: 'high' } },
+        }
+        let result
+        try {
+          for await (const event of a.providerClient.streamProviderMessage(
+            profile, model, [{ role: 'user', content: [{ type: 'text', text: 'example' }] }],
+            'Summarize the example.', new AbortController().signal, undefined,
+            { requireComplete: true, managedTools: true, maxOutputTokens: 768 }
+          )) {
+            if (event.type === 'message_delta') result = event.delta.stop_reason
+          }
+        } catch (error) {
+          result = error.localMessage?.key
+        }
+        observations.push({
+          protocol, result, expected,
+          output: body.max_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens,
+          extra: Boolean(body.stop || body.web_search_options),
+        })
+      }
+      return observations
+    })
+    for (const { protocol, result, expected, output, extra } of results) {
+      assert.equal(result, expected, protocol)
+      assert.equal(output, 768, protocol)
+      assert.equal(extra, false, protocol)
+    }
+  })
+
+  await run('MiMo Token Plan Anthropic base routes messages and catalog to their official endpoints', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const profile = {
+        ...a.providers.emptyProfile(), url: 'https://token-plan-cn.xiaomimimo.com/anthropic',
+        model: 'mimo-v2.6-flash', protocol: 'anthropic', apiKey: 'fixture-key',
+        modelSettings: { 'mimo-v2.6-flash': { stream: false } },
+      }
+      const signal = new AbortController().signal
+      const calls = []
+      window.fetch = async (url, options) => {
+        calls.push({ url: String(url), headers: options.headers })
+        return options.method === 'GET'
+          ? Response.json({ data: [{ id: profile.model }] })
+          : Response.json({
+              type: 'message', content: [{ type: 'text', text: '模型回复。' }],
+              stop_reason: 'end_turn',
+            })
+      }
+      const models = await a.providerClient.fetchProviderModels(profile, signal)
+      const reply = await a.providerClient.testProviderModel(profile, signal)
+      await a.providerClient.fetchProviderModels({
+        ...profile, modelListUrl: 'https://token-plan-cn.xiaomimimo.com/anthropic/custom-models',
+      }, signal)
+      const endpoint = (url) => a.providerClient.providerEndpoint({ ...profile, url }, 'chat', profile.model)
+      return {
+        models, reply: reply.text, calls,
+        explicit: endpoint(profile.url + '/v1/messages?version=1'),
+        gateway: endpoint('https://gateway.example.test/anthropic'),
+      }
+    })
+    assert.deepEqual(result.models, ['mimo-v2.6-flash'])
+    assert.equal(result.reply, '模型回复。')
+    assert.equal(result.calls[0].url, 'https://token-plan-cn.xiaomimimo.com/v1/models')
+    assert.equal(result.calls[0].headers['x-api-key'], 'fixture-key')
+    assert.equal(result.calls[1].url, 'https://token-plan-cn.xiaomimimo.com/anthropic/v1/messages')
+    assert.equal(result.calls[1].headers['x-api-key'], 'fixture-key')
+    assert.equal(result.calls[1].headers['anthropic-version'], '2023-06-01')
+    assert.equal(result.calls[2].url, 'https://token-plan-cn.xiaomimimo.com/anthropic/custom-models')
+    assert.equal(result.calls[2].headers['x-api-key'], 'fixture-key')
+    assert.equal(result.explicit, 'https://token-plan-cn.xiaomimimo.com/anthropic/v1/messages?version=1')
+    assert.equal(result.gateway, 'https://gateway.example.test/anthropic/messages')
+  })
+
   await run('MiMo and model catalogs use the correct output budget and parameter', async (page) => {
     const result = await page.evaluate(async () => {
       const a = window.__audit
@@ -46,7 +329,12 @@ export const runProviderCases = async ({ run }) => {
       const catalog = await a.providerClient.fetchProviderCatalog(profile, signal)
       const catalogProfile = a.providers.saveProvider({
         ...base, url: 'https://example.test/v1', model: 'from-catalog',
-        modelSettings: { 'from-catalog': { advertisedOutputLimit: catalog[0].outputLimit } },
+        contextWindows: { 'from-catalog': catalog[0].contextWindow },
+        modelSettings: { 'from-catalog': {
+          advertisedOutputLimit: catalog[0].outputLimit,
+          contextWindowKind: catalog[0].contextWindowKind,
+          contextWindowSource: 'catalog',
+        } },
       })
       const officialOpenAI = a.providers.providerModelParameters({ ...base, url: 'https://api.openai.com/v1' }, 'gpt-test')
       await a.providerClient.testProviderModel(profile, signal)
@@ -68,6 +356,7 @@ export const runProviderCases = async ({ run }) => {
       return { limits, catalog, rejected, requests,
         external: a.providers.providerModelParameters(catalogProfile, 'from-catalog').maxOutputTokens,
         moved: a.providers.providerModelParameters(moved, 'from-catalog').maxOutputTokens,
+        movedContext: a.providers.providerModelContextWindow(moved, 'from-catalog'),
         openAIParam: officialOpenAI.tokenParameter,
       }
     })
@@ -75,10 +364,11 @@ export const runProviderCases = async ({ run }) => {
       output: 131072, context: 1000000, smallerWindow: 32768,
       input: { vision: true, pdf: false }, disabledVision: false,
     })
-    assert.deepEqual(result.catalog, [{ id: 'from-catalog', contextWindow: 64000, outputLimit: 2048 }])
+    assert.deepEqual(result.catalog, [{ id: 'from-catalog', contextWindow: 64000, contextWindowKind: 'total', outputLimit: 2048 }])
     assert.deepEqual(result.rejected, [['output-limit', 131072], ['output-limit', 131072]])
     assert.equal(result.external, 2048)
     assert.equal(result.moved, 4096)
+    assert.equal(result.movedContext, undefined)
     assert.equal(result.openAIParam, 'max_completion_tokens')
     assert.deepEqual(result.requests.map((body) => body.max_completion_tokens), [1024, 4096, 131072, 8192])
     assert.ok(result.requests.every((body) => body.seed === 42 && !('max_tokens' in body) && !('max_output_tokens' in body)))
@@ -310,7 +600,7 @@ export const runProviderCases = async ({ run }) => {
         }
         return { catalog, test: test.text, calls, errorKey, preset: profile.preset }
       })
-      assert.deepEqual(result.catalog, [{ id: 'kimi-k3', contextWindow: 1000000 }])
+      assert.deepEqual(result.catalog, [{ id: 'kimi-k3', contextWindow: 1000000, contextWindowKind: 'total' }])
       assert.equal(result.test, 'Go 回复')
       assert.equal(result.errorKey, 'providerOpenCodeGoForbidden')
       assert.deepEqual(result.preset, { id: 'opencode', access: 'go' })

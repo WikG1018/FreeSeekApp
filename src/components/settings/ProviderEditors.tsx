@@ -613,7 +613,12 @@ export const ProviderModelPage = ({
   const t = useTranslate()
   const existing = modelsInProfile(profile).includes(selected.id)
   const initialOptions = modelSettingsFor(profile, selected.id) ?? {}
-  const initialContext = profile.contextWindows?.[selected.id] ?? selected.contextWindow
+  const savedContext = Object.hasOwn(profile.contextWindows ?? {}, selected.id)
+    ? profile.contextWindows?.[selected.id]
+    : undefined
+  const initialContext = initialOptions.contextWindowSource === 'catalog'
+    ? selected.contextWindow ?? savedContext
+    : savedContext ?? selected.contextWindow
   const [id, setId] = useState(selected.id)
   const [settings, setSettings] = useState<ProviderModelSettings>(initialOptions)
   const [context, setContext] = useState(initialContext === undefined ? '' : String(initialContext))
@@ -635,7 +640,18 @@ export const ProviderModelPage = ({
       makeDefault !== (!profile.model || profile.model === selected.id)
   )
   const model = id.trim()
-  const contextLimit = optionalInteger(context)
+  const catalog = model === selected.id ? selected : undefined
+  const contextUnchanged = context === (initialContext?.toString() ?? '')
+  const contextLimit = !catalog && contextUnchanged ? undefined : optionalInteger(context)
+  const catalogContext = catalog?.contextWindow !== undefined && catalog.contextWindowKind !== 'input'
+    ? catalog.contextWindow : undefined
+  const catalogInput = catalog?.contextWindowKind === 'input'
+    ? catalog.contextWindow : catalog?.inputWindow
+  const contextSource: ProviderModelSettings['contextWindowSource'] = contextLimit === undefined ? undefined
+    : contextUnchanged && savedContext !== undefined && settings.contextWindowSource !== 'catalog'
+      ? 'manual'
+      : catalog && (contextLimit === catalog.contextWindow || (contextUnchanged && settings.contextWindowSource === 'catalog'))
+        ? 'catalog' : 'manual'
   const contextWindows =
     contextLimit === undefined
       ? withoutModel(profile.contextWindows, model)
@@ -650,9 +666,15 @@ export const ProviderModelPage = ({
         ...settings,
         name: settings.name?.trim() || undefined,
         maxOutputTokens: optionalInteger(output),
-        advertisedOutputLimit: model === selected.id
-          ? selected.outputLimit ?? settings.advertisedOutputLimit
-          : undefined,
+        contextWindowKind: contextLimit === undefined || !catalog
+          ? undefined
+          : contextSource === 'catalog'
+            ? catalog.contextWindowKind ?? settings.contextWindowKind
+            : 'total',
+        contextWindowSource: contextSource,
+        advertisedOutputLimit: catalog && (catalog.outputLimit ?? settings.advertisedOutputLimit),
+        advertisedContextWindow: catalog && (catalogContext ?? settings.advertisedContextWindow),
+        advertisedInputLimit: catalog && (catalogInput ?? settings.advertisedInputLimit),
       },
     },
   }
