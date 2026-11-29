@@ -212,7 +212,11 @@ export type CompressionLeafWork = {
   end: number
   reductions: number
   desiredOutputTokens?: number
+  /** Older checkpoints stored one combined retry flag. */
   retriedOutput?: true
+  outputEscalations?: number
+  outputReductions?: number
+  retriedOutputParameter?: true
   retriedRead?: true
 }
 
@@ -221,6 +225,8 @@ export type CompressionMergeWork = {
   count?: number
   desiredOutputTokens?: number
   retriedOutput?: true
+  outputEscalations?: number
+  retriedOutputParameter?: true
   failures: number
   reduced?: true
 }
@@ -264,6 +270,12 @@ export type CompressionCheckpoint = {
   learnedContextLimit?: number
   inferredContextLimit?: number
   learnedOutputLimit?: number
+  outputPolicyVersion?: 2
+  workingOutputLimit?: number
+  outputHeadroom?: Partial<Record<'leaf' | 'merge', number>>
+  summaryTransport?: 'try-non-streaming' | 'non-streaming' | 'unavailable'
+  workingWindowSamples?: number
+  contextPolicyVersion?: 2
 }
 
 /** Link back to the reply where this independent conversation started. */

@@ -6,7 +6,7 @@
 .label {
   display: grid;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 12px;
   color: var(--dsw-alias-label-primary);
   font-weight: 500;
 }
@@ -29,13 +29,54 @@
   outline: 2px solid var(--fs-accent-fill);
 }
 .status:not(:empty) {
-  margin-top: 12px;
+  display: grid;
+  gap: 4px;
   color: var(--dsw-alias-label-primary);
 }
 
+.hint + .status:not(:empty) {
+  margin-top: 12px;
+}
+
+.status small,
 .label small {
   color: var(--fs-secondary-text);
   font-weight: 400;
+}
+
+.reasons {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+
+.modelInfo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--fs-line);
+}
+
+.modelInfo > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.modelInfo small {
+  color: var(--fs-secondary-text);
+}
+
+.modelInfo button {
+  flex: none;
+}
+
+.editAction {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .summaryText {

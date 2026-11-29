@@ -50,6 +50,38 @@ export const isOfficialMiMoV26 = (address: string, model: string): boolean => {
   }
 }
 
+const zhipuOrigin = 'https://open.bigmodel.cn'
+const glmApiPath = '/api/paas/v4'
+const glmCodingPath = '/api/coding/paas/v4'
+export const GLM_53_CONTEXT_WINDOW = 1_000_000
+export const GLM_53_OUTPUT_LIMIT = 131_072
+
+export const isOfficialGlm53 = (address: string, model: string, protocol: ProviderProtocol): boolean => {
+  if (model !== 'glm-5.3' && model !== 'glm-5.3-flash' && model !== 'glm-5.3-flashx') {
+    return false
+  }
+  try {
+    const url = new URL(address)
+    if ((url.origin !== zhipuOrigin && url.origin !== 'https://api.z.ai') ||
+      url.username || url.password || url.hash) {
+      return false
+    }
+    const path = url.pathname.replace(/\/+$/, '')
+    if (protocol === 'openai') {
+      const base = path.replace(/\/chat\/completions$/, '')
+      // The FlashX model page lists the direct API. Coding Plan lists GLM-5.3 and Flash.
+      return base === glmApiPath || (base === glmCodingPath && model !== 'glm-5.3-flashx')
+    }
+    if (protocol === 'responses') {
+      return model === 'glm-5.3' && (path === '/api/v1' || path === '/api/v1/responses')
+    }
+    return protocol === 'anthropic' && model !== 'glm-5.3-flashx' &&
+      (path === '/api/anthropic/v1' || path === '/api/anthropic/v1/messages')
+  } catch {
+    return false
+  }
+}
+
 export const PROVIDER_PRESETS: ProviderPreset[] = [
   {
     id: 'xiaomimimo',
@@ -68,12 +100,12 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     region: 'domestic',
     access: [
       api(
-        'https://open.bigmodel.cn/api/paas/v4',
+        zhipuOrigin + glmApiPath,
         'https://docs.bigmodel.cn/cn/guide/models/text/glm-5'
       ),
       {
         ...api(
-          'https://open.bigmodel.cn/api/coding/paas/v4',
+          zhipuOrigin + glmCodingPath,
           'https://docs.bigmodel.cn/cn/coding-plan/tool/others'
         ),
         id: 'codingPlan',

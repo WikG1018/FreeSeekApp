@@ -1,8 +1,12 @@
 import { create } from 'zustand'
 import { createId } from '../utils/id.js'
 import { logEvent, registerLogSecret } from './diagnostics/log.js'
+import { cachedProviderLimits } from './providerCatalogLimits.js'
 import { useSettings } from './settings.js'
 import {
+  GLM_53_CONTEXT_WINDOW,
+  GLM_53_OUTPUT_LIMIT,
+  isOfficialGlm53,
   isOfficialMiMoV26,
   MIMO_V26_CONTEXT_WINDOW,
   MIMO_V26_OUTPUT_LIMIT,
@@ -156,19 +160,30 @@ export const modelSettingsFor = (profile: ProviderProfile | undefined, model: st
 const smallerLimit = (a?: number, b?: number) =>
   a === undefined ? b : b === undefined ? a : Math.min(a, b)
 
+const mimoModelLimits = { totalWindow: MIMO_V26_CONTEXT_WINDOW, outputLimit: MIMO_V26_OUTPUT_LIMIT }
+const glm53ModelLimits = { totalWindow: GLM_53_CONTEXT_WINDOW, outputLimit: GLM_53_OUTPUT_LIMIT }
+const providerReferenceLimits = ({ url, protocol }: ProviderProfile, model: string) =>
+  isOfficialMiMoV26(url, model) ? mimoModelLimits
+    : isOfficialGlm53(url, model, protocol) ? glm53ModelLimits
+      : undefined
+
 export const providerModelContextLimits = (profile: ProviderProfile, model: string) => {
   const configured = Object.hasOwn(profile.contextWindows ?? {}, model)
     ? profile.contextWindows?.[model]
     : undefined
   const settings = modelSettingsFor(profile, model)
+  const catalog = cachedProviderLimits(profile, model)
   const inputOnly = settings?.contextWindowKind === 'input'
   const knownTotal = smallerLimit(
-    settings?.advertisedContextWindow,
-    isOfficialMiMoV26(profile.url, model) ? MIMO_V26_CONTEXT_WINDOW : undefined
+    smallerLimit(settings?.advertisedContextWindow, catalog?.totalWindow),
+    providerReferenceLimits(profile, model)?.totalWindow
   )
   return {
     totalWindow: smallerLimit(knownTotal, inputOnly ? undefined : configured),
-    inputWindow: smallerLimit(settings?.advertisedInputLimit, inputOnly ? configured : undefined),
+    inputWindow: smallerLimit(
+      smallerLimit(settings?.advertisedInputLimit, catalog?.inputWindow),
+      inputOnly ? configured : undefined
+    ),
   }
 }
 
@@ -179,9 +194,7 @@ export const providerModelContextWindow = (profile: ProviderProfile, model: stri
 
 export const providerModelOutputLimit = (profile: ProviderProfile, model: string) => {
   const advertised = modelSettingsFor(profile, model)?.advertisedOutputLimit
-  return isOfficialMiMoV26(profile.url, model)
-    ? Math.min(MIMO_V26_OUTPUT_LIMIT, advertised ?? MIMO_V26_OUTPUT_LIMIT)
-    : advertised
+  return smallerLimit(advertised, providerReferenceLimits(profile, model)?.outputLimit)
 }
 
 export const validateProviderModelOutput = (profile: ProviderProfile, model: string) => {

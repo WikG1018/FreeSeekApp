@@ -154,8 +154,8 @@ export const runRetainedCompressionCases = async (run) => {
         fixture.setStage('retained')
         a.openContextSummary(fixture.id)
       })
-      await page.getByText('还有 1 轮曾因整理失败而保留原文。继续压缩会先重试其中一组。').waitFor()
-      await page.getByRole('button', { name: '继续压缩', exact: true }).click()
+      await page.getByText('下次重试第 2 轮。').waitFor()
+      await page.getByRole('button', { name: '重试保留轮次', exact: true }).click()
       await page.getByText(/历史补充 · 第 2 轮/).waitFor()
 
       const saved = await page.evaluate(async () => {
@@ -314,7 +314,7 @@ export const runRetainedCompressionCases = async (run) => {
       assert.equal(outcome.calls.length, 1)
       assert.equal(outcome.calls[0].summary, false)
       assert.match(outcome.calls[0].messages, /UNKNOWN_RAW_1.*UNKNOWN_RAW_3/)
-      await page.getByText('2 轮来自旧版记录，仍保留原文。').waitFor()
+      await page.getByText('旧版未记录原因 · 2 轮').waitFor()
     }
   )
 

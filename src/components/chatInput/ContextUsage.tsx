@@ -5,7 +5,6 @@ import {
   applicableSummary,
   CONTEXT_NEAR_LIMIT,
   contextInputBudget,
-  contextWasRejected,
   contextLength,
   contextReplyReserve,
   contextRounds,
@@ -16,6 +15,7 @@ import {
   formatContextTokens,
   type ContextModel,
 } from '../../services/chat/contextCompression.js'
+import { contextReplyWasRejected } from '../../services/chat/describe.js'
 import { EMPTY_DRAFT, useDrafts } from '../../services/chat/drafts.js'
 import {
   replySystemPrompt,
@@ -78,7 +78,7 @@ export const ContextUsage = memo(function ContextUsage({
       ? lastReply.error?.localMessage
       : undefined
   const rejected =
-    contextWasRejected(lastError) ||
+    contextReplyWasRejected(lastError) ||
     lastError?.key === 'compressionInputLarge' ||
     lastError?.key === 'compressionRefusalTooLong' ||
     lastError?.key === 'replyDocumentInputLimit'

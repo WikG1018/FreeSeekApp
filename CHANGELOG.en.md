@@ -1,5 +1,11 @@
 # Release notes
 
+## v3.1.20
+
+- FreeSeek checks the selected model's capacity with its provider before compressing history. Input and output limits are handled separately. When the provider omits capacity details, completed requests on that connection help size batches.
+- Keep composing and add messages with attachments to the queue during compression. Once the summary is saved, messages send in order. While compression is paused, edit queued messages or move them back to a draft.
+- Resuming compression manually checks how the provider responds and uses saved summaries and progress. The conversation shows compression status, queued messages, and history retained as original text.
+
 ## v3.1.19
 
 - Fixed repeated output-limit errors when compressing long conversations. FreeSeek sizes each batch for the selected DeepSeek or custom model and adjusts the output budget using the service response.

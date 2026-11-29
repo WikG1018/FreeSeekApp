@@ -22,7 +22,7 @@ export type DraftAttachment = {
   previewUrl: string | null
 }
 
-type Draft = { text: string; attachments: DraftAttachment[] }
+type Draft = { text: string; attachments: DraftAttachment[]; pendingEdit?: boolean }
 
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [] }
 
@@ -58,7 +58,7 @@ export const flushDraftTexts = () => {
   saveTimer = undefined
   try {
     const entries = [...useDrafts.getState().drafts]
-      .filter(([, draft]) => draft.text)
+      .filter(([, draft]) => draft.text && !draft.pendingEdit)
       .map(([id, draft]) => [id, draft.text])
     if (entries.length) {
       localStorage.setItem(DRAFT_TEXT_KEY, JSON.stringify(entries))
@@ -247,6 +247,46 @@ export const removeDraftAttachment = (sessionId: string | null, attachmentId: st
 export const clearSentDraft = (sessionId: string | null) => {
   getDraft(sessionId).attachments.forEach((attachment) => releaseAttachment(attachment, false))
   updateDraft(sessionId, () => EMPTY_DRAFT)
+  flushDraftTexts()
+}
+
+/** Open a saved pending message for editing without uploading its attachments. */
+export const editPendingDraft = (
+  sessionId: string,
+  text: string,
+  files: readonly FileAttachment[],
+  originals: ReadonlyMap<string, Blob>
+) => {
+  const draft = getDraft(sessionId)
+  if (draft.text.trim() || draft.attachments.length) {
+    return false
+  }
+  const attachments = files.map(({ id, name, mimeType, isImage }) => {
+    const blob = originals.get(id)
+    if (!blob) {
+      throw new Error('Missing pending attachment')
+    }
+    const file = new File([blob], name, { type: mimeType })
+    markAttachmentLocal(id)
+    return { id, file, isImage, previewUrl: isImage ? URL.createObjectURL(file) : null }
+  })
+  updateDraft(sessionId, () => ({ text, attachments, pendingEdit: true }))
+  return true
+}
+
+/** The saved item owns this snapshot. Keep edits or new attachments added while it was being saved. */
+export const clearQueuedDraft = (sessionId: string, captured: Draft) => {
+  const files = new Set(captured.attachments)
+  updateDraft(sessionId, (current) => ({
+    text: current.text === captured.text ? '' : current.text,
+    attachments: current.attachments.filter((attachment) => {
+      if (!files.has(attachment)) {
+        return true
+      }
+      releaseAttachment(attachment, true)
+      return false
+    }),
+  }))
   flushDraftTexts()
 }
 

@@ -88,4 +88,31 @@ public class RetainedClientLogTest {
             .put("state", "both-empty"));
         assertEquals(0, outOfScope.length());
     }
+
+    @Test
+    public void keepsCompressionDiagnosticsWithoutSummaryText() throws Exception {
+        JSONObject details = retained("chat", "compression.strategy", new JSONObject()
+            .put("phase", "leaf")
+            .put("transport", "non-streaming")
+            .put("strategy", "verify-with-non-streaming")
+            .put("failureKey", "compressionFailedMissingTerminal")
+            .put("windowTokens", 1000000)
+            .put("requestedOutputTokens", 4096)
+            .put("targetTokens", 518)
+            .put("reportedInputTokens", 4735)
+            .put("summaryText", "synthetic private summary"));
+        assertEquals("leaf", details.getString("phase"));
+        assertEquals("non-streaming", details.getString("transport"));
+        assertEquals("verify-with-non-streaming", details.getString("strategy"));
+        assertEquals("compressionFailedMissingTerminal", details.getString("failureKey"));
+        assertEquals(1000000, details.getInt("windowTokens"));
+        assertEquals(4096, details.getInt("requestedOutputTokens"));
+        assertEquals(518, details.getInt("targetTokens"));
+        assertEquals(4735, details.getInt("reportedInputTokens"));
+        assertFalse(details.has("summaryText"));
+
+        JSONObject unrelated = retained("chat", "reply.started", new JSONObject()
+            .put("strategy", "verify-with-non-streaming"));
+        assertFalse(unrelated.has("strategy"));
+    }
 }

@@ -82,6 +82,7 @@ export const MessageList = ({
 }) => {
   const isMobile = useIsMobile()
   const t = useTranslate()
+  const manualCompression = useChatStore((state) => Object.hasOwn(state.manualCompression, session.id))
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const stickyRef = useRef(true)
@@ -536,7 +537,7 @@ export const MessageList = ({
                   message={message}
                   round={rounds?.get(message.id)}
                   isLast={visibleStart + index === latestIndex}
-                  streaming={streaming && visibleStart + index === latestIndex}
+                  streaming={streaming && !manualCompression && visibleStart + index === latestIndex}
                   busy={streaming}
                   versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                   onSelectVersion={selectVersion}

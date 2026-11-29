@@ -17,6 +17,10 @@ import { runConversationBranchCases } from './test/conversation-branch-cases.mjs
 import { runRoleVoiceCases } from './test/role-voice-cases.mjs'
 import { runInterfaceCases } from './test/interface-cases.mjs'
 import { runCompressionCases } from './test/compression-cases.mjs'
+import { runCompressionEntryCases } from './test/compression-entry-cases.mjs'
+import { runCompressionQueueCases } from './test/compression-queue-cases.mjs'
+import { runCompressionOutputCases } from './test/compression-output-cases.mjs'
+import { runCompressionAuditCases } from './test/compression-audit-cases.mjs'
 import { runRetainedCompressionCases } from './test/retained-compression-cases.mjs'
 import { runCompressionStorageCases } from './test/compression-storage-cases.mjs'
 import { runDesktopCases } from './test/desktop-cases.mjs'
@@ -175,7 +179,11 @@ try {
   }
   browser = await chromium.launch({ headless: true })
   await mkdir(resolve(root, 'tmp/regression'), { recursive: true })
+  await runCompressionEntryCases(run)
+  await runCompressionQueueCases(run)
   await runCompressionCases(run)
+  await runCompressionOutputCases(run)
+  await runCompressionAuditCases(run)
   await runRetainedCompressionCases(run)
   await runCompressionStorageCases(run)
   await runCompatibilityCases(run)

@@ -28,6 +28,7 @@ type Options = {
     | 'chat-mode'
     | 'progress'
     | 'artifacts'
+    | 'compression'
   measureKey?: unknown
   editorRef?: RefObject<HTMLTextAreaElement>
   disabled?: boolean
@@ -62,7 +63,7 @@ export const useOptionPanel = (
     }
   }, [disabled])
   const id = useId()
-  const maxHeight = kind === 'actions' ? 226 : kind === 'progress' ? 308 : 354
+  const maxHeight = kind === 'actions' ? 226 : kind === 'progress' ? 308 : kind === 'compression' ? 320 : 354
   const { anchorRef, floatingRef, position } = useAnchoredPosition<
     HTMLButtonElement,
     HTMLDivElement
@@ -74,7 +75,7 @@ export const useOptionPanel = (
       alignOffset: kind === 'details' ? 12 : 0,
       offset: kind === 'reasoning' ? 10 : 7,
       maxHeight,
-      matchAnchorWidth: kind === 'field',
+      matchAnchorWidth: kind === 'field' || kind === 'compression',
       pointToAnchor:
         kind === 'reasoning' ? (align === 'end' ? 'end' : 'center') : kind === 'details',
       minSpace: kind === 'reasoning' ? maxHeight : 132,

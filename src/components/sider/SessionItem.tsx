@@ -49,7 +49,9 @@ export const SessionItem = memo(function SessionItem({
   const branch = session.branchFrom && t('branchChatLabel')
   const running = useChatStore((state) => Object.hasOwn(state.streaming, session.id))
   const nativeRunning = useNativeGoalActivity((state) => state.sessionId === session.id)
-  const compressing = useChatStore((state) => Object.hasOwn(state.compressing, session.id))
+  const compressing = useChatStore((state) =>
+    Object.hasOwn(state.manualCompression, session.id) || Object.hasOwn(state.compressing, session.id)
+  )
   const activity = compressing
     ? 'siderCompressRunning'
     : running || nativeRunning

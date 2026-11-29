@@ -1626,7 +1626,7 @@ export const runCompressionCases = async (run) => {
   )
 
   await run(
-    'a saved refusal with no known boundary retains history even when the reply still exceeds the limit',
+    'a saved refusal keeps original history until the user chooses recent context after a real rejection',
     async (page) => {
       await page.evaluate(async () => {
         const a = window.__audit,
@@ -1650,8 +1650,11 @@ export const runCompressionCases = async (run) => {
         window.__legacyRefusalCalls = []
         window.fetch = async (url, init) => {
           if (!String(url).endsWith('/messages')) return ordinary(url, init)
-          window.__legacyRefusalCalls.push(JSON.stringify(JSON.parse(init.body).messages))
-          return Response.json({ error: { message: 'Maximum context length exceeded' } }, { status: 400 })
+          const messages = JSON.stringify(JSON.parse(init.body).messages)
+          window.__legacyRefusalCalls.push(messages)
+          return messages.includes('PREVIOUS_HISTORY')
+            ? Response.json({ error: { message: 'Maximum context length exceeded' } }, { status: 400 })
+            : a.response('已用近期上下文回复。')
         }
       })
       assert.equal(await page.getByRole('button', { name: '用最近的聊天继续', exact: true }).count(), 0)
@@ -1673,7 +1676,25 @@ export const runCompressionCases = async (run) => {
       assert.equal(result.old, 'PREVIOUS_HISTORY')
       assert.equal(result.hasCut, false)
       assert.equal(result.error, 'compressionRefusalTooLong')
-      assert.equal(await page.getByRole('button', { name: '用最近的聊天继续', exact: true }).count(), 0)
+      assert.equal(await page.getByRole('button', { name: '保留上下文重试', exact: true }).count(), 0)
+      const recent = page.getByRole('button', { name: '用最近的聊天继续', exact: true })
+      await recent.click()
+      await page.getByText('已用近期上下文回复。', { exact: true }).waitFor()
+      const shortened = await page.evaluate(async () => {
+        const a = window.__audit
+        await a.waitIdle()
+        const session = await a.db.loadSession('legacy-refusal')
+        return {
+          calls: window.__legacyRefusalCalls,
+          original: session.messages[0].content,
+          recentOnly: session.contextSummary?.recentOnly,
+        }
+      })
+      assert.equal(shortened.calls.length, 2)
+      assert.match(shortened.calls[1], /WAITING_WITHOUT_HISTORY/)
+      assert.doesNotMatch(shortened.calls[1], /PREVIOUS_HISTORY/)
+      assert.equal(shortened.original, 'PREVIOUS_HISTORY')
+      assert.equal(shortened.recentOnly, true)
     }
   )
 
@@ -1716,7 +1737,8 @@ export const runCompressionCases = async (run) => {
         }
         await a.store.compressSession(id)
         const original = await a.db.loadSession(id)
-        const unfinished = 'KEEP_THE_START ' + '这是一段较长的内容。NEVER_DROP_THE_ORIGINAL '.repeat(12_000) + ' KEEP_THE_END'
+        // The second request for this turn must still contain part of the same original.
+        const unfinished = 'KEEP_THE_START ' + '这是一段较长的内容。NEVER_DROP_THE_ORIGINAL '.repeat(18_000) + ' KEEP_THE_END'
         const file = {
           id: 'refused-original', serverId: 'file-api-refused-original', name: 'refused.docx',
           mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -1827,6 +1849,10 @@ export const runCompressionCases = async (run) => {
         events.push(summary ? refused ? 'refused' : 'later-summary' : 'reply')
         if (summary && !refused && serverDown) {
           await route.fulfill({ status: 503, json: { error: { message: 'Service is unavailable' } } })
+        } else if (!summary && serverDown) {
+          await route.fulfill({ status: 400, json: { error: {
+            code: 'context_length_exceeded', message: 'The current chat exceeds the context window.',
+          } } })
         } else {
           await route.fulfill({
             json: {
@@ -1871,17 +1897,18 @@ export const runCompressionCases = async (run) => {
       })
       assert.deepEqual(checkpoint.retainedRanges, [{ start: 0, end: 1 }])
       assert.ok(checkpoint.offset > 0)
-      assert.deepEqual(events, ['refused', 'later-summary'])
+      assert.deepEqual(events, ['refused', 'later-summary', 'reply'])
       serverDown = false
       await page.reload()
       await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
       await page.evaluate(() => window.__audit.store.selectSession('resume-after-refusal'))
-      await page.getByRole('button', { name: '继续压缩', exact: true }).click()
+      await page.getByRole('button', { name: '压缩历史并重试', exact: true }).click()
       await page.getByText('收到这次提问。', { exact: true }).waitFor()
-      assert.deepEqual(events, ['refused', 'later-summary', 'later-summary', 'reply'])
-      assert.deepEqual(replyChecks, [{
-        keptOriginal: true, appliedSummary: true, pendingQuestion: true, omittedCoveredOriginal: true,
-      }])
+      assert.deepEqual(events, ['refused', 'later-summary', 'reply', 'later-summary', 'reply'])
+      assert.deepEqual(replyChecks, [
+        { keptOriginal: true, appliedSummary: false, pendingQuestion: true, omittedCoveredOriginal: false },
+        { keptOriginal: true, appliedSummary: true, pendingQuestion: true, omittedCoveredOriginal: true },
+      ])
     }
   )
 
@@ -1901,7 +1928,8 @@ export const runCompressionCases = async (run) => {
           isImage: false,
         }
         const messages = [
-          f.user('old', 'START_MARKER ' + '早期资料'.repeat(35000) + ' END_MARKER'),
+          // The oversized round must require a second request so it can be interrupted after the checkpoint.
+          f.user('old', 'START_MARKER ' + '早期资料'.repeat(70_000) + ' END_MARKER'),
           f.assistant('old-answer', 'Earlier answer'),
           f.user('waiting-question', 'WAITING_QUESTION_MARKER', { files: [file] }),
           f.assistant('waiting-reply', '', {
@@ -2289,6 +2317,10 @@ export const runCompressionCases = async (run) => {
           let calls = 0
           window.fetch = async (url, init) => {
             if (!String(url).includes('compat.example/')) return ordinary(url, init)
+            if (init.method === 'GET') {
+              return Response.json(protocol === 'gemini'
+                ? { models: [{ name: `models/${model}` }] } : { data: [{ id: model }] })
+            }
             calls++
             return events
               ? new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {

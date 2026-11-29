@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { create } from 'zustand'
 import { useTranslate, type TranslationMessage } from '../../i18n/index.js'
+import { useAssistantLibrary } from '../../services/assistants/library.js'
+import { useProviders } from '../../services/providers.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import {
   applicableSummary,
@@ -17,7 +19,10 @@ import {
   compressionPreflight,
   compressionProgressMessage,
   editContextSummary,
+  manualCompressionFailure,
+  manualCompressionFor,
   restoreFullContext,
+  stopManualCompression,
   stopReply,
   useChatStore,
 } from '../../services/chat/store.js'
@@ -25,6 +30,7 @@ import type { CompressionRetainedReason, Session } from '../../services/chat/typ
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
+import { openProviderModelSettings } from '../settings/settingsDialogState.js'
 import styles from './ContextSummaryDialog.module.css'
 
 const useTarget = create(() => ({ id: '' }))
@@ -63,20 +69,25 @@ function SummaryEditor({ session }: { session: Session }) {
   const [restoring, setRestoring] = useState(false)
   const busy = useChatStore((s) => Boolean(s.streaming[session.id]) || s.importingHistory)
   const compressing = useChatStore((s) => s.compressing[session.id])
+  const manual = useChatStore((s) => manualCompressionFor(s, session.id))
+  const library = useAssistantLibrary()
+  const providers = useProviders()
   const text = edit && edit.original === summary ? edit.text : (summary?.text ?? '')
   // 先算清楚这次能压几轮、压完是否真的省空间：太短的对话不该让用户点了才知道没意义。
-  const isCompressing = Boolean(compressing)
+  const isCompressing = Boolean(manual || compressing)
   const preflight = useMemo(
-    () => isCompressing ? { available: false, saves: false, refused: false, retryRounds: 0 } : compressionPreflight(session.id),
-    [isCompressing, session]
+    () => isCompressing ? undefined : compressionPreflight(session.id, providers, library),
+    [isCompressing, library, providers, session]
   )
-  const canCompress = preflight.available
-  const noSavings = canCompress && !preflight.saves
+  const canCompress = preflight?.available ?? false
+  const noSavings = preflight?.available && !preflight.saves
+  const model = manual?.model ?? compressing?.model ?? preflight?.model
+  const modelSettings = model?.settings
   const editing = edit !== null && edit.original === summary
   const retryCheckpoint = session.retainedCompressionCheckpoint
   const checkpoint = retryCheckpoint && retainedCheckpointMatchesHistory(rounds, summary, retryCheckpoint)
     ? retryCheckpoint : session.compressionCheckpoint
-  const savedProgress = !compressing && checkpoint?.offset && checkpoint.targetRounds &&
+  const savedProgress = !isCompressing && checkpoint?.offset && checkpoint.targetRounds &&
     (checkpoint.retainedSource || checkpointMatchesHistory(rounds, summary, checkpoint)) ? checkpoint : undefined
   const retainedByReason = summary?.retainedReasons ?? savedProgress?.retainedReasons ?? retained
   const unknownRetained = summary
@@ -89,7 +100,18 @@ function SummaryEditor({ session }: { session: Session }) {
     )
     return count ? [t(key, { count })] : []
   })
+  if (unknownRetained > 0) {
+    retainedNotes.push(t('compressionRetainedUnknown', { count: unknownRetained }))
+  }
   const progress = compressing && compressionProgressMessage(compressing)
+  const availability: TranslationMessage | undefined = noSavings ? { key: 'compressionShortHistory' }
+    : !summary && !canCompress
+      ? { key: preflight?.refused ? 'compressionFailedRefused' : 'compressionUnavailable' }
+      : undefined
+  const status: TranslationMessage | undefined = (restoring ? { key: 'compressionRestoringHistory' } : undefined) ??
+    (manual?.stopping ? { key: 'compressionStopping' } : undefined) ?? progress ??
+    (manual ? { key: 'compressionManualRunning' } : undefined) ??
+    error ?? manualCompressionFailure(session) ?? preflight?.failure ?? availability
   const generate = async () => {
     setError(null)
     setRetained([])
@@ -97,10 +119,14 @@ function SummaryEditor({ session }: { session: Session }) {
       await compressSession(session.id, setRetained)
       setEdit(null)
     } catch (e) {
-      if (e instanceof Error && e.name === 'AbortError') {
-        return
+      const failure = manualCompressionFailure(session) ?? describeCompressionFailure(e)
+      if (useChatStore.getState().activeId === session.id) {
+        if (useTarget.getState().id === session.id) {
+          setError(failure)
+        } else {
+          showToast({ ...failure, type: failure.key === 'compressionCancelled' ? undefined : 'error' })
+        }
       }
-      setError(describeCompressionFailure(e))
     }
   }
   const save = async () => {
@@ -139,18 +165,23 @@ function SummaryEditor({ session }: { session: Session }) {
   return (
     <Modal
       centered
-      closable
       title={t('compressTitle')}
       onClose={close}
       footer={
         <>
-          {compressing ? (
-            <Button variant="outlined" onClick={() => stopReply(session.id)}>
-              {t('cancel')}
-            </Button>
+          {isCompressing ? (
+            <>
+              <Button variant="outlined" onClick={close}>
+                {t(manual ? 'compressionReturnToChat' : 'close')}
+              </Button>
+              <Button disabled={manual?.stopping}
+                onClick={() => (manual ? stopManualCompression : stopReply)(session.id)}>
+                {t('compressionStop')}
+              </Button>
+            </>
           ) : editing && summary ? (
             <>
-              <Button variant="outlined" onClick={() => setEdit(null)}>
+              <Button variant="outlined" onClick={close}>
                 {t('cancel')}
               </Button>
               <Button
@@ -162,57 +193,102 @@ function SummaryEditor({ session }: { session: Session }) {
             </>
           ) : (
             <>
+              {!summary && <Button variant={canCompress ? 'outlined' : 'primary'} onClick={close}>{t('close')}</Button>}
               {canCompress && (
                 <Button
                   variant={summary ? 'outlined' : 'primary'}
                   disabled={busy || restoring || noSavings}
                   onClick={() => void generate()}
                 >
-                  {t(summary ? 'compressionMore' : 'compressionGenerate')}
+                  {t(preflight?.retryGroup
+                    ? 'compressionRetryRetained'
+                    : summary ? 'compressionMore' : 'compressionGenerate')}
                 </Button>
               )}
               {summary?.recentOnly ? (
-                <Button disabled={busy || restoring} onClick={() => void restore()}>
+                <Button variant="outlined" disabled={busy || restoring} onClick={() => void restore()}>
                   {t('compressionRestoreHistory')}
                 </Button>
-              ) : summary ? (
-                <Button
-                  disabled={busy}
-                  onClick={() => setEdit({ original: summary, text: summary.text })}
-                >
-                  {t('compressionEdit')}
-                </Button>
-              ) : (
-                !canCompress && <Button onClick={close}>{t('importFinish')}</Button>
-              )}
+              ) : null}
+              {summary && <Button onClick={close}>{t('compressionContinueChat')}</Button>}
             </>
           )}
         </>
       }
     >
-      <p className={styles.hint}>
-        {t(
-          summary?.recentOnly
-            ? 'compressionRestoreHistoryHint'
-            : summary
-              ? 'compressionSummaryHint'
-              : 'compressionHelp'
+      {(!summary || summary.recentOnly || editing) && (
+        <p className={styles.hint}>
+          {t(summary?.recentOnly ? 'compressionRestoreHistoryHint'
+            : editing ? 'compressionSummaryHint' : 'compressionHelp')}
+        </p>
+      )}
+      <div aria-live="polite" className={styles.status}>
+        {status && t(status.key, status.params)}
+        {manual && !manual.stopping && <small>{t('compressionBackgroundHint')}</small>}
+        {compressing?.details?.retainedRounds ? (
+          <div>{t('compressionProgressRetained', { count: compressing.details.retainedRounds })}</div>
+        ) : null}
+        {savedProgress && (
+          <div>{t('compressionProgressSaved', {
+            processedRounds: savedProgress.processedRounds ?? 0,
+            totalRounds: (savedProgress.targetRounds ?? 0) -
+              (savedProgress.retainedSource ? 0 : summary?.coveredRounds ?? 0),
+          })}</div>
         )}
-      </p>
-      {summary && !summary.recentOnly && (
-        <section className={styles.label}>
-          <strong>
-            {summary.retainedRanges?.length
+        {summary && !summary.recentOnly && !editing && !isCompressing && (
+          <>
+            <strong>{t('compressionSaved')}</strong>
+            <div>{summary.retainedRanges?.length
               ? t('compressionCoverageWithOriginals', {
                   count: compressedRoundCount(summary),
                   retained: summary.coveredRounds - compressedRoundCount(summary),
                 })
-              : t('compressionCoverage', { count: summary.coveredRounds })}
-          </strong>
-          {summary.historyEstimate && (
-            <small>
-              {t('compressionFinishedResult', compressionEstimateParams(summary.historyEstimate))}
-            </small>
+              : t('compressionCoverage', { count: summary.coveredRounds })}</div>
+          </>
+        )}
+        {!isCompressing && !editing && retainedNotes.length > 0 && (
+          <ul className={styles.reasons}>
+            {retainedNotes.map((note) => <li key={note}>{note}</li>)}
+          </ul>
+        )}
+        {!editing && preflight?.retryGroup && (
+          <div>{t('compressionRetainedRetryHint', {
+            range: formatSummaryRoundRange(preflight.retryGroup),
+          })}</div>
+        )}
+        {summary && !summary.recentOnly && !editing && !isCompressing && summary.historyEstimate && (
+          <small>{t('compressionHistoryEstimate', compressionEstimateParams(summary.historyEstimate))}</small>
+        )}
+        {summary && !editing && canCompress && !noSavings && <small>{t('compressionChargeHint')}</small>}
+      </div>
+      {model && !editing && (
+        <div className={styles.modelInfo}>
+          <div>
+            <strong>{t('compressionModelLabel', { model: model.name })}</strong>
+            <small>{t(model.estimated ? 'compressionWindowEstimated' : 'compressionWindowKnown', {
+              tokens: model.windowTokens.toLocaleString(),
+            })}</small>
+          </div>
+          {modelSettings && !busy && (
+            <Button size="s" variant="outlined" onClick={() => {
+              if (openProviderModelSettings(modelSettings)) {
+                close()
+              }
+            }}>
+              {t('compressionModelSettings')}
+            </Button>
+          )}
+        </div>
+      )}
+      {summary && !summary.recentOnly && (
+        <section className={styles.label}>
+          {!editing && !isCompressing && (
+            <div className={styles.editAction}>
+              <Button size="s" variant="outlined" disabled={busy}
+                onClick={() => setEdit({ original: summary, text: summary.text })}>
+                {t('compressionEdit')}
+              </Button>
+            </div>
           )}
           {editing ? (
             <textarea
@@ -234,41 +310,8 @@ function SummaryEditor({ session }: { session: Session }) {
               <div className={styles.summaryText}>{note.text}</div>
             </div>
           ))}
-          {!editing && canCompress && <small>{t('compressionChargeHint')}</small>}
         </section>
       )}
-      <div aria-live="polite" className={styles.status}>
-        {restoring
-          ? t('compressionRestoringHistory')
-          : progress
-            ? t(progress.key, progress.params)
-            : error
-              ? t(error.key, error.params)
-              : preflight.refused
-                ? t('compressionFailedRefused')
-                : !summary && !canCompress
-                  ? t('compressionUnavailable')
-                  : noSavings
-                    ? t('compressionShortHistory')
-                    : null}
-        {compressing?.details?.retainedRounds ? (
-          <div>{t('compressionProgressRetained', { count: compressing.details.retainedRounds })}</div>
-        ) : null}
-        {savedProgress && (
-          <div>{t('compressionProgressSaved', {
-            processedRounds: savedProgress.processedRounds ?? 0,
-            totalRounds: (savedProgress.targetRounds ?? 0) -
-              (savedProgress.retainedSource ? 0 : summary?.coveredRounds ?? 0),
-          })}</div>
-        )}
-        {!compressing && preflight.retryRounds > 0 && (
-          <div>{t('compressionRetainedRetryHint', { count: preflight.retryRounds })}</div>
-        )}
-        {!compressing && unknownRetained > 0 && (
-          <div>{t('compressionRetainedUnknown', { count: unknownRetained })}</div>
-        )}
-        {!compressing && retainedNotes.length > 0 && <div>{retainedNotes.join(' ')}</div>}
-      </div>
     </Modal>
   )
 }

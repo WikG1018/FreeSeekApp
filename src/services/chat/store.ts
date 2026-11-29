@@ -35,6 +35,7 @@ import { createBranchSnapshot } from './forkConversation.js'
 import * as db from './db.js'
 import { allSessionMessages, mapSessionMessages, sessionOriginalIds } from './sessionData.js'
 import { sumMessageUsage, usageEntries } from './usage.js'
+import { contextReplyWasRejected } from './describe.js'
 import { abortReason } from '../../utils/abort.js'
 import { mergeInheritedRoles, sessionRoles, storedSessionRoles } from '../speech/roleTable.js'
 import { MAX_ROLE_ALIASES, MAX_ROLE_SAMPLE_BYTES, roleNameKey, type VoiceRole } from '../speech/roleMarkers.js'
@@ -45,22 +46,25 @@ import { BackupError } from './history/errors.js'
 import {
   clearAllDrafts,
   clearDraft,
+  clearQueuedDraft,
   clearSentDraft,
+  editPendingDraft,
   getDraft,
   prepareDraftMessage,
 } from './drafts.js'
+import type { PendingSend, PendingSendMove, PendingSendRecord, SendQueue, SendQueuePause } from './pendingSend.js'
 import { createLatestReminder } from './latestReminder.js'
 import {
   applicableSummary,
   approvedPrefixBeforeRefusal,
   checkpointMatchesHistory,
   compressedRoundCount,
+  CONTEXT_NEAR_LIMIT,
   compressionEstimateParams,
   compressionRefusals,
   compressionSourceSignature,
   compressionSourceSignatures,
   compressionWork,
-  contextWasRejected,
   contextInputBudget,
   contextLength,
   contextReplyReserve,
@@ -81,6 +85,9 @@ import {
   type ContextRound,
   type SummaryPlan,
 } from './contextCompression.js'
+import { compressionWindowEstimate, DEFAULT_COMPRESSION_WINDOW } from './compressionBudget.js'
+import { prepareCompressionLimits } from './compressionCapabilities.js'
+import { rememberAcceptedModelInput } from '../providerCatalogLimits.js'
 import { remainingSummaryChars, retainedRetryRanges, validContextSummaryDetails } from './contextSummaryDetails.js'
 import {
   applyRetainedRetry,
@@ -138,18 +145,20 @@ import {
 } from '../tasks/goalBridge.js'
 import { loadTaskAttachmentSource, isTaskReadable, workbookSheets } from '../tasks/attachments.js'
 import {
-  activeConnection,
   activeConnectionRef,
   resolveConnection,
   selectedReasoning,
   setReasoningOverride,
   useProviders,
   ProviderConfigError,
+  modelsInProfile,
   providerModelContextLimits,
+  providerModelLabel,
   providerModelParameters,
   providerOutputBudget,
   validModel,
   type Connection,
+  type ModelSelection,
 } from '../providers.js'
 import { streamProviderMessage } from '../api/providerClient.js'
 import { createSearchCall, searchContext, searchForReply } from '../api/search.js'
@@ -240,6 +249,12 @@ const titleRequests = new Set<AbortController>()
 
 type ChatSaveFailure = 'space' | 'connection' | 'write' | 'conflict'
 
+type CompressionModelInfo = ReturnType<typeof compressionWindowEstimate> & {
+  name: string
+  settings?: ModelSelection
+}
+type ManualCompression = { model: CompressionModelInfo; stopping: boolean }
+
 type ChatState = {
   ready: boolean
   initError: boolean
@@ -271,8 +286,10 @@ type ChatState = {
     | { kind: 'new'; inherited: InheritedContext | null; anchor?: HTMLButtonElement }
     | { kind: 'send' }
     | null
-  /** 正在生成回复的会话 */
   compressing: Record<string, CompressionProgress>
+  manualCompression: Record<string, ManualCompression>
+  sendQueues: ReadonlyMap<string, SendQueue>
+  /** 回复或手动压缩持有的会话锁，收尾存盘后释放。 */
   streaming: Record<string, AbortController>
 }
 
@@ -299,9 +316,14 @@ export const useChatStore = create<ChatState>(() => ({
   chatModePrompt: null,
   streaming: {},
   compressing: {},
+  manualCompression: {},
+  sendQueues: new Map(),
 }))
 
 const { getState: get, setState: set } = useChatStore
+
+export const manualCompressionFor = (state: ChatState, id: string): ManualCompression | undefined =>
+  Object.hasOwn(state.manualCompression, id) ? state.manualCompression[id] : undefined
 
 const sortSessions = (sessions: SessionSummary[]) =>
   [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -331,6 +353,52 @@ const deletingSessions = new Set<string>()
 const deletionTasks = new Set<Promise<boolean>>()
 const streamFlushes = new Map<string, () => void>()
 const contextWrites = new Map<string, Promise<void>>()
+const queueWrites = new Map<string, Promise<void>>()
+const queueAdmissions = new Map<string, Promise<void>>()
+const compressionSuggestions = new WeakMap<Session, AssistantMessage | null>()
+
+const updateSendQueue = (id: string, update: (queue: SendQueue) => SendQueue) =>
+  set((state) => {
+    const sendQueues = new Map(state.sendQueues)
+    const next = update(sendQueues.get(id) ?? {})
+    if (Object.values(next).some(Boolean)) {
+      sendQueues.set(id, next)
+    } else {
+      sendQueues.delete(id)
+    }
+    return { sendQueues }
+  })
+
+export const canQueueSend = (state: ChatState, id: string) => {
+  const manual = manualCompressionFor(state, id)
+  const queue = state.sendQueues.get(id)
+  return !manual?.stopping && Boolean(manual || Object.hasOwn(state.compressing, id) || queue?.saved ||
+    queue?.pause?.replyId ||
+    (!Object.hasOwn(state.streaming, id) && latestCompressionSuggestion(state.sessionCache[id])))
+}
+
+export const latestCompressionSuggestion = (session?: Session) => {
+  if (!session) {
+    return
+  }
+  const cached = compressionSuggestions.get(session)
+  if (cached !== undefined) {
+    return cached ?? undefined
+  }
+  const tail = getVisibleMessages(session).at(-1)
+  const suggestion = tail?.role === 'assistant' && tail.status === 'error' &&
+    tail.error?.localMessage?.key === 'compressionSuggested' ? tail : undefined
+  compressionSuggestions.set(session, suggestion ?? null)
+  return suggestion
+}
+/** 短暂保留当前分支的手动压缩状态，主动停止后仅跳过下一次发送前的压缩。 */
+const manualCompressionOutcomes = new WeakMap<Message[], {
+  failure?: TranslationMessage
+  skipPreflight?: boolean
+}>()
+
+export const manualCompressionFailure = (session: Session): TranslationMessage | undefined =>
+  manualCompressionOutcomes.get(session.messages)?.failure
 let accessSequence = 0
 let historyEpoch = 0
 let inheritSequence = 0
@@ -352,6 +420,7 @@ const trimSessionCache = () => {
       (id) =>
         id !== state.activeId &&
         !Object.hasOwn(state.streaming, id) &&
+        !(state.sendQueues.get(id)?.saved && !state.sendQueues.get(id)?.pause) &&
         !unsavedSessions.has(id) &&
         !deletingSessions.has(id)
     )
@@ -435,6 +504,10 @@ const persist = async (
     originalVersions?: ReadonlyMap<string, string | null>
   },
 ): Promise<boolean> => {
+  const admission = queueAdmissions.get(sessionId)
+  if (admission) {
+    await admission
+  }
   const contextWrite = !context && contextWrites.get(sessionId)
   if (contextWrite) {
     return contextWrite.catch(() => {}).then(() => persist(sessionId))
@@ -656,6 +729,7 @@ export const saveChatsBeforeRestart = async () => {
   if (get().importingHistory) {
     return false
   }
+  await Promise.all([...queueWrites.values(), ...queueAdmissions.values()])
   flushChatUpdates()
   const ids = new Set([...unsavedSessions, ...streamFlushes.keys()])
   const saved = await Promise.all([...ids].map((id) => persist(id)))
@@ -733,7 +807,8 @@ const createReply = (
   persona: Session['persona'],
   sessionId: string | null,
   agentRef: AgentRef | null | undefined,
-  attachmentCount: number
+  attachmentCount: number,
+  queued?: PendingSend
 ): AssistantMessage | undefined => {
   const settings = useSettings.getState()
   const library = useAssistantLibrary.getState()
@@ -755,8 +830,9 @@ const createReply = (
     showToast({ key: 'assistantAttachmentsDisabled', type: 'error' })
     return undefined
   }
-  const selection = agent?.model ?? useProviders.getState().selection
-  const connection = activeConnectionRef(selection)
+  const selection = queued ? { providerId: queued.connection.providerId, model: queued.model }
+    : agent?.model ?? useProviders.getState().selection
+  const connection = queued?.connection ?? activeConnectionRef(selection)
   if (agent) {
     try {
       const resolved = resolveConnection(connection, selection.model)
@@ -979,7 +1055,20 @@ export const initChat = (allowEmpty = false): Promise<void> => {
           missing: Boolean(saved && !restore),
         })
         lastActiveId = restore
-        set({ ready: true, sessions: sortSessions(summaries), activeId: restore })
+        const pending = await db.loadPendingSends().catch((error: unknown) => {
+          db.reportStorageError('load pending sends')(error)
+          return []
+        })
+        if (epoch !== historyEpoch || get().importingHistory) {
+          return
+        }
+        const ids = new Set(summaries.map(({ id }) => id))
+        const sendQueues = new Map<string, SendQueue>(pending.flatMap((saved) => ids.has(saved.sessionId)
+          ? [[saved.sessionId, { saved, pause: { kind: 'restored' } }]] : []))
+        if (sendQueues.size) {
+          logEvent('chat', 'send-queue.restored', { count: pending.reduce((count, record) => count + record.items.length, 0) })
+        }
+        set({ ready: true, sessions: sortSessions(summaries), activeId: restore, sendQueues })
         if (historyVaultAvailable()) {
           void import('./historyVault.js').then(vault => vault.protectAllHistory(false))
         }
@@ -1211,6 +1300,7 @@ export const replaceHistory = (
       initTask = undefined
       sessionLoads.clear()
       await waitForIdle()
+      await Promise.all(queueWrites.values())
       // Verify which store contains committed chats before clearing an interrupted import.
       await db.loadSessionSummaries({
         previousSelection: Boolean(readActiveSession()),
@@ -1264,6 +1354,7 @@ export const replaceHistory = (
         sessionCache: {},
         sessionLoadErrors: {},
         sessionSaveErrors: {},
+        sendQueues: new Map(),
         activeId: null,
         targetMessageId: null,
         inheritFrom: null,
@@ -1301,6 +1392,7 @@ export const mergeHistory = (
     set({ importingHistory: true })
     try {
       await Promise.all(deletionTasks)
+      await Promise.all([...queueWrites.values(), ...queueAdmissions.values()])
       await db.loadSessionSummaries({
         previousSelection: Boolean(readActiveSession()),
         forReplacement: true,
@@ -1362,6 +1454,7 @@ export const mergeHistory = (
           sessions: sortSessions(result.summaries),
           sessionCache: retained(state.sessionCache),
           sessionLoadErrors: retained(state.sessionLoadErrors),
+          sendQueues: new Map([...state.sendQueues].filter(([id]) => !replaced.has(id))),
           targetMessageId: state.activeId && replaced.has(state.activeId) ? null : state.targetMessageId,
         }))
         void requestPersistentStorage()
@@ -1795,6 +1888,7 @@ const removeSessionData = async (id: string, deleteLinkedMemory: boolean): Promi
     getStreamController(id)?.abort()
     // 等本会话的流收尾，避免删除之后又被收尾保存写回来。
     await waitForIdle(id)
+    await queueWrites.get(id)
     if (epoch !== historyEpoch) {
       return false
     }
@@ -1834,6 +1928,7 @@ const removeSessionData = async (id: string, deleteLinkedMemory: boolean): Promi
       sessionSaveErrors: Object.fromEntries(
         Object.entries(state.sessionSaveErrors).filter(([key]) => key !== id)
       ),
+      sendQueues: new Map([...state.sendQueues].filter(([key]) => key !== id)),
       activeId: state.activeId === id ? null : state.activeId,
       targetMessageId: state.activeId === id ? null : state.targetMessageId,
       inheritFrom: state.inheritFrom?.fromId === id ? null : state.inheritFrom,
@@ -1855,9 +1950,34 @@ const removeSessionData = async (id: string, deleteLinkedMemory: boolean): Promi
   }
 }
 
+export const stopManualCompression = (sessionId: string) => {
+  const job = manualCompressionFor(get(), sessionId)
+  const controller = getStreamController(sessionId)
+  if (!job || job.stopping || !controller || controller.signal.aborted) {
+    return
+  }
+  logEvent('chat', 'compression.stop-requested', { sessionId })
+  set((state) => ({
+    manualCompression: { ...state.manualCompression, [sessionId]: { ...job, stopping: true } },
+  }))
+  controller.abort()
+}
+
 export const stopReply = (sessionId: string) => {
+  if (manualCompressionFor(get(), sessionId)) {
+    stopManualCompression(sessionId)
+    return
+  }
   const controller = getStreamController(sessionId)
   if (controller) {
+    if (Object.hasOwn(get().compressing, sessionId)) {
+      const session = getSession(sessionId)
+      const tail = session && getVisibleMessages(session).at(-1)
+      pauseSendQueue(sessionId, {
+        kind: 'compression', detail: { key: 'compressionCancelled' },
+        replyId: tail?.role === 'assistant' ? tail.id : undefined,
+      })
+    }
     logEvent('chat', 'reply.stop-requested', { sessionId })
     controller.abort()
   }
@@ -1902,11 +2022,355 @@ const captureMemory = (sessionId: string, question: UserMessage, round: number) 
   )
 }
 
+const pendingRecordFor = (sessionId: string, items: PendingSend[]): PendingSendRecord | undefined =>
+  items.length ? { sessionId, revision: createId(), items } : undefined
+
+const pendingQueueBlocked = (id: string) => !get().ready || get().importingHistory ||
+  deletingSessions.has(id) || !getSession(id)
+
+const pauseSendQueue = (id: string, pause: SendQueuePause) => {
+  if (pendingQueueBlocked(id)) {
+    return
+  }
+  updateSendQueue(id, (queue) => ({ ...queue, pause }))
+  logEvent('chat', 'send-queue.paused', {
+    sessionId: id, reason: pause.kind, localKey: pause.detail?.key,
+    count: get().sendQueues.get(id)?.saved?.items.length ?? 0,
+  })
+}
+
+const runQueueWrite = (id: string, write: () => Promise<void>) => {
+  if (pendingQueueBlocked(id) || queueWrites.has(id) || queueAdmissions.has(id)) {
+    return
+  }
+  updateSendQueue(id, (queue) => ({ ...queue, working: true, error: undefined }))
+  let saved = false
+  const task = Promise.resolve().then(write).then(() => { saved = true }).catch(async (error: unknown) => {
+    db.reportStorageError('save pending send')(error)
+    if (!pendingQueueBlocked(id) && error instanceof db.ChangedSessionError) {
+      try {
+        const saved = (await db.loadPendingSends()).find((item) => item.sessionId === id)
+        updateSendQueue(id, (queue) => ({
+          ...queue, saved, pause: saved ? { kind: 'restored' } : undefined,
+          editing: saved?.items.some((item) => item.id === queue.editing) ? queue.editing : undefined,
+        }))
+      } catch (readError) {
+        db.reportStorageError('refresh pending sends')(readError)
+      }
+    }
+    updateSendQueue(id, (queue) => ({ ...queue, error: { key: 'sendQueueSaveFailed' } }))
+  }).finally(() => {
+    queueWrites.delete(id)
+    updateSendQueue(id, (queue) => ({ ...queue, working: undefined }))
+    if (saved) {
+      schedulePendingSend(id)
+    }
+  })
+  queueWrites.set(id, task)
+  return task
+}
+
+type QueuedDispatch = { item: PendingSend; originals: db.StoredFile[]; move: PendingSendMove; mode: 'ask' | 'send' }
+
+const beginPendingAdmission = (
+  current: Session,
+  history: Message[],
+  question: UserMessage,
+  reply: AssistantMessage,
+  queued: QueuedDispatch
+) => {
+  const id = current.id
+  const controller = new AbortController()
+  const updatedAt = question.createdAt
+  const next = { ...appendBranch(current, history.at(-1)?.id ?? null, [question, reply]), updatedAt }
+  db.continueSessionEdit(current, next)
+  set((state) => ({ streaming: { ...state.streaming, [id]: controller } }))
+  const admission = Promise.resolve().then(async () => {
+    let admitted = false
+    try {
+      if (controller.signal.aborted || pendingQueueBlocked(id)) {
+        pauseSendQueue(id, { kind: 'reply', detail: { key: 'sendQueueReplyStopped' } })
+        return
+      }
+      // The destination message, its originals and removal of the pending item share one commit.
+      await db.saveEditedSession(next, queued.originals, false, undefined, queued.move)
+      admitted = true
+      updateSession(id, (session) => ({
+        ...session, messages: next.messages, rootMessageId: next.rootMessageId, updatedAt,
+      }))
+      updateSendQueue(id, (queue) => ({ ...queue, saved: queued.move.after, error: undefined }))
+      logEvent('chat', 'send-queue.admitted', {
+        sessionId: id, messageId: question.id, replyId: reply.id, fileCount: queued.originals.length,
+      })
+    } catch (error) {
+      db.reportStorageError('send queued message')(error)
+      pauseSendQueue(id, { kind: 'storage', detail: { key: error instanceof db.ChangedSessionError
+        ? 'sendQueueChanged' : 'sendQueueSaveFailed' } })
+    } finally {
+      queueAdmissions.delete(id)
+      if (!admitted && getStreamController(id) === controller) {
+        set((state) => ({ streaming: Object.fromEntries(Object.entries(state.streaming).filter(([key]) => key !== id)) }))
+      }
+    }
+    if (!admitted) {
+      return
+    }
+    if (pendingQueueBlocked(id)) {
+      controller.abort()
+    } else if (!controller.signal.aborted) {
+      captureMemory(id, question, history.filter(({ role }) => role === 'user').length + 1)
+    }
+    void streamReply(id, reply, {
+      history, question, inherited: current.inherited, persona: current.persona,
+    }, queued.mode, undefined, Promise.resolve(), undefined, controller)
+  })
+  queueAdmissions.set(id, admission)
+}
+
+const resolvePendingConnection = (item: PendingSend) => {
+  const connection = resolveConnection(item.connection, item.model)
+  if (!('profile' in connection ? connection.profile.apiKey : connection.apiKey)) {
+    throw new ProviderConfigError('missing')
+  }
+  return connection
+}
+
+const schedulePendingSend = (id: string, mode: 'ask' | 'send' = 'ask') => {
+  const queue = get().sendQueues.get(id)
+  const before = queue?.saved
+  const item = before?.items[0]
+  if (!before || !item || queue.pause || queue.editing === item.id || getStreamController(id) ||
+    contextWrites.has(id) || pendingQueueBlocked(id) || queueWrites.has(id) || queueAdmissions.has(id)) {
+    return
+  }
+  const suggested = latestCompressionSuggestion(getSession(id))
+  if (suggested) {
+    pauseSendQueue(id, { kind: 'compression', replyId: suggested.id })
+    return
+  }
+  runQueueWrite(id, async () => {
+    try {
+      resolvePendingConnection(item)
+    } catch {
+      pauseSendQueue(id, { kind: 'connection', detail: { key: 'sendQueueConnectionChanged' } })
+      return
+    }
+    let originals: db.StoredFile[]
+    try {
+      originals = await db.readPendingOriginals(id, item)
+    } catch (error) {
+      db.reportStorageError('read pending attachments')(error)
+      pauseSendQueue(id, { kind: 'storage', detail: { key: 'sendQueueReadFailed' } })
+      return
+    }
+    const session = getSession(id)
+    if (!session || pendingQueueBlocked(id) || getStreamController(id) || contextWrites.has(id)) {
+      return
+    }
+    if (item.anchorId && !getVisibleMessages(session).some(({ id }) => id === item.anchorId)) {
+      pauseSendQueue(id, { kind: 'reply', detail: { key: 'sendQueueBranchChanged' } })
+      return
+    }
+    if (!submitMessage(id, item.goal, {
+      item, originals, mode,
+      move: { id: item.id, before, after: pendingRecordFor(id, before.items.slice(1)) },
+    })) {
+      pauseSendQueue(id, { kind: 'reply', detail: { key: 'sendQueueUnavailable' } })
+    }
+  })
+}
+
+export const canSendPendingWithContext = (session: Session, queue?: SendQueue) => {
+  const path = getVisibleMessages(session)
+  const pendingReplyId = queue?.pause?.replyId
+  const index = path.findIndex((msg) => msg.id === pendingReplyId)
+  const reply = path[index]
+  const previous = path[index - 1]
+  const waiting = reply?.role === 'assistant' && previous?.role === 'user' ? { reply, previous } : undefined
+  const item = queue?.saved?.items[0]
+  const target = waiting ? { ...waiting.reply, question: waiting.previous } : item && {
+    connection: item.connection, model: item.model, systemPrompt: undefined,
+    question: { content: item.text, files: item.files },
+  }
+  if (!target || queue?.pause?.contextRejected || (pendingReplyId && !waiting)) {
+    return false
+  }
+  try {
+    const connection = resolveConnection(target.connection, target.model)
+    const limit = contextInputBudget(connection, 1)
+    if (limit === undefined) {
+      return false
+    }
+    const rounds = contextRounds(waiting ? path.slice(0, index - 1) : path, session.inherited)
+    const history = estimateContextHistory(rounds, applicableSummary(session.contextSummary, rounds)).tokens
+    const system = target.systemPrompt ?? replySystemPrompt(session.persona?.prompt, connection.kind === 'deepseek')
+    return history + estimatedUserTokens(target.question) + estimatedSystemTokens(system) < limit
+  } catch {
+    return false
+  }
+}
+
+export const resumeSendQueue = (id: string, action: 'compress' | 'send' | 'continue') => {
+  const session = getSession(id)
+  const queue = get().sendQueues.get(id)
+  const pause = queue?.pause
+  if (!session || pendingQueueBlocked(id) || getStreamController(id) || queue?.working ||
+    queue?.editing || contextWrites.has(id)) {
+    return
+  }
+  const suggestion = latestCompressionSuggestion(session)
+  const replyId = suggestion?.id ?? pause?.replyId
+  if (action === 'send' && !suggestion && !canSendPendingWithContext(session, queue)) {
+    return
+  }
+  logEvent('chat', 'send-queue.resumed', { sessionId: id, action, previousReason: pause?.kind })
+  if (replyId && action !== 'continue') {
+    retryContextReply(id, replyId, action)
+    return
+  }
+  updateSendQueue(id, (current) => ({ ...current, pause: undefined, error: undefined }))
+  if (action === 'compress') {
+    void compressSession(id).catch((error: unknown) =>
+      pauseSendQueue(id, { kind: 'compression', detail: describeCompressionFailure(error) }))
+    return
+  }
+  schedulePendingSend(id, action === 'send' ? 'send' : 'ask')
+}
+
+export const rebindPendingSend = (id: string) => {
+  const session = getSession(id)
+  const queue = get().sendQueues.get(id)
+  const before = queue?.saved
+  const item = before?.items[0]
+  if (!session || !before || !item || queue?.pause?.kind !== 'connection') {
+    return
+  }
+  const profile = session.agent && useAssistantLibrary.getState().data.agents.find(({ id }) => id === session.agent?.id)
+  const selection = profile?.model ?? useProviders.getState().selection
+  const next = { ...item, connection: activeConnectionRef(selection), model: selection.model }
+  const after = pendingRecordFor(id, [next, ...before.items.slice(1)])
+  runQueueWrite(id, async () => {
+    try {
+      resolvePendingConnection(next)
+    } catch {
+      updateSendQueue(id, (state) => ({ ...state, error: { key: 'sendQueueConnectionChanged' } }))
+      return
+    }
+    const files = await db.readPendingOriginals(id, item)
+    await db.savePendingSends(id, before, after, { id: item.id, files })
+    updateSendQueue(id, (state) => ({ ...state, saved: after, pause: undefined }))
+    logEvent('chat', 'send-queue.model-confirmed', { sessionId: id, messageId: item.id, model: next.model })
+  })
+}
+
+type PreparedSend = NonNullable<ReturnType<typeof prepareDraftMessage>>
+
+const savePendingDraft = (
+  id: string,
+  draft: ReturnType<typeof getDraft>,
+  prepared: PreparedSend,
+  selection: ModelSelection,
+  goal?: AgentGoalDraft,
+) => {
+  const session = getSession(id)
+  if (!session) {
+    return false
+  }
+  const queue = get().sendQueues.get(id)
+  const before = queue?.saved
+  const items = before?.items ?? []
+  const editing = items.find((item) => item.id === queue?.editing)
+  const originals = prepared.files.map(({ id, blob }) => ({ id, blob }))
+  const item: PendingSend = {
+    id: editing?.id ?? createId(),
+    text: prepared.text,
+    files: prepared.files.map(({ id, name, size, isImage, mimeType }) => ({ id, name, size, isImage, mimeType, serverId: null })),
+    connection: editing?.connection ?? activeConnectionRef(selection),
+    model: editing?.model ?? selection.model,
+    anchorId: editing?.anchorId ?? getVisibleMessages(session).at(-1)?.id,
+    goal: editing?.goal ?? goal,
+  }
+  const after = pendingRecordFor(id, editing
+    ? items.map((entry) => entry.id === item.id ? item : entry)
+    : [...items, item])
+  return Boolean(runQueueWrite(id, async () => {
+    await db.savePendingSends(id, before, after, { id: item.id, files: originals })
+    clearQueuedDraft(id, draft)
+    updateSendQueue(id, (state) => ({ ...state, saved: after, editing: undefined }))
+    logEvent('chat', editing ? 'send-queue.edited' : 'send-queue.enqueued', {
+      sessionId: id, messageId: item.id, count: after?.items.length, fileCount: originals.length,
+      providerId: item.connection.providerId, model: item.model,
+    })
+  }))
+}
+
+export const editPendingSend = (id: string, messageId: string) => {
+  const queue = get().sendQueues.get(id)
+  const item = queue?.saved?.items.find(({ id }) => id === messageId)
+  if (!item || queue?.editing) {
+    return Promise.resolve(false)
+  }
+  let edited = false
+  const task = runQueueWrite(id, async () => {
+    const draft = getDraft(id)
+    if (draft.text.trim() || draft.attachments.length) {
+      updateSendQueue(id, (state) => ({ ...state, error: { key: 'sendQueueFinishDraft' } }))
+      return
+    }
+    const originals = await db.readPendingOriginals(id, item)
+    if (pendingQueueBlocked(id)) {
+      return
+    }
+    edited = editPendingDraft(id, item.text, item.files, new Map(originals.map(({ id, blob }) => [id, blob])))
+    updateSendQueue(id, (state) => edited ? { ...state, editing: item.id }
+      : { ...state, error: { key: 'sendQueueFinishDraft' } })
+  })
+  return task ? task.then(() => edited) : Promise.resolve(false)
+}
+
+export const cancelPendingEdit = (id: string) => {
+  const queue = get().sendQueues.get(id)
+  if (!queue?.editing || queue.working || pendingQueueBlocked(id)) {
+    return
+  }
+  clearDraft(id)
+  updateSendQueue(id, (state) => ({ ...state, editing: undefined, error: undefined }))
+  schedulePendingSend(id)
+}
+
+export const cancelPendingSend = (id: string, messageId: string) => {
+  const before = get().sendQueues.get(id)?.saved
+  if (!before?.items.some((item) => item.id === messageId)) {
+    return
+  }
+  const after = pendingRecordFor(id, before.items.filter((item) => item.id !== messageId))
+  runQueueWrite(id, async () => {
+    await db.savePendingSends(id, before, after, { id: messageId })
+    if (get().sendQueues.get(id)?.editing === messageId) {
+      clearDraft(id)
+    }
+    updateSendQueue(id, (queue) => ({
+      ...queue,
+      saved: after,
+      editing: queue.editing === messageId ? undefined : queue.editing,
+      pause: !after && queue.pause?.kind !== 'compression' ? undefined : queue.pause,
+    }))
+    logEvent('chat', 'send-queue.cancelled', { sessionId: id, messageId })
+  })
+}
+
 /**
  * 提交指定会话的最新草稿；null 表示新建会话。
  * 保存成功才清空原草稿，期间新输入的内容留在输入框。
  */
-export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraft) => {
+export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraft) =>
+  submitMessage(targetSessionId, goal)
+
+const submitMessage = (
+  targetSessionId: string | null,
+  goal?: AgentGoalDraft,
+  queued?: QueuedDispatch
+) => {
   if (get().importingHistory || !get().ready) {
     return false
   }
@@ -1928,11 +2392,14 @@ export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraf
   const agentProfile =
     selectedAgent &&
     useAssistantLibrary.getState().data.agents.find(({ id }) => id === selectedAgent.id)
-  const route =
-    agentProfile || taskMode || choosingMode
-      ? { selection: agentProfile?.model ?? useProviders.getState().selection, deferUpload: true }
-      : undefined
-  const prepared = prepareDraftMessage(draft, useUploads.getState().tasks, route)
+  const queueing = !queued && targetSessionId !== null && canQueueSend(get(), targetSessionId)
+  const selection = agentProfile?.model ?? useProviders.getState().selection
+  const route = agentProfile || taskMode || choosingMode || queueing
+    ? { selection, deferUpload: true } : undefined
+  const prepared = queued ? {
+    text: queued.item.text,
+    files: queued.item.files.map((file, index) => ({ ...file, blob: queued.originals[index].blob })),
+  } : prepareDraftMessage(draft, useUploads.getState().tasks, route)
   if (!prepared) {
     return false
   }
@@ -1940,7 +2407,7 @@ export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraf
     set({ chatModePrompt: { kind: 'send' } })
     return false
   }
-  if (taskMode && draft.attachments.length && !useSettings.getState().agentTools.attachment) {
+  if (taskMode && prepared.files.length && !useSettings.getState().agentTools.attachment) {
     showToast({ key: 'agentAttachmentToolDisabled' })
     return false
   }
@@ -1950,16 +2417,24 @@ export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraf
     ? 'plan'
     : ((targetSessionId === null ? get().draftAgentRunMode : currentSession?.agentRunMode) ??
       'task')
-  if (taskMode && agentRunMode === 'goal' && !goal) {
+  if (taskMode && agentRunMode === 'goal' && !goal &&
+    !(targetSessionId !== null && get().sendQueues.get(targetSessionId)?.editing)) {
+    if (queued) {
+      return false
+    }
     set({ agentGoalPrompt: { sessionId: targetSessionId } })
     return false
+  }
+  if (queueing && targetSessionId !== null && currentSession) {
+    return savePendingDraft(targetSessionId, draft, prepared, selection, goal)
   }
   const { text, files } = prepared
   const now = Date.now()
   let sessionId = targetSessionId
   if (
     sessionId !== null &&
-    (deletingSessions.has(sessionId) || getStreamController(sessionId) || !getSession(sessionId))
+    (deletingSessions.has(sessionId) || getStreamController(sessionId) ||
+      contextWrites.has(sessionId) || !getSession(sessionId))
   ) {
     return false
   }
@@ -1968,7 +2443,7 @@ export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraf
     : taskMode
       ? null
       : activePersona(useSettings.getState().locale)
-  let reply = createReply(persona, targetSessionId, selectedAgent, files.length)
+  let reply = createReply(persona, targetSessionId, selectedAgent, files.length, queued?.item)
   if (!reply) {
     return false
   }
@@ -2026,8 +2501,13 @@ export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraf
     return false
   }
   const history = getVisibleMessages(current)
+  const skipCompressionPreflight = manualCompressionOutcomes.get(current.messages)?.skipPreflight
+  manualCompressionOutcomes.delete(current.messages)
+  if (!queued && get().sendQueues.has(sessionId)) {
+    updateSendQueue(sessionId, (queue) => ({ ...queue, pause: undefined, error: undefined }))
+  }
   const question: UserMessage = {
-    id: createId(),
+    id: queued?.item.id ?? createId(),
     role: 'user',
     content: text,
     files: files.map(({ id, serverId, name, size, isImage, mimeType }) => ({
@@ -2043,6 +2523,10 @@ export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraf
   const override = useProviders.getState().reasoningOverride
   if (targetSessionId === null && override?.sessionId === null) {
     setReasoningOverride(sessionId, override.level, override.selection)
+  }
+  if (queued) {
+    beginPendingAdmission(current, history, question, reply, queued)
+    return true
   }
   updateSession(sessionId, (session) => ({
     ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
@@ -2073,6 +2557,7 @@ export const sendMessage = (targetSessionId: string | null, goal?: AgentGoalDraf
       question,
       inherited: current.inherited ?? null,
       persona: current.persona ?? null,
+      skipCompressionPreflight,
     },
     'ask',
     undefined,
@@ -2859,6 +3344,7 @@ export const retryUpload = (sessionId: string, messageId: string) => {
 type Request = {
   history: Message[]
   question: UserMessage
+  skipCompressionPreflight?: boolean
   prefix?: AssistantMessage
   /** 对话接续：置于请求上下文最前的继承轮次 */
   inherited?: InheritedContext | null
@@ -2962,7 +3448,7 @@ type CompressionProgressDetails = {
   totalRounds: number
   retainedRounds: number
 }
-type CompressionProgress = { percent: number; details?: CompressionProgressDetails }
+type CompressionProgress = { percent: number; details?: CompressionProgressDetails; model?: CompressionModelInfo }
 
 export const compressionProgressMessage = ({ percent, details }: CompressionProgress): TranslationMessage =>
   details
@@ -3010,6 +3496,7 @@ const saveContext = async (
   }).finally(() => contextWrites.delete(id))
   contextWrites.set(id, write)
   await write
+  schedulePendingSend(id)
 }
 
 const keepApprovedCompression = async (
@@ -3019,7 +3506,7 @@ const keepApprovedCompression = async (
   prior: ContextSummary | undefined,
   signal: AbortSignal
 ) => {
-  if (get().importingHistory || deletingSessions.has(id)) {
+  if (prior?.recentOnly || get().importingHistory || deletingSessions.has(id)) {
     return prior
   }
   const approved = approvedPrefixBeforeRefusal(
@@ -3043,20 +3530,27 @@ const keepApprovedCompression = async (
   })
   return summary
 }
-const markCompressing = (id: string, percent?: number, details?: CompressionProgressDetails) =>
+const markCompressing = (
+  id: string,
+  percent?: number,
+  details?: CompressionProgressDetails,
+  model?: CompressionModelInfo,
+) =>
   set((state) => {
     const previous = state.compressing[id]
+    const selectedModel = model ?? previous?.model
     if (previous?.percent === percent && previous?.details?.phase === details?.phase &&
       previous?.details?.processedRounds === details?.processedRounds &&
       previous?.details?.totalRounds === details?.totalRounds &&
-      previous?.details?.retainedRounds === details?.retainedRounds) {
+      previous?.details?.retainedRounds === details?.retainedRounds &&
+      previous?.model === selectedModel) {
       return state
     }
     return {
       compressing:
         percent === undefined
           ? Object.fromEntries(Object.entries(state.compressing).filter(([key]) => key !== id))
-          : { ...state.compressing, [id]: { percent, details } },
+          : { ...state.compressing, [id]: { percent, details, model: selectedModel } },
     }
   })
 
@@ -3108,7 +3602,7 @@ const compressRounds = async (
     }
     return live
   }
-  markCompressing(id, 0)
+  markCompressing(id, 0, undefined, manualCompressionFor(get(), id)?.model ?? compressionModelInfo(connection))
   logEvent('chat', 'compression.started', {
     ...operation,
     coveredRounds: retryWork?.source.start ?? plan.start,
@@ -3276,16 +3770,68 @@ const compressRounds = async (
  * 压缩按钮的前置评估：算清楚这次能压几轮、压完是否真的省空间。
  * 对话太短时直接禁用并给提示，别让用户点了、等了、才收到「没省出空间」。
  */
-export const compressionPreflight = (id: string) => {
+const sessionCompressionConnection = (
+  session: Session,
+  providers = useProviders.getState(),
+  library = useAssistantLibrary.getState(),
+): Connection => {
+  if (!session.agent || isWindowsDesktop()) {
+    return resolveConnection(activeConnectionRef(providers.selection), providers.selection.model)
+  }
+  const assistant = library.data.agents.find(({ id }) => id === session.agent?.id)
+  if (!assistant) {
+    throw new ApiError('protocol', {
+      key: library.ready ? 'compressionFailedAssistantMissing' : 'compressionFailedAssistantLoading',
+    })
+  }
+  const selection = assistant.model ?? providers.selection
+  try {
+    const connection = resolveConnection(activeConnectionRef(selection), selection.model)
+    if (connection.kind === 'deepseek' ? connection.apiKey.trim() :
+      !assistant.model || modelsInProfile(connection.profile).includes(selection.model)) {
+      return connection
+    }
+  } catch {
+    // The assistant's selected connection can be removed while this chat is open.
+  }
+  throw new ApiError('protocol', { key: 'compressionFailedAssistantModel' })
+}
+
+const compressionModelInfo = (connection: Connection): CompressionModelInfo => {
+  const profile = connection.kind === 'custom' ? connection.profile : undefined
+  const label = providerModelLabel(connection.model, profile)
+  return {
+    ...compressionWindowEstimate(connection),
+    name: profile && profile.name !== label ? label + ' · ' + profile.name : label,
+    settings: profile && { providerId: profile.id, model: connection.model },
+  }
+}
+
+const unavailableCompression = (failure?: TranslationMessage, model?: CompressionModelInfo) => ({
+  available: false, pendingRounds: 0, retryRounds: 0, saves: false, refused: false,
+  retryGroup: undefined, failure, model,
+})
+
+export const compressionPreflight = (
+  id: string,
+  providers = useProviders.getState(),
+  library = useAssistantLibrary.getState(),
+) => {
   const session = getSession(id)
   if (!session) {
-    return { available: false, pendingRounds: 0, retryRounds: 0, saves: false, refused: false }
+    return unavailableCompression()
   }
   try {
-    const connection = activeConnection()
     const rounds = contextRounds(getVisibleMessages(session), session.inherited)
     const prior = applicableSummary(session.contextSummary, rounds)
+    const connection = sessionCompressionConnection(session, providers, library)
+    const model = compressionModelInfo(connection)
+    if (prior?.recentOnly) {
+      return unavailableCompression(undefined, model)
+    }
     const retryRounds = retainedRetryRanges(prior).reduce((count, range) => count + range.end - range.start, 0)
+    const retryGroup = retryRounds
+      ? retainedRetryWork(rounds, prior, session.retainedCompressionCheckpoint)?.source : undefined
     const plan = planCompression(rounds, prior, connection)
     const skipped = compressionRefusals(connection, rounds, prior, session.compressionCheckpoint)
     const { pending: pendingRounds } = compressionWork(plan, rounds, skipped)
@@ -3295,12 +3841,15 @@ export const compressionPreflight = (id: string) => {
       available: retryRounds > 0 || pendingRounds > 0,
       pendingRounds,
       retryRounds,
+      retryGroup,
+      failure: undefined,
+      model,
       saves: retryRounds > 0 || (skipped.length ? pendingRounds > 0 : after < before),
       refused: retryRounds === 0 && skipped.length > 0 && pendingRounds === 0,
     }
-  } catch {
+  } catch (error) {
     // 还在渲染层调用：拿不到连接（没配 Key 等）时只禁用按钮，别让面板崩掉。
-    return { available: false, pendingRounds: 0, retryRounds: 0, saves: false, refused: false }
+    return unavailableCompression(error instanceof ApiError ? describeCompressionFailure(error) : undefined)
   }
 }
 
@@ -3309,19 +3858,52 @@ export const compressSession = async (
   showRetained?: (reasons: CompressionRetainedReason[]) => void,
 ) => {
   const session = getSession(id)
-  if (!session || deletingSessions.has(id) || get().importingHistory || getStreamController(id)) {
+  if (!session || deletingSessions.has(id) || get().importingHistory ||
+    getStreamController(id) || contextWrites.has(id)) {
     throw new ApiError('protocol', { key: 'compressionUnavailable' })
   }
-  const connection = activeConnection(),
-    rounds = contextRounds(getVisibleMessages(session), session.inherited)
+  const rounds = contextRounds(getVisibleMessages(session), session.inherited)
   const prior = applicableSummary(session.contextSummary, rounds)
+  if (prior?.recentOnly) {
+    throw new ApiError('protocol', { key: 'compressionFailedRestoreRequired' })
+  }
+  const connection = sessionCompressionConnection(session)
   const work = retainedRetryWork(rounds, prior, session.retainedCompressionCheckpoint)
-  const plan = work ? { start: 0, end: work.rounds.length } : planCompression(rounds, prior, connection)
   const controller = new AbortController()
-  set((state) => ({ streaming: { ...state.streaming, [id]: controller } }))
+  const epoch = historyEpoch
+  const model = compressionModelInfo(connection)
+  const queuePause = get().sendQueues.get(id)?.pause
+  if (queuePause?.kind === 'compression' && !queuePause.replyId) {
+    updateSendQueue(id, (queue) => ({ ...queue, pause: undefined, error: undefined }))
+  }
+  manualCompressionOutcomes.delete(session.messages)
+  set((state) => ({
+    streaming: { ...state.streaming, [id]: controller },
+    manualCompression: {
+      ...state.manualCompression,
+      [id]: { model, stopping: false },
+    },
+  }))
   const retention = retainBackgroundReply(id, false, useSettings.getState().locale === 'zh-CN')
   retention?.showProgress({ phase: 'compressing' })
+  let failure: TranslationMessage | undefined
   try {
+    if (model.estimated) {
+      await prepareCompressionLimits(connection, controller.signal)
+      if (epoch !== historyEpoch || getSession(id)?.contextSummary !== session.contextSummary) {
+        throw new ApiError('protocol', { key: 'compressionFailedConflict' })
+      }
+      const checked = compressionModelInfo(connection)
+      if (!checked.estimated) {
+        set((state) => ({
+          manualCompression: {
+            ...state.manualCompression,
+            [id]: { model: checked, stopping: false },
+          },
+        }))
+      }
+    }
+    const plan = work ? { start: 0, end: work.rounds.length } : planCompression(rounds, prior, connection)
     const { summary, retainedReasons } = await compressRounds(
       id,
       connection,
@@ -3335,15 +3917,32 @@ export const compressSession = async (
     )
     showRetained?.(retainedReasons)
     return summary
+  } catch (error) {
+    failure = error instanceof Error && error.name === 'AbortError'
+      ? { key: 'compressionCancelled' }
+      : describeCompressionFailure(error)
+    throw error
   } finally {
     retention?.finish('quiet')
+    const current = getSession(id)
+    const skipPreflight = manualCompressionFor(get(), id)?.stopping
+    if ((failure || skipPreflight) && current?.messages === session.messages &&
+      epoch === historyEpoch && !get().importingHistory && !deletingSessions.has(id)) {
+      manualCompressionOutcomes.set(current.messages, { failure, skipPreflight })
+    }
     set((state) => {
-      return {
-        streaming: Object.fromEntries(
-          Object.entries(state.streaming).filter(([key, stream]) => key !== id || stream !== controller)
-        ),
+      const { [id]: job, ...manualCompression } = state.manualCompression
+      const { [id]: stream, ...streaming } = state.streaming
+      if (!job || stream !== controller) {
+        return state
       }
+      return { manualCompression, streaming }
     })
+    if (failure) {
+      pauseSendQueue(id, { kind: 'compression', detail: failure })
+    } else {
+      schedulePendingSend(id)
+    }
   }
 }
 
@@ -3403,19 +4002,25 @@ export const retryContextReply = (
   const question = path[index - 1],
     previous = path[index]
   const local = previous?.role === 'assistant' ? previous.error?.localMessage : undefined
-  const rejected = contextWasRejected(local)
+  const rejected = contextReplyWasRejected(local)
   const refused = !rejected && local?.key === 'compressionFailedRefused'
+  const pause = get().sendQueues.get(id)?.pause
+  const stoppedCompression = pause?.replyId === replyId && pause.detail?.key === 'compressionCancelled'
   if (
     question?.role !== 'user' ||
     previous?.role !== 'assistant' ||
-    previous.status !== 'error' ||
-    (!rejected &&
+    (previous.status !== 'error' && !(stoppedCompression && previous.status === 'stopped')) ||
+    (!stoppedCompression && !rejected &&
       !['compressionSuggested', 'compressionUnavailable'].includes(local?.key ?? '') &&
       !isCompressionFailure(local?.key)) ||
     (mode === 'send' && rejected) ||
+    (mode === 'compress' && local?.key === 'compressionRefusalTooLong') ||
     (refused && mode !== 'send')
   ) {
     return
+  }
+  if (pause?.replyId === replyId || (local?.key === 'compressionSuggested' && pause?.kind === 'restored')) {
+    updateSendQueue(id, (queue) => ({ ...queue, pause: undefined, error: undefined }))
   }
   const reply: AssistantMessage = {
     ...previous,
@@ -3811,7 +4416,8 @@ const streamReply = async (
   mode: CompressionMode = 'ask',
   rejection?: TranslationParams,
   beforeRequest?: Promise<void>,
-  resumeOptions?: AgentResumeOptions
+  resumeOptions?: AgentResumeOptions,
+  pendingController?: AbortController,
 ) => {
   const taskMode = !isWindowsDesktop() && getSession(sessionId)?.mode === 'agent'
   const toolPolicy = useSettings.getState().agentTools
@@ -3900,7 +4506,7 @@ const streamReply = async (
   let compressionAttempted = false
   let checkPressure = true
   let recentKeep = 4
-  const controller = new AbortController()
+  const controller = pendingController ?? new AbortController()
   if (!getSession(sessionId)?.title) {
     titleRequests.add(controller)
   }
@@ -4019,13 +4625,23 @@ const streamReply = async (
             )
           }
           const recovering = mode === 'recover'
-          const pressure =
-            recovering || mode === 'recent' || mode === 'send'
+          const current = {
+            ...original,
+            system: (initial.systemPrompt ?? original.persona?.prompt ?? '') + taskPrompt,
+          }
+          let pressure =
+            recovering || mode === 'recent' || mode === 'send' ||
+            (mode === 'ask' && original.skipCompressionPreflight)
               ? undefined
-              : planCompression(rounds, summary, connection, {
-                  ...original,
-                  system: (initial.systemPrompt ?? original.persona?.prompt ?? '') + taskPrompt,
-                })
+              : planCompression(rounds, summary, connection, current)
+          if (connection.kind === 'custom' && !summary?.recentOnly &&
+            (recovering || mode === 'compress' || (pressure && pressure.limit === undefined &&
+              pressure.estimatedInput >= DEFAULT_COMPRESSION_WINDOW * CONTEXT_NEAR_LIMIT))) {
+            await prepareCompressionLimits(connection, controller.signal)
+            if (pressure && contextLength(connection) !== undefined) {
+              pressure = planCompression(rounds, summary, connection, current)
+            }
+          }
           const recoveryPlan = recovering
             ? planRecoveryCompression(rounds, summary, connection, rejection)
             : undefined
@@ -4038,7 +4654,7 @@ const streamReply = async (
           if (mode !== 'recent' && skipped.length) {
             hasRefusedHistory = true
           }
-          const canReduce = plan && compressionWork(plan, rounds, skipped).pending > 0
+          const canReduce = !summary?.recentOnly && plan && compressionWork(plan, rounds, skipped).pending > 0
           if (mode === 'recent') {
             summary = recentChatContext(rounds, summary, recentKeep)
             if (!summary) {
@@ -4070,6 +4686,9 @@ const streamReply = async (
             }
           }
           if ((mode === 'compress' || recovering) && !canReduce) {
+            if (summary?.recentOnly) {
+              throw new ApiError('protocol', { key: 'compressionFailedRestoreRequired', params: rejection })
+            }
             if (recovering && hasRefusedHistory) {
               throw new ApiError('protocol', { key: 'compressionRefusalTooLong', params: rejection })
             }
@@ -4105,6 +4724,7 @@ const streamReply = async (
           }
           if (plan && canReduce && (recovering || mode === 'compress' || autoCompress)) {
             compressionAttempted = true
+            const previousCheckpoint = getSession(sessionId)?.compressionCheckpoint
             retention?.showProgress({ phase: 'compressing' })
             try {
               const compressed = await compressRounds(
@@ -4128,7 +4748,10 @@ const streamReply = async (
                   compressionRefusals(
                     connection, rounds, summary, getSession(sessionId)?.compressionCheckpoint
                   ).length > 0)
-              if (!automaticCompression || !refused) {
+              const earlyAutomaticFailure = automaticCompression && !recovering &&
+                failure.key !== 'compressionFailedConflict' && failure.key !== 'compressionFailedSave'
+              if (get().sendQueues.get(sessionId)?.saved || queueWrites.has(sessionId) ||
+                (!earlyAutomaticFailure && (!automaticCompression || !refused))) {
                 throw new ApiError('protocol', {
                   ...failure,
                   params: recovering
@@ -4136,7 +4759,7 @@ const streamReply = async (
                     : failure.params,
                 })
               }
-              hasRefusedHistory = true
+              hasRefusedHistory ||= refused
               const retained = applicableSummary(getSession(sessionId)?.contextSummary, rounds)
               // The same request already failed on the server. Retry only if we saved a smaller context.
               if (recovering && retained === summary) {
@@ -4146,8 +4769,15 @@ const streamReply = async (
                 })
               }
               summary = retained
-              logEvent('chat', 'compression.refusal.continued', {
+              if (earlyAutomaticFailure && get().activeId === sessionId && (
+                !previousCheckpoint?.retryRetained ||
+                getSession(sessionId)?.compressionCheckpoint !== previousCheckpoint
+              )) {
+                showToast({ key: 'compressionAutoContinued' })
+              }
+              logEvent('chat', earlyAutomaticFailure ? 'compression.automatic.continued' : 'compression.refusal.continued', {
                 sessionId,
+                failureKey: failure.key,
                 coveredRounds: summary?.coveredRounds ?? 0,
               })
             }
@@ -4949,6 +5579,14 @@ const streamReply = async (
           }
         }
         reply = settleReply(reply, 'done', Date.now())
+        if (connection.kind === 'custom' && receivedMessageStop && !taskMode && !search && roundUsage &&
+          (reply.stopReason === 'end_turn' || reply.stopReason === 'max_tokens')) {
+          const { usage } = roundUsage
+          const inputTokens = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
+          if (inputTokens > DEFAULT_COMPRESSION_WINDOW) {
+            rememberAcceptedModelInput(connection.profile, connection.model, inputTokens)
+          }
+        }
         if (reply.stopReason === 'max_tokens') {
           logEvent('chat', 'reply.output-exhausted', {
             sessionId, replyId: reply.id, requestId, hasAnswer: Boolean(getReplyText(reply).trim()),
@@ -5149,6 +5787,7 @@ const streamReply = async (
             !receivedContent &&
             mode !== 'send' &&
             mode !== 'recent' &&
+            !summary?.recentOnly &&
             !compressionAttempted &&
             useSettings.getState().autoCompress
           ) {
@@ -5338,6 +5977,25 @@ const streamReply = async (
             ? 'completed'
             : 'attention'
       )
+      const queue = get().sendQueues.get(sessionId)
+      if (queue?.saved || queueWrites.has(sessionId)) {
+        const detail = reply.error?.localMessage
+        if (!saved) {
+          pauseSendQueue(sessionId, { kind: 'storage', detail: { key: 'sendQueueSaveFailed' } })
+        } else if (detail?.key === 'compressionSuggested' || contextReplyWasRejected(detail) ||
+          isCompressionFailure(detail?.key) || detail?.key === 'compressionUnavailable') {
+          pauseSendQueue(sessionId, {
+            kind: 'compression', detail, replyId: reply.id, contextRejected: contextReplyWasRejected(detail),
+          })
+        } else if (reply.status !== 'done' || reply.stopReason === 'max_tokens' ||
+          (finalRun && finalRun.status !== 'completed')) {
+          if (!queue?.pause) {
+            pauseSendQueue(sessionId, { kind: 'reply', detail: detail ?? { key: 'sendQueueReplyStopped' } })
+          }
+        } else {
+          schedulePendingSend(sessionId)
+        }
+      }
       if (
         !saved ||
         !useAssistantLibrary.getState().data.automatic ||

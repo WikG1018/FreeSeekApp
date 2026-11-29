@@ -13,10 +13,11 @@ export const runProviderCases = async ({ run }) => {
       const signal = new AbortController().signal
       const cases = [
         ['openai', { data: [{ id: 'chat-model', context_length: 32768,
-          max_input_tokens: 24576, max_output_tokens: 8192, max_completion_tokens: 4096 }] }],
+          max_input_tokens: 24576, max_output_tokens: 8192, max_completion_tokens: 4096,
+          top_provider: { context_length: 28672 } }] }],
         ['responses', { data: [{ id: 'responses-model' }] }],
         ['anthropic', { data: [{ id: 'claude-model', context_length: 0,
-          max_input_tokens: 32768, max_output_tokens: 4096 }] }],
+          max_input_tokens: 32768, max_tokens: 4096 }] }],
         ['gemini', { models: [{ name: 'models/gemini-model', inputTokenLimit: 32768,
           outputTokenLimit: 2048, supportedGenerationMethods: ['generateContent'] }] }],
       ]
@@ -33,7 +34,7 @@ export const runProviderCases = async ({ run }) => {
       return catalogs
     })
     assert.deepEqual(result[0], [
-      { id: 'chat-model', contextWindow: 32768, contextWindowKind: 'total', inputWindow: 24576, outputLimit: 4096 },
+      { id: 'chat-model', contextWindow: 28672, contextWindowKind: 'total', inputWindow: 24576, outputLimit: 4096 },
     ])
     assert.equal(result[1][0].id, 'responses-model')
     assert.equal(result[1][0].contextWindow, undefined)
@@ -43,6 +44,53 @@ export const runProviderCases = async ({ run }) => {
     ])
     assert.deepEqual(result[3], [
       { id: 'gemini-model', contextWindow: 32768, contextWindowKind: 'input', outputLimit: 2048 },
+    ])
+  })
+
+  await run('model limit lookup checks the requested model on its configured catalog', async (page) => {
+    const result = await page.evaluate(async () => {
+      const { providerClient, providers } = window.__audit
+      const requests = []
+      window.fetch = async (url, init) => {
+        requests.push([url, init.method, init.body])
+        const host = new URL(url).hostname
+        if (host === 'api.anthropic.com') {
+          return Response.json({ id: 'claude-dated-version', type: 'model',
+            max_input_tokens: 500000, max_tokens: 65536 })
+        }
+        if (host === 'generativelanguage.googleapis.com') {
+          return Response.json({ name: 'models/gemini-fixture-001', baseModelId: 'gemini-fixture',
+            inputTokenLimit: 1048576, outputTokenLimit: 65536 })
+        }
+        return Response.json({ data: [
+          { id: 'vendor/selected-v2', context_length: 900000 },
+          { id: 'vendor/selected', max_model_len: 500000, max_input_tokens: 480000, max_completion_tokens: 8192 },
+          { id: 'id-only' },
+        ] })
+      }
+      const limit = (protocol, url, model, modelListUrl = '') => providerClient.fetchProviderModelLimits(
+        { ...providers.emptyProfile(), protocol, url, model, modelListUrl }, model, new AbortController().signal,
+      )
+      return {
+        claude: await limit('anthropic', 'https://api.anthropic.com/v1', 'claude-alias'),
+        gemini: await limit('gemini', 'https://generativelanguage.googleapis.com/v1beta', 'models/gemini-fixture'),
+        custom: await limit('openai', 'https://configured.example/v1', 'vendor/selected', 'https://configured.example/custom-models'),
+        idOnly: await limit('responses', 'https://configured.example/v1', 'id-only'),
+        missing: await limit('openai', 'https://configured.example/v1', 'another/selected'),
+        requests,
+      }
+    })
+    assert.deepEqual(result.claude, { totalWindow: undefined, inputWindow: 500000, outputLimit: 65536 })
+    assert.deepEqual(result.gemini, { totalWindow: undefined, inputWindow: 1048576, outputLimit: 65536 })
+    assert.deepEqual(result.custom, { totalWindow: 500000, inputWindow: 480000, outputLimit: 8192 })
+    assert.ok(result.idOnly && Object.values(result.idOnly).every((value) => value === undefined))
+    assert.equal(result.missing, undefined)
+    assert.deepEqual(result.requests, [
+      ['https://api.anthropic.com/v1/models/claude-alias', 'GET', undefined],
+      ['https://generativelanguage.googleapis.com/v1beta/models/gemini-fixture', 'GET', undefined],
+      ['https://configured.example/custom-models', 'GET', undefined],
+      ['https://configured.example/v1/models', 'GET', undefined],
+      ['https://configured.example/v1/models', 'GET', undefined],
     ])
   })
 
@@ -90,7 +138,7 @@ export const runProviderCases = async ({ run }) => {
         unknownLimits: budget.compressionModelLimits(unknown),
         unknown: budget.planCompressionBudget(unknown, material),
         unknownLearned: budget.planCompressionBudget(unknown, {
-          ...material, workingWindowTokens: 32768,
+          ...material, workingWindowTokens: 65536,
         }),
         wider: budget.planCompressionBudget(wider, { ...material, desiredOutputTokens: 100000 }),
         widerRejected: budget.planCompressionBudget(wider, {
@@ -114,14 +162,111 @@ export const runProviderCases = async ({ run }) => {
     assert.equal(result.bothLarge.outputTokens, 12288)
     assert.ok(result.bothLarge.inputTokens < result.both.inputTokens)
     assert.equal(result.unknownLimits.totalWindow, undefined)
-    assert.equal(result.unknown.windowTokens, 8192)
-    assert.equal(result.unknownLearned.windowTokens, 32768)
+    assert.equal(result.unknown.windowTokens, 32768)
+    assert.equal(result.unknownLearned.windowTokens, 65536)
     assert.equal(result.wider.outputTokens, 512)
     assert.equal(result.widerRejected.windowTokens, 8192)
     assert.equal(result.widerRejected.outputTokens, 256)
     assert.equal(result.widerAgain.windowTokens, 32768)
     assert.equal(result.officialLarge.outputTokens, 393216)
     assert.ok(result.officialLarge.segmentTokens > 0)
+  })
+
+  await run('official GLM 5.3 windows survive ID-only catalogs and respect smaller limits', async (page) => {
+    const result = await page.evaluate(async () => {
+      const { compression, compressionBudget, providerClient, providers } = window.__audit
+      const profile = (url, model, protocol = 'openai') => ({
+        ...providers.emptyProfile(), url, model, protocol, apiKey: 'fixture',
+      })
+      const direct = profile('https://open.bigmodel.cn/api/paas/v4/', 'glm-5.3')
+      const plan = profile('https://open.bigmodel.cn/api/coding/paas/v4', 'glm-5.3-flash')
+      const flashx = profile('https://api.z.ai/api/paas/v4/chat/completions', 'glm-5.3-flashx')
+      const responses = profile('https://api.z.ai/api/v1/responses', 'glm-5.3', 'responses')
+      const anthropic = profile('https://api.z.ai/api/anthropic/v1/messages', 'glm-5.3-flash', 'anthropic')
+      const fallbackProfiles = [
+        profile('https://open.bigmodel.cn.gateway.example/api/paas/v4', 'glm-5.3'),
+        profile('https://mirror.example/api/coding/paas/v4', 'glm-5.3-flash'),
+        profile('http://open.bigmodel.cn/api/paas/v4', 'glm-5.3'),
+        profile('https://open.bigmodel.cn:8443/api/paas/v4', 'glm-5.3'),
+        profile('https://open.bigmodel.cn/custom/api/paas/v4', 'glm-5.3'),
+        profile(direct.url, 'zhipu/glm-5.3'),
+        profile(direct.url, 'glm-5.3-preview'),
+        profile(direct.url, direct.model, 'anthropic'),
+        profile(plan.url, 'glm-5.3-flashx'),
+      ]
+      const catalogRequests = []
+      const originalFetch = window.fetch
+      try {
+        for (const connection of [direct, plan]) {
+          window.fetch = async (url) => {
+            catalogRequests.push(String(url))
+            return Response.json({ data: [{ id: connection.model }] })
+          }
+          const catalog = await providerClient.fetchProviderCatalog(connection, new AbortController().signal)
+          connection.models = catalog.map(({ id }) => id)
+        }
+      } finally {
+        window.fetch = originalFetch
+      }
+      const budgets = (candidate) => {
+        const { model } = candidate
+        const connection = { kind: 'custom', model, profile: candidate }
+        return {
+          limits: compressionBudget.compressionModelLimits(connection),
+          estimate: compressionBudget.compressionWindowEstimate(connection),
+          chatWindow: compression.contextLength(connection),
+          chatOutput: providers.providerModelParameters(candidate, model).maxOutputTokens,
+        }
+      }
+      const stricter = {
+        ...direct,
+        contextWindows: { [direct.model]: 180000 },
+        modelSettings: { [direct.model]: {
+          contextWindowSource: 'manual', maxOutputTokens: 1536,
+          advertisedContextWindow: 220000, advertisedInputLimit: 160000, advertisedOutputLimit: 2048,
+        } },
+      }
+      const catalogOnly = { ...stricter, contextWindows: undefined,
+        modelSettings: { [direct.model]: { ...stricter.modelSettings[direct.model], maxOutputTokens: undefined } },
+      }
+      return {
+        catalogRequests, models: [direct.models, plan.models],
+        known: [direct, plan, flashx, responses, anthropic].map(budgets),
+        unknown: fallbackProfiles.map(budgets),
+        stricter: budgets(stricter),
+        catalogOnly: budgets(catalogOnly),
+      }
+    })
+    assert.deepEqual(result.catalogRequests, [
+      'https://open.bigmodel.cn/api/paas/v4/models',
+      'https://open.bigmodel.cn/api/coding/paas/v4/models',
+    ])
+    assert.deepEqual(result.models, [['glm-5.3'], ['glm-5.3-flash']])
+    for (const { limits, estimate, chatWindow, chatOutput } of result.known) {
+      assert.equal(limits.totalWindow, 1_000_000)
+      assert.equal(limits.outputLimit, 131_072)
+      assert.equal(limits.source, 'preset')
+      assert.deepEqual(estimate, { windowTokens: 1_000_000, estimated: false })
+      assert.equal(chatWindow, 1_000_000)
+      assert.equal(chatOutput, 4096)
+    }
+    for (const { limits, estimate, chatWindow, chatOutput } of result.unknown) {
+      assert.equal(limits.totalWindow, undefined)
+      assert.equal(limits.outputLimit, undefined)
+      assert.equal(limits.source, 'unknown')
+      assert.deepEqual(estimate, { windowTokens: 32768, estimated: true })
+      assert.equal(chatWindow, undefined)
+      assert.equal(chatOutput, 4096)
+    }
+    assert.equal(result.stricter.limits.totalWindow, 180000)
+    assert.equal(result.stricter.limits.inputWindow, 160000)
+    assert.equal(result.stricter.limits.outputLimit, 2048)
+    assert.equal(result.stricter.limits.requestedOutput, 1536)
+    assert.equal(result.stricter.chatOutput, 1536)
+    assert.deepEqual(result.stricter.estimate, { windowTokens: 160000, estimated: false })
+    assert.equal(result.catalogOnly.limits.totalWindow, 220000)
+    assert.equal(result.catalogOnly.limits.outputLimit, 2048)
+    assert.equal(result.catalogOnly.chatOutput, 2048)
   })
 
   await run('a manual Gemini context window preserves the separate catalog input limit', async (page) => {
@@ -191,13 +336,13 @@ export const runProviderCases = async ({ run }) => {
       const geminiText = { candidates: [{ content: { parts: [{ text: answer }] } }] }
       const samples = [
         ['openai', [choice, '[DONE]'], 'end_turn'],
-        ['openai', [choice], 'providerInterrupted'],
+        ['openai', [choice], 'compressionFailedMissingTerminal'],
         ['openai', { choices: [{ message: { content: answer }, finish_reason: 'length' }] }, 'max_tokens'],
         ['responses', [responseDelta, '[DONE]'], 'providerInterrupted'],
         ['responses', [responseDelta, { type: 'response.completed', response: { status: 'completed' } }], 'end_turn'],
         ['responses', { status: 'incomplete', incomplete_details: { reason: 'content_filter' } }, 'refusal'],
         ['responses', { status: 'failed', error: { message: 'service failure' } }, 'providerRemoteError'],
-        ['anthropic', [claudeText, claudeReason], 'providerInterrupted'],
+        ['anthropic', [claudeText, claudeReason], 'compressionFailedMissingTerminal'],
         ['anthropic', [claudeText, { type: 'message_stop' }], 'providerInterrupted'],
         ['anthropic', [claudeText, claudeReason, { type: 'message_stop' }], 'end_turn'],
         ['anthropic', { type: 'message', content: [{ type: 'text', text: answer }], stop_reason: 'refusal' }, 'refusal'],

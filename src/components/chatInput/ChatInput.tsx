@@ -23,7 +23,13 @@ import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
 import { WorkspacePicker } from '../session/WorkspacePicker.js'
 import { ToolApproval } from './ToolApproval.js'
 import { useIsMobile } from '../../app/viewport.js'
-import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
+import {
+  canQueueSend,
+  manualCompressionFor,
+  sendMessage,
+  stopReply,
+  useChatStore,
+} from '../../services/chat/store.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import {
   addDraftFiles,
@@ -57,6 +63,7 @@ import { useProviders } from '../../services/providers.js'
 import { logEvent } from '../../services/diagnostics/log.js'
 import { isAndroidCamera, takeAndroidPhoto } from '../../services/photoCapture.js'
 import { ComposerToolbar } from './ComposerToolbar.js'
+import { CompressionSendDock } from './CompressionSendDock.js'
 import { WebcamDialog } from './WebcamDialog.js'
 import { useChatMode, useSessionAgent } from '../session/SessionAssistant.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
@@ -136,8 +143,10 @@ const Input = ({
     return !isWindowsDesktop() && isPlanWaitingForUser(run) ? run.status : undefined
   })
   const askMode = useSettings((state) => state.askChatMode)
+  const queueing = useChatStore((state) => sessionId !== null && canQueueSend(state, sessionId))
+  const queue = useChatStore((state) => sessionId === null ? undefined : state.sendQueues.get(sessionId))
   const deferUpload = Boolean(
-    agent || mode === 'agent' || (sessionId === null && mode === null && askMode)
+    agent || mode === 'agent' || queueing || (sessionId === null && mode === null && askMode)
   )
   const selectedAgent = useChatStore((state) =>
     sessionId === null ? state.draftAgent : state.sessionCache[sessionId]?.agent
@@ -149,9 +158,14 @@ const Input = ({
   const attachmentToolOff = useSettings((state) => mode === 'agent' && !state.agentTools.attachment)
   const filesDisabled = agent?.attachments === false || invalidAgent || attachmentToolOff
   const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks, route) !== null)
-  const streaming = useChatStore(
+  const busy = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
+  const manualCompression = useChatStore((state) =>
+    sessionId === null ? undefined : manualCompressionFor(state, sessionId)
+  )
+  const streaming = busy && !manualCompression
+  const replyStop = streaming && !queueing
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const enterSends = useSettings((state) => state.composerEnter) === 'send'
@@ -195,15 +209,18 @@ const Input = ({
   }, [])
 
   const acceptFiles = (files: File[]) => {
+    const state = useChatStore.getState()
+    const stageLocally = sessionId !== null && canQueueSend(state, sessionId)
     if (
       files.length === 0 ||
       filesDisabled ||
-      useChatStore.getState().importingHistory ||
-      (!agent?.model && !ensureApiKey())
+      state.importingHistory ||
+      (!stageLocally && !agent?.model && !ensureApiKey())
     ) {
       return
     }
-    const error = addDraftFiles(sessionId, files, useSettings.getState().apiKey ?? '', route)
+    const error = addDraftFiles(sessionId, files, useSettings.getState().apiKey ?? '',
+      stageLocally ? { selection: agent?.model ?? useProviders.getState().selection, deferUpload: true } : route)
     if (error) {
       showToast(error)
     }
@@ -304,10 +321,11 @@ const Input = ({
   const voiceAvailable = (voice.active || !custom || hasVoiceKey) && voice.status !== 'failed'
   const voiceTime = `${Math.floor(voice.seconds / 60)}:${String(voice.seconds % 60).padStart(2, '0')}`
 
-  // 排队、上传中或上传失败的附件都留在输入框，全部上传成功后才能发送
+  // Pressing send during compression saves a local item. The usual upload gate applies to direct sends.
   const canSend =
     !importingHistory &&
-    !streaming &&
+    (!busy || queueing) &&
+    !queue?.working &&
     !voice.active &&
     draftReady &&
     !invalidAgent &&
@@ -315,7 +333,7 @@ const Input = ({
   const hasDraft = Boolean(text.trim() || attachments.length)
   const send = () => {
     if (
-      streaming ||
+      (busy && !queueing) || queue?.working ||
       useChatStore.getState().importingHistory ||
       voice.active ||
       !prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks, route)
@@ -323,7 +341,10 @@ const Input = ({
       return
     }
     // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。
-    if (invalidAgent || (!agent?.model && !ensureApiKey()) || !sendMessage(sessionId)) {
+    if (invalidAgent || (!queueing && !agent?.model && !ensureApiKey()) || !sendMessage(sessionId)) {
+      return
+    }
+    if (queueing) {
       return
     }
     cancelVoice()
@@ -385,25 +406,27 @@ const Input = ({
         <div className={styles.agentDockRow}>
           <WorkspacePicker
             sessionId={sessionId}
-            busy={importingHistory || streaming}
+            busy={importingHistory || busy}
             editorRef={textareaRef}
           />
           {sessionId !== null && (
             <AgentProgressDock
               sessionId={sessionId}
-              busy={importingHistory || streaming}
+              busy={importingHistory || busy}
               streaming={streaming}
               editorRef={textareaRef}
             />
           )}
         </div>
       )}
+      {sessionId !== null && <CompressionSendDock key={sessionId} sessionId={sessionId}
+        editorRef={textareaRef} hasDraft={hasDraft} busy={busy} selection={selection} />}
       <ComposerToolbar
         editorRef={textareaRef}
         sessionId={sessionId}
         draftImage={attachments.some((item) => item.isImage)}
         disabled={importingHistory}
-        modelLocked={streaming || voice.active}
+        modelLocked={replyStop || voice.active}
         planLocked={!!planStatus}
       />
       <div className={styles.surface} data-testid="composer-input-surface">
@@ -541,8 +564,8 @@ const Input = ({
           </div>
 
           <div className={styles.right}>
-            {voiceAvailable && !streaming && voiceControl}
-            {streaming && sessionId ? (
+            {voiceAvailable && !replyStop && voiceControl}
+            {replyStop && sessionId ? (
               <button
                 type="button"
                 className={styles.sendButton}
@@ -554,11 +577,12 @@ const Input = ({
               >
                 <IconStopFill16 />
               </button>
-            ) : !voice.active && (!isMobile || hasDraft || !voiceAvailable) ? (
+            ) : !voice.active && (!isMobile || hasDraft || !voiceAvailable || queueing) ? (
               <button
                 type="button"
                 className={styles.sendButton}
-                aria-label={t('send')}
+                aria-label={t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')}
+                title={t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')}
                 data-chat-mode-send
                 disabled={!canSend}
                 onClick={send}

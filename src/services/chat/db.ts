@@ -9,6 +9,7 @@ import {
   type SessionSummary,
 } from './types.js'
 import { sessionOriginalIds } from './sessionData.js'
+import type { PendingSend, PendingSendMove, PendingSendRecord } from './pendingSend.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { blobChunks, jsonBlob } from './history/jsonBlob.js'
 import {
@@ -69,6 +70,7 @@ type EditVersion = {
     files?: StoredFile[]
     commitCompression: boolean
     originalVersions?: ReadonlyMap<string, string | null>
+    pendingMove?: PendingSendMove
     promise: Promise<CompressionCharge[] | undefined>
   }
 }
@@ -95,7 +97,8 @@ type CompressionRecord = {
   }
 }
 type HistoryState = boolean | StartupPagePreference |
-  { activeChat: string | null } | { vaultCommit: string } | CompressionRecord
+  { activeChat: string | null } | { vaultCommit: string } | CompressionRecord |
+  { pendingSend: PendingSendRecord } | { pendingOriginal: Blob }
 
 interface ChatDB extends DBSchema {
   /** Each pair can be active or staging. IndexedDB commits the selection with the chat list. */
@@ -127,6 +130,17 @@ const compressionKey = (id: string) => 'compression:' + id
 const compressionKeys = () => IDBKeyRange.bound('compression:', 'compression;', false, true)
 const compressionRecord = (state?: HistoryState) =>
   state && typeof state === 'object' && 'compression' in state ? state.compression : undefined
+const pendingSendKey = (id: string) => 'pendingSend:' + id
+const pendingSendKeys = () => IDBKeyRange.bound('pendingSend:', 'pendingSend;', false, true)
+const pendingOriginalPrefix = (id: string, item?: string) =>
+  'pendingOriginal:' + JSON.stringify(id) + ':' + (item === undefined ? '' : JSON.stringify(item) + ':')
+const pendingOriginalKeys = (id: string, item?: string) => {
+  const prefix = pendingOriginalPrefix(id, item)
+  return IDBKeyRange.bound(prefix, prefix.slice(0, -1) + ';', false, true)
+}
+const allPendingOriginalKeys = () => IDBKeyRange.bound('pendingOriginal:', 'pendingOriginal;', false, true)
+const pendingRecord = (value?: HistoryState) =>
+  value && typeof value === 'object' && 'pendingSend' in value ? value.pendingSend : undefined
 const compressionIdentity = (summary: StoredSessionSummary) =>
   summary.compressionIdentity ?? summary.revision ?? 'legacy-' + summary.createdAt
 
@@ -568,6 +582,60 @@ const historyTransaction = async <Mode extends 'readonly' | 'readwrite'>(mode: M
     stagingFiles: tx.objectStore(useStagingStores ? 'files' : 'filesStaging'),
   }
 }
+
+export const loadPendingSends = async () => {
+  const { state, tx } = await historyTransaction('readonly')
+  const [records] = await Promise.all([state.getAll(pendingSendKeys()), tx.done])
+  return records.flatMap((value) => pendingRecord(value) ?? [])
+}
+
+export const readPendingOriginals = async (id: string, item: PendingSend): Promise<StoredFile[]> => {
+  if (!item.files.length) {
+    return []
+  }
+  const { state, tx } = await historyTransaction('readonly')
+  const reads = item.files.map(async ({ id: fileId }) => {
+    const value = await state.get(pendingOriginalPrefix(id, item.id) + fileId)
+    if (!value || typeof value !== 'object' || !('pendingOriginal' in value)) {
+      throw new Error('A pending attachment could not be read')
+    }
+    return { id: fileId, blob: value.pendingOriginal }
+  })
+  const [files] = await Promise.all([Promise.all(reads), tx.done])
+  return files
+}
+
+type HistoryStateWriter = Awaited<ReturnType<typeof historyTransaction<'readwrite'>>>['state']
+
+const writePendingRecord = (state: HistoryStateWriter, id: string, record?: PendingSendRecord) =>
+  record ? state.put({ pendingSend: record }, pendingSendKey(id)) : state.delete(pendingSendKey(id))
+
+export const savePendingSends = async (
+  id: string,
+  before: PendingSendRecord | undefined,
+  after: PendingSendRecord | undefined,
+  changed: { id: string; files?: StoredFile[] }
+) => {
+  const { state, sessions, tx } = await historyTransaction('readwrite', true)
+  try {
+    const [found, active] = await Promise.all([sessions.getKey(id), state.get(pendingSendKey(id))])
+    if (found === undefined || pendingRecord(active)?.revision !== before?.revision) {
+      throw new ChangedSessionError()
+    }
+    await state.delete(pendingOriginalKeys(id, changed.id))
+    for (const file of changed.files ?? []) {
+      await state.put({ pendingOriginal: file.blob }, pendingOriginalPrefix(id, changed.id) + file.id)
+    }
+    await Promise.all([writePendingRecord(state, id, after), tx.done])
+  } catch (error) {
+    abortTransaction(tx)
+    throw error
+  }
+}
+
+const deletePendingSends = (state: HistoryStateWriter, id: string) => Promise.all([
+  state.delete(pendingSendKey(id)), state.delete(pendingOriginalKeys(id)),
+])
 
 type HistoryView = Awaited<ReturnType<typeof historyTransaction>>
 type WritableHistoryView = Awaited<ReturnType<typeof historyTransaction<'readwrite'>>>
@@ -1228,11 +1296,12 @@ export const saveSession = async (
   session: Session,
   files: StoredFile[] = [],
   edit?: EditVersion,
-  { originals, queueProtection = false, commitCompression = false, originalVersions }: {
+  { originals, queueProtection = false, commitCompression = false, originalVersions, pendingMove }: {
     originals?: CopyOriginals
     queueProtection?: boolean
     commitCompression?: boolean
     originalVersions?: ReadonlyMap<string, string | null>
+    pendingMove?: PendingSendMove
   } = {}
 ): Promise<CompressionCharge[] | undefined> => {
   const started = performance.now()
@@ -1256,6 +1325,14 @@ export const saveSession = async (
           (edit.exists && saved?.revision !== edit.revision)
         )) {
           throw new ChangedSessionError()
+        }
+        if (pendingMove) {
+          const queued = pendingRecord(await history.state.get(pendingSendKey(session.id)))
+          if (queued?.revision !== pendingMove.before.revision || queued.items[0]?.id !== pendingMove.id) {
+            throw new ChangedSessionError()
+          }
+          await writePendingRecord(history.state, session.id, pendingMove.after)
+          await history.state.delete(pendingOriginalKeys(session.id, pendingMove.id))
         }
         summary.compressionIdentity = saved ? compressionIdentity(saved) : summary.revision
         if (originalVersions?.size) {
@@ -1357,23 +1434,24 @@ export const saveEditedSession = (
   files?: StoredFile[],
   commitCompression = false,
   originalVersions?: ReadonlyMap<string, string | null>,
+  pendingMove?: PendingSendMove,
 ) => {
   const edit: EditVersion = editVersions.get(session) ?? { exists: false }
   editVersions.set(session, edit)
   const current = edit.writing
   if (current?.session === session && current.files === files && current.originalVersions === originalVersions &&
-    (!commitCompression || current.commitCompression)) {
+    current.pendingMove === pendingMove && (!commitCompression || current.commitCompression)) {
     return current.promise
   }
   const promise = serializeSessionEdit(
     edit,
-    () => saveSession(session, files, edit, { queueProtection: true, commitCompression, originalVersions })
+    () => saveSession(session, files, edit, { queueProtection: true, commitCompression, originalVersions, pendingMove })
   ).finally(() => {
     if (edit.writing?.promise === promise) {
       delete edit.writing
     }
   })
-  edit.writing = { session, files, commitCompression, originalVersions, promise }
+  edit.writing = { session, files, commitCompression, originalVersions, pendingMove, promise }
   return promise
 }
 
@@ -1507,6 +1585,7 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
         await sessions.delete(sessionId)
         await summaries.delete(sessionId)
         await state.delete(compressionKey(sessionId))
+        await deletePendingSends(state, sessionId)
         if (receipt) {
           await state.put({ vaultCommit: receipt.id }, VAULT_COMMIT_KEY)
         }
@@ -1799,6 +1878,8 @@ const commitStagedRecords = async (allowEmpty: boolean, receipt?: VaultReceipt):
       history.state.delete(INCOMPLETE_STAGING_KEY),
       history.state.delete(INCOMPLETE_FILE_REFERENCES_KEY),
       history.state.delete(compressionKeys()),
+      history.state.delete(pendingSendKeys()),
+      history.state.delete(allPendingOriginalKeys()),
       history.sessions.clear(),
       history.files.clear(),
       history.tx.done,
@@ -2022,6 +2103,7 @@ const commitMergedRecords = async (
       for (const summary of imported) {
         await summaries.put(summary)
         await state.delete(compressionKey(summary.id))
+        await deletePendingSends(state, summary.id)
       }
       keep = await diskKeys(stagingFiles)
       await Promise.all([

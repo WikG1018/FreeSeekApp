@@ -21,9 +21,11 @@ import {
   providerOutputBudget,
   validateProfile,
   validateProviderModelOutput,
+  validModel,
   type ProviderModelParameters,
   type ProviderProfile,
 } from '../providers.js'
+import type { ProviderCatalogLimits } from '../providerCatalogLimits.js'
 import { isOfficialMiMoV26, isOpenCodeGoUrl, OPEN_CODE_GO_PATH } from '../providerPresets.js'
 import { applyReasoning, customReasoning, type ReasoningChoice } from '../reasoning.js'
 import type { ProviderMessage, ProviderPart } from './providerContent.js'
@@ -99,7 +101,12 @@ export const providerEndpoint = (
   }
   return url.toString()
 }
-type RequestContext = { requestId?: string; sessionId?: string; operationId?: string }
+type RequestContext = {
+  requestId?: string
+  sessionId?: string
+  operationId?: string
+  requestLocalNetwork?: boolean
+}
 const browserGoSessions = new Map<string, string>()
 const goSessionHeader = async (profile: ProviderProfile, sessionId?: string) => {
   if (!sessionId) {
@@ -241,7 +248,7 @@ export const fetchProviderResponse = async (
   url: string,
   body: unknown | undefined,
   signal: AbortSignal,
-  { requestId = createId(), sessionId, operationId }: RequestContext = {}
+  { requestId = createId(), sessionId, operationId, requestLocalNetwork = true }: RequestContext = {}
 ) => {
   const started = performance.now()
   const serialized = body === undefined ? undefined : JSON.stringify(body)
@@ -283,7 +290,8 @@ export const fetchProviderResponse = async (
         body: serialized,
         signal: controller.signal,
       },
-      requestId
+      requestId,
+      requestLocalNetwork
     )
     logEvent('api', 'provider.response', {
       requestId,
@@ -358,21 +366,62 @@ const catalogLimit = (values: unknown[], minimum: number, maximum: number) => {
   )
   return valid.length ? Math.min(...valid) : undefined
 }
+
+const catalogModelId = (id: string, gemini: boolean) => gemini ? id.replace(/^models\//, '') : id
+
+const parseCatalogModel = (value: Json, gemini: boolean, anthropic: boolean): ProviderCatalogModel | undefined => {
+  if (gemini && Array.isArray(value.supportedGenerationMethods) &&
+    !value.supportedGenerationMethods.includes('generateContent')) {
+    return undefined
+  }
+  const id = catalogModelId(text(value.id || value.name), gemini)
+  if (!validModel(id)) {
+    return undefined
+  }
+  const published = record(value.limit)
+  const topProvider = record(value.top_provider)
+  const totalWindow = catalogLimit([
+    value.context_length, value.context_window, value.max_model_len,
+    topProvider.context_length, published.context,
+  ], 512, 10_000_000)
+  const inputWindow = catalogLimit([
+    value.inputTokenLimit, value.max_input_tokens, published.input,
+  ], 512, 10_000_000)
+  const outputLimit = catalogLimit([
+    value.outputTokenLimit, value.max_output_tokens, value.max_completion_tokens,
+    anthropic ? value.max_tokens : undefined, topProvider.max_completion_tokens, published.output,
+  ], 16, 1_048_576)
+  const contextWindow = totalWindow ?? inputWindow
+  return {
+    id,
+    ...(contextWindow !== undefined && {
+      contextWindow, contextWindowKind: totalWindow === undefined ? 'input' : 'total',
+    }),
+    ...(totalWindow !== undefined && inputWindow !== undefined && { inputWindow }),
+    ...(outputLimit !== undefined && { outputLimit }),
+  }
+}
+
 const loadProviderCatalog = async (
   input: ProviderProfile,
-  signal: AbortSignal
+  signal: AbortSignal,
+  selectedModel?: string
 ): Promise<ProviderCatalogModel[]> => {
   const profile = validateProfile(input, false),
     models = new Map<string, ProviderCatalogModel>()
   const url = new URL(providerEndpoint(profile, 'models', ''))
   const go = isOpenCodeGoUrl(url)
   const gemini = !go && profile.protocol === 'gemini'
+  const anthropic = !go && profile.protocol === 'anthropic'
+  const selected = selectedModel !== undefined ? catalogModelId(selectedModel, gemini) : undefined
   let next: string | undefined
   for (let page = 0; page < 10; page++) {
     if (next) {
       url.searchParams.set(gemini ? 'pageToken' : 'after_id', next)
     }
-    const { response, dispose } = await fetchProviderResponse(profile, url.toString(), undefined, signal)
+    const { response, dispose } = await fetchProviderResponse(profile, url.toString(), undefined, signal, {
+      requestLocalNetwork: selected === undefined,
+    })
     try {
       const data = await readApiJson(response, signal)
       const items = gemini ? data.models : data.data
@@ -380,46 +429,17 @@ const loadProviderCatalog = async (
         throw new ApiError('protocol', { key: 'providerInvalidResponse' })
       }
       for (const item of items) {
-        const value = record(item)
-        if (
-          gemini &&
-          Array.isArray(value.supportedGenerationMethods) &&
-          !value.supportedGenerationMethods.includes('generateContent')
-        ) {
-          continue
-        }
-        const id = text(value.id || value.name).replace(gemini ? /^models\// : /$^/, '')
-        if (id && id.length <= 200 && !Array.from(id).some((char) => char.charCodeAt(0) < 32)) {
-          const totalWindow = catalogLimit([
-            value.context_length,
-            value.context_window,
-            record(value.limit).context,
-          ], 512, 10000000)
-          const inputWindow = catalogLimit([
-            value.inputTokenLimit,
-            value.max_input_tokens,
-            record(value.limit).input,
-          ], 512, 10000000)
-          const contextWindow = totalWindow ?? inputWindow
-          const contextWindowKind = totalWindow !== undefined ? 'total' : 'input'
-          const outputLimit = catalogLimit([
-            value.outputTokenLimit,
-            value.max_output_tokens,
-            value.max_completion_tokens,
-            record(value.top_provider).max_completion_tokens,
-            record(value.limit).output,
-          ], 16, 1048576)
-          models.set(id, {
-            id,
-            ...(contextWindow !== undefined && { contextWindow, contextWindowKind }),
-            ...(totalWindow !== undefined && inputWindow !== undefined && { inputWindow }),
-            ...(outputLimit !== undefined && { outputLimit }),
-          })
+        const entry = parseCatalogModel(record(item), gemini, anthropic)
+        if (entry) {
+          if (entry.id === selected) {
+            return [entry]
+          }
+          models.set(entry.id, entry)
         }
       }
       const token = gemini
         ? text(data.nextPageToken)
-        : !go && profile.protocol === 'anthropic' && data.has_more
+        : anthropic && data.has_more
           ? text(data.last_id)
           : ''
       if (!token || token === next || models.size >= 5000) {
@@ -453,6 +473,60 @@ export const fetchProviderCatalog = async (
 
 export const fetchProviderModels = async (input: ProviderProfile, signal: AbortSignal) =>
   (await fetchProviderCatalog(input, signal)).map(({ id }) => id)
+
+const selectedCatalogModel = async (input: ProviderProfile, model: string, signal: AbortSignal) => {
+  const profile = validateProfile(input, false)
+  const catalog = new URL(providerEndpoint(profile, 'models', ''))
+  const gemini = profile.protocol === 'gemini' && !isOpenCodeGoUrl(catalog)
+  const selected = catalogModelId(model, gemini)
+  const officialGemini = gemini && catalog.origin === 'https://generativelanguage.googleapis.com' &&
+    /^\/v1(?:beta)?\/models$/.test(catalog.pathname)
+  const officialClaude = profile.protocol === 'anthropic' &&
+    catalog.origin === 'https://api.anthropic.com' && catalog.pathname === '/v1/models'
+  // These model detail endpoints resolve aliases explicitly. Gateways must match the exact catalog ID.
+  if (!profile.modelListUrl && (officialGemini || officialClaude) && /^[a-z0-9][a-z0-9._-]*$/i.test(selected)) {
+    const detail = new URL(catalog)
+    detail.pathname += '/' + encodeURIComponent(selected)
+    try {
+      const { response, dispose } = await fetchProviderResponse(profile, detail.toString(), undefined, signal, {
+        requestLocalNetwork: false,
+      })
+      try {
+        const data = await readApiJson(response, signal)
+        const entry = parseCatalogModel(data, gemini, officialClaude)
+        if (entry?.contextWindow !== undefined && (
+          entry.id === selected || (officialClaude && data.type === 'model') ||
+          (officialGemini && data.baseModelId === selected)
+        )) {
+          return entry
+        }
+      } finally {
+        dispose()
+      }
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
+  const entries = await loadProviderCatalog(profile, signal, model)
+  return entries.find(({ id }) => id === selected)
+}
+
+export const fetchProviderModelLimits = async (
+  input: ProviderProfile,
+  model: string,
+  signal: AbortSignal,
+): Promise<ProviderCatalogLimits | undefined> => {
+  const entry = await selectedCatalogModel(input, model, signal)
+  if (!entry) {
+    return undefined
+  }
+  return {
+    totalWindow: entry.contextWindowKind === 'total' ? entry.contextWindow : undefined,
+    inputWindow: entry.contextWindowKind === 'input' ? entry.contextWindow : entry.inputWindow,
+    outputLimit: entry.outputLimit,
+  }
+}
+
 const partFor = (
   part: ProviderPart,
   protocol: ProviderProfile['protocol'],
@@ -612,12 +686,14 @@ export async function* streamProviderMessage(
   {
     requestId = createId(),
     sessionId,
+    operationId = requestId,
     search,
     maxOutputTokens,
     managedTools,
     task,
     retryInitialRequest,
     requireComplete,
+    streamOverride,
   }: RequestContext & {
     search?: SearchTool
     maxOutputTokens?: number
@@ -625,6 +701,8 @@ export async function* streamProviderMessage(
     task?: TaskToolset
     retryInitialRequest?: boolean
     requireComplete?: boolean
+    /** Summary-only compatibility request for a gateway without a verified SSE ending. */
+    streamOverride?: false
   } = {}
 ): AsyncGenerator<MessageStreamEvent> {
   validateProviderModelOutput(input, model)
@@ -641,12 +719,23 @@ export async function* streamProviderMessage(
         }),
   })
   validateProviderModelOutput(configuration, model)
-  const profile = { ...configuration, ...providerModelParameters(configuration, model) }
+  const nonStreaming = requireComplete && streamOverride === false
+  const profile = {
+    ...configuration,
+    ...providerModelParameters(configuration, model),
+    ...(nonStreaming && { stream: false, headers: { ...configuration.headers, accept: 'application/json' } }),
+  }
   const body: Json = applyReasoning(
     providerBody(profile, model, messages, system),
     profile.protocol,
     reasoning
   )
+  if (nonStreaming) {
+    delete body.stream_options
+    if (profile.protocol === 'gemini') {
+      delete body.stream
+    }
+  }
   if (profile.protocol === 'openai' && isOfficialMiMoV26(profile.url, model)) {
     if (record(body.thinking).type !== 'disabled') {
       // MiMo's reasoning mode controls sampling at the service.
@@ -659,7 +748,7 @@ export async function* streamProviderMessage(
       throw new ApiError('protocol', { key: 'providerMiMoTemperatureRange' })
     }
   }
-  const context = { requestId, sessionId, operationId: requestId }
+  const context = { requestId, sessionId, operationId }
   if (managedTools || task || requireComplete) {
     // Agent runs expose the app's allowed tools, not tools inherited from provider options.
     delete body.tools
@@ -769,6 +858,9 @@ async function* streamProviderRound(
   let receivedToolInput = false
   let stopFailure: ApiError | undefined
   let knownStop = false
+  let terminalSeen = false
+  let discardedData = false
+  const eventStream = response.headers.get('Content-Type')?.toLowerCase().includes('text/event-stream')
   const readUsage = createProviderUsageReader(profile.protocol)
   const rememberUsage = (raw: unknown) => {
     usage = readUsage(raw) ?? usage
@@ -843,6 +935,10 @@ async function* streamProviderRound(
     if (profile.protocol === 'openai') {
       const choice = record(Array.isArray(data.choices) ? data.choices[0] : undefined),
         content = record(choice.delta || choice.message)
+      if (requireComplete && !streaming && choice.delta && !choice.message) {
+        rememberUsage(data.usage)
+        throw new ApiError('protocol', { key: 'providerInvalidResponse' })
+      }
       if (text(content.refusal)) {
         reason = 'refusal'
       }
@@ -1006,7 +1102,7 @@ async function* streamProviderRound(
   }
   try {
     yield { type: 'message_start', message: { id: createId(), model } }
-    if (response.headers.get('Content-Type')?.toLowerCase().includes('text/event-stream')) {
+    if (eventStream) {
       if (!response.body) {
         throw new ApiError('protocol', { key: 'providerInvalidResponse' })
       }
@@ -1017,9 +1113,11 @@ async function* streamProviderRound(
         signal,
         idleMs,
         undefined,
-        progress
+        progress,
+        () => { discardedData = true }
       )) {
         if (event.event !== 'error' && event.data.trim() === '[DONE]') {
+          terminalSeen = true
           completed ||= profile.protocol === 'openai'
           break
         }
@@ -1040,6 +1138,7 @@ async function* streamProviderRound(
           (profile.protocol === 'anthropic' && data.type === 'message_stop') ||
           (profile.protocol === 'responses' && responseEnded(data.type))
         ) {
+          terminalSeen = true
           break
         }
       }
@@ -1051,8 +1150,13 @@ async function* streamProviderRound(
     if (stopFailure && finalReason !== 'refusal') {
       throw stopFailure
     }
-    if (!completed && finalReason !== 'refusal') {
-      throw new ApiError('interrupted', { key: 'providerInterrupted' })
+    if (!completed && finalReason !== 'refusal' &&
+      !(requireComplete && finalReason === 'max_tokens' && knownStop)) {
+      const noEnding = requireComplete && eventStream && emittedText && !receivedToolInput &&
+        !terminalSeen && !discardedData && finalReason === 'end_turn'
+      throw new ApiError('interrupted', {
+        key: noEnding ? 'compressionFailedMissingTerminal' : 'providerInterrupted',
+      })
     }
     const turn =
       finalReason === 'max_tokens' || finalReason === 'refusal' ? undefined : collector?.finish()

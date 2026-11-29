@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { hasChatConnection } from '../../services/providers.js'
+import { hasChatConnection, modelsInProfile, useProviders, type ModelSelection } from '../../services/providers.js'
 import { logEvent } from '../../services/diagnostics/log.js'
 
 /** 设置页路由：一级目录与各二级页面 */
@@ -102,6 +102,7 @@ export const useSettingsDialog = create(() => ({
   page: 'home' as SettingsPageId,
   showTutorial: false,
   backToConversation: false,
+  providerModelTarget: undefined as ModelSelection | undefined,
 }))
 
 useSettingsDialog.subscribe((current, previous) => {
@@ -114,8 +115,23 @@ useSettingsDialog.subscribe((current, previous) => {
 
 export const openSettings = (
   page: SettingsPageId = 'home',
-  { showTutorial = false, backToConversation = false } = {}
-) => useSettingsDialog.setState({ open: true, closing: false, page, showTutorial, backToConversation })
+  { showTutorial = false, backToConversation = false, providerModelTarget }: {
+    showTutorial?: boolean
+    backToConversation?: boolean
+    providerModelTarget?: ModelSelection
+  } = {}
+) => useSettingsDialog.setState({
+  open: true, closing: false, page, showTutorial, backToConversation, providerModelTarget,
+})
+
+export const openProviderModelSettings = (target: ModelSelection) => {
+  const profile = useProviders.getState().profiles.find(({ id }) => id === target.providerId)
+  if (!profile || !modelsInProfile(profile).includes(target.model)) {
+    return false
+  }
+  openSettings('providerModel', { backToConversation: true, providerModelTarget: target })
+  return true
+}
 
 /** 关闭：先进入 closing 相位（播放退出动画），由 SettingsRoot 在动画结束后真正卸载 */
 export const closeSettings = () => {

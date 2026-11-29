@@ -3,13 +3,11 @@ import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
 import clsx from 'clsx'
 import { memo, useRef, useState } from 'react'
 import { IconBranchOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
-import { describeReply } from '../../services/chat/describe.js'
-import { contextWasRejected } from '../../services/chat/contextCompression.js'
+import { contextReplyWasRejected, describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { canBranchFromReply } from '../../services/chat/forkConversation.js'
 import {
   continueReply,
-  compressionProgressMessage,
   regenerateReply,
   newChat,
   retryContextReply,
@@ -34,6 +32,7 @@ import { RoleSpeechControls, RoleSpeechDetails } from './RoleSpeechControls.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
 import { ReplyActivity } from './ReplyActivity.js'
+import { openContextSummary } from './ContextSummaryDialog.js'
 import { useReplyView } from './useReplyView.js'
 import {
   AgentOutputs,
@@ -89,11 +88,13 @@ export const AssistantMessage = memo(function AssistantMessage({
   // 新回复（含重新生成）挂载时创建不足 800ms 播放一次入场动画
   const [fresh] = useState(() => Date.now() - message.createdAt < 800)
   const panelEntry = useSearchPanel((state) => state.entry)
-  const notice = streaming ? null : describeReply(message)
   const compressionPrompt = message.error?.localMessage?.key === 'compressionSuggested'
-  const rejectedContext = contextWasRejected(message.error?.localMessage)
+  const notice = streaming || (isLast && compressionPrompt) ? null : describeReply(message)
+  const rejectedContext = contextReplyWasRejected(message.error?.localMessage)
   const compressionRefused = !rejectedContext && message.error?.localMessage?.key === 'compressionFailedRefused'
-  const summaryExhausted = message.error?.localMessage?.key === 'compressionStillTooLong'
+  const summaryExhausted = message.error?.localMessage?.key === 'compressionStillTooLong' ||
+    message.error?.localMessage?.key === 'compressionRefusalTooLong'
+  const summaryNeedsRestore = message.error?.localMessage?.key === 'compressionFailedRestoreRequired'
   const projection = compressionPrompt ? message.error?.localMessage?.params : undefined
   // 安全拒绝：已下发的思考与正文按协议丢弃，只显示模板答复。
   const refused = message.stopReason === 'refusal'
@@ -114,7 +115,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   const thinkingOnly = !responseText.trim() && message.blocks.some((block) => block.type === 'thinking')
   const copyText = responseText || message.task?.run?.question || notice?.text
   const compressing = useChatStore((s) => (streaming ? s.compressing[sessionId] : undefined))
-  const compressionProgress = compressing && compressionProgressMessage(compressing)
   const summaryEntry = `${message.id}-summary`
   return (
     <div ref={root} className={clsx(styles.message, fresh && styles.fresh)} data-message-id={message.id}>
@@ -204,9 +204,6 @@ export const AssistantMessage = memo(function AssistantMessage({
         !notice && (
           <AgentRunRecovery task={message.task} sessionId={sessionId} replyId={message.id} />
         )}
-      {compressionProgress ? (
-        <div role="status">{t(compressionProgress.key, compressionProgress.params)}</div>
-      ) : null}
       {notice?.presentation === 'response' ? (
         <Markdown
           className="ds-assistant-message-main-content"
@@ -253,7 +250,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             ) : null}
             {(notice.action === 'compression' || notice.action === 'newChat') && (
               <div className={styles.contextActions}>
-                {!summaryExhausted && !compressionRefused &&
+                {!summaryExhausted && !summaryNeedsRestore && !compressionRefused &&
                   message.error?.localMessage?.key !== 'compressionUnavailable' && (
                     <Button
                       size="s"
@@ -278,6 +275,12 @@ export const AssistantMessage = memo(function AssistantMessage({
                     onClick={() => retryContextReply(sessionId, message.id, 'send')}
                   >
                     {t('compressionRetryWithHistory')}
+                  </Button>
+                )}
+                {summaryNeedsRestore && (
+                  <Button size="s" variant="outlined" disabled={busy}
+                    onClick={() => openContextSummary(sessionId)}>
+                    {t('compressionRestoreHistory')}
                   </Button>
                 )}
                 {rejectedContext && !compressionRefused && (

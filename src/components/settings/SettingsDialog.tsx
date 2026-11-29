@@ -122,8 +122,12 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
   const [usageModelKey, setUsageModelKey] = useState<string | null>(null)
   const [preset, setPreset] = useState<ProviderPreset>()
   const [connection, setConnection] = useState(emptyProfile)
-  const [connectionId, setConnectionId] = useState('')
-  const [model, setModel] = useState<ProviderCatalogModel>({ id: '' })
+  const [connectionId, setConnectionId] = useState(
+    () => useSettingsDialog.getState().providerModelTarget?.providerId ?? ''
+  )
+  const [model, setModel] = useState<ProviderCatalogModel>(
+    () => ({ id: useSettingsDialog.getState().providerModelTarget?.model ?? '' })
+  )
   const [catalog, setCatalog] = useState<{
     id: string
     revision: string

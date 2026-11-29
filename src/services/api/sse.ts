@@ -53,8 +53,11 @@ export class ServerSentEventDecoder {
   }
 
   /** 流结束：结尾的 CR 是完整的换行，其余未以空行结尾的事件按规范丢弃 */
-  end(): ServerSentEvent[] {
+  end(onDiscardedData?: () => void): ServerSentEvent[] {
     const event = this.buffer.endsWith('\r') ? this.processLine(this.buffer.slice(0, -1)) : null
+    if (!event && (this.hasData || (this.buffer && !this.buffer.startsWith(':')))) {
+      onDiscardedData?.()
+    }
     this.buffer = ''
     this.data = ''
     this.hasData = false
@@ -174,7 +177,8 @@ export async function* readServerSentEvents(
   signal?: AbortSignal,
   idleTimeoutMs: number | null = streamIdle.timeoutMs,
   maxEventChars?: number,
-  progress?: ChatStreamProgress
+  progress?: ChatStreamProgress,
+  onDiscardedData?: () => void
 ): AsyncGenerator<ServerSentEvent> {
   const reader = stream.getReader()
   const onAbort = () => {
@@ -230,7 +234,7 @@ export async function* readServerSentEvents(
         }
         finished = true
         yield* decoder.push(textDecoder.decode())
-        yield* decoder.end()
+        yield* decoder.end(onDiscardedData)
         return
       }
       if (signal?.aborted) {

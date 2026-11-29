@@ -36,11 +36,15 @@ final class RetainedClientLog {
         + "count sourceCount requestCount searchAttempts standaloneSearches inputTokens cachedInputTokens outputTokens "
         + "requestedTokens contextTokens limit maxTokens messageCount omittedFiles segments segment completedSegments step maxSteps "
         + "size width height versionCode percent pendingCount streamingCount resultCount uploadedBytes "
-        + "retryAt rangeStart rangeEnd segmentRequests budgetRequests dropped");
+        + "retryAt rangeStart rangeEnd segmentRequests budgetRequests dropped "
+        + "windowTokens previousWindowTokens contextLimitTokens estimatedWindowTokens estimatedInputTokens reportedInputTokens "
+        + "requestedOutputTokens previousOutputTokens receivedOutputTokens targetTokens reportedOutputLimit outputEscalations "
+        + "segmentChars summaryChars processedChars totalChars retainedRounds coveredRounds historyTokensBefore historyTokensAfter");
     private static final Set<String> flags = fields("available cancelled preparing diskStaging confirmedEmpty previousSelection expected "
         + "usingStagingStores createdDatabase repaired restored missing cached online secureContext native saved exhausted "
         + "hasFile automatic canRetry complete retained hasMessageTarget blocking waitingForHistory checkpointPresent allowEmpty canStartFresh "
-        + "selectorPresent committedSelectorPresent selectionConflict interruptedImport partial requestInFlight");
+        + "selectorPresent committedSelectorPresent selectionConflict interruptedImport partial requestInFlight "
+        + "usageReported summaryComplete usableBudgetSample");
     private static final Set<String> codes = fields("Error TypeError SyntaxError ReferenceError RangeError AbortError TimeoutError "
         + "QuotaExceededError NetworkError NotAllowedError NotFoundError InvalidStateError NotSupportedError SecurityError DataError "
         + "ConstraintError UnknownError TransactionInactiveError EncodingError VersionError ApiError ProviderConfigError UnsupportedImageError "
@@ -64,7 +68,8 @@ final class RetainedClientLog {
         + "backupOtherTabBusy backupJsonTooLarge backupNewerVersion providerFileUnsupported providerFileTooLarge "
         + "compressionFailed compressionFailedKey compressionFailedBalance compressionFailedRateLimit compressionFailedNetwork "
         + "compressionFailedSave compressionFailedPaused compressionFailedServer compressionFailedContext compressionFailedOutput "
-        + "compressionFailedOutputParameter compressionFailedRefused compressionFailedIncomplete compressionFailedEmpty compressionFailedNoSavings");
+        + "compressionFailedOutputParameter compressionFailedRefused compressionFailedIncomplete compressionFailedEmpty compressionFailedNoSavings "
+        + "compressionFailedMissingTerminal compressionFailedResponseLimit compressionFailedConflict");
     private static final Set<String> codeKeys = fields("name kind toolKind reason stage status stopReason protocol format action failureKey localKey source");
     private static final Set<String> correlationKeys = fields("requestId upstreamRequestId operationId replyId runId stepId");
     private static final Set<String> limitKeys = fields("contextLimitTokens requestedTokens outputLimitTokens");
@@ -72,6 +77,11 @@ final class RetainedClientLog {
     private static final Set<String> startupPages = fields("last-chat new-chat");
     private static final Set<String> historyReasons = fields("empty-after-known-history unreadable read-timeout checkpoint-timeout selection-uncertain");
     private static final Set<String> historyRepairStates = fields("both-empty consistent conflict one-store");
+    private static final Set<String> compressionPhases = fields("leaf merge");
+    private static final Set<String> compressionTransports = fields("streaming non-streaming");
+    private static final Set<String> compressionStrategies = fields("increase-output-allowance reported-output-cap output-parameter-probe "
+        + "reduce-material keep-complete-children verify-with-non-streaming keep-completed-after-unverified-ending "
+        + "reported-context-limit reduce-working-context increase-working-context");
     private static final Pattern eventName = Pattern.compile("[a-z][a-z0-9.-]{0,89}");
     private static final Pattern id = Pattern.compile("(?i)(?:file-api-|custom-)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-z]{8,10}-[0-9a-z]{1,20}");
     private static final Pattern frame = Pattern.compile("[\\w-]{1,64}\\.[a-f0-9]{8}\\.js:\\d{1,7}:\\d{1,7}");
@@ -138,6 +148,11 @@ final class RetainedClientLog {
                 if ("history.repaired".equals(event) || "history.retry-repaired".equals(event)) {
                     copyEnum(source, details, "state", historyRepairStates);
                 }
+            }
+            if ("chat".equals(scope) && event.startsWith("compression.")) {
+                copyEnum(source, details, "phase", compressionPhases);
+                copyEnum(source, details, "transport", compressionTransports);
+                copyEnum(source, details, "strategy", compressionStrategies);
             }
             for (String key : correlationKeys) {
                 String value = opaque(source.optString(key));

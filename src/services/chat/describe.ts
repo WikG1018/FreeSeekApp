@@ -1,4 +1,4 @@
-import { isTranslationKey, translate } from '../../i18n/index.js'
+import { isTranslationKey, translate, type TranslationMessage } from '../../i18n/index.js'
 import { classifyStatus, describeKnownApiError } from '../api/errors.js'
 import { contextWasRejected, isCompressionFailure } from './contextCompression.js'
 import type { AssistantMessage } from './types.js'
@@ -10,6 +10,10 @@ export type Notice = {
   /** 需要用户处理的问题附带的操作 */
   action?: 'apiKey' | 'topUp' | 'newChat' | 'compression'
 }
+
+export const contextReplyWasRejected = (message?: TranslationMessage) =>
+  contextWasRejected(message) ||
+  (message?.key === 'compressionRefusalTooLong' && message.params?.recoverContext === 1)
 
 // 导入的历史可能来自旧版本，计数不一定是数字；非数字原样展示，避免出现 NaN。
 const formatCount = (value: unknown) =>
@@ -52,9 +56,10 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
       return { text: message, action: 'compression' }
     }
     // 单条消息/附件本身超限时压缩帮不上忙，但仍要把服务端计数说清楚。
-    const lengthWithoutRecovery =
-      localMessage?.key === 'compressionInputLarge' || localMessage?.key === 'compressionRefusalTooLong'
-    if (contextWasRejected(localMessage) || lengthWithoutRecovery) {
+    const rejectedContext = contextReplyWasRejected(localMessage)
+    const lengthWithoutRecovery = localMessage?.key === 'compressionInputLarge' ||
+      (localMessage?.key === 'compressionRefusalTooLong' && !rejectedContext)
+    if (rejectedContext || lengthWithoutRecovery) {
       const { requestedTokens, contextLimitTokens, requestDocumentCount, documentLimit } =
         localMessage?.params ?? {}
       const detail =

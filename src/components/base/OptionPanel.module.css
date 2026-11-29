@@ -55,6 +55,10 @@
 .panel[data-kind='artifacts'] {
   width: 325px;
 }
+.panel[data-kind='compression'] {
+  max-width: min(440px, calc(100vw - var(--fs-safe-left) - var(--fs-safe-right) - 20px));
+  padding: 0;
+}
 .panel[data-kind='reasoning'] {
   width: 200px;
   overflow: visible;

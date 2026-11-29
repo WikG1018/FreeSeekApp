@@ -785,6 +785,7 @@ export const ProviderModelPage = ({
           max={10000000}
           change={setContext}
         />
+        <p className={styles.insetHint}>{t('contextWindowHint')}</p>
         <ModelParameter
           label={t('providerModelOutputLabel')}
           fieldLabel={t('providerMaxOutput')}

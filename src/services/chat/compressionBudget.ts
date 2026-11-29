@@ -7,8 +7,9 @@ import {
   providerOutputBudget,
   type Connection,
 } from '../providers.js'
+import { acceptedModelInput, cachedProviderLimits } from '../providerCatalogLimits.js'
 
-const UNKNOWN_CONTEXT_START = 8_192
+export const DEFAULT_COMPRESSION_WINDOW = 32_768
 const DEFAULT_SUMMARY_OUTPUT = 32_768
 const MIN_OUTPUT = 16
 
@@ -21,7 +22,7 @@ export type CompressionModelLimits = {
   outputLimit?: number
   /** User's allowed request budget, or the official compression-only ceiling. */
   userOutputBudget: number
-  /** Initial summary output target. A truncated request may increase it. */
+  /** Default network reserve ceiling before the service reports truncation. */
   requestedOutput: number
   source: 'official' | 'configured' | 'catalog' | 'preset' | 'unknown'
 }
@@ -43,28 +44,55 @@ export const compressionModelLimits = (connection: Connection): CompressionModel
   const { profile, model } = connection
   const { totalWindow, inputWindow } = providerModelContextLimits(profile, model)
   const settings = modelSettingsFor(profile, model)
+  const catalog = cachedProviderLimits(profile, model)
   const hasSetting = Object.hasOwn(profile.contextWindows ?? {}, model)
-  const hasCatalog = settings?.advertisedContextWindow !== undefined ||
-    settings?.advertisedInputLimit !== undefined
-  const advertisedOutput = providerModelOutputLimit(profile, model)
-  const userOutputBudget = settings?.maxOutputTokens ?? advertisedOutput ?? providerOutputBudget(profile, model)
+  const hasCatalog =
+    settings?.advertisedContextWindow !== undefined || settings?.advertisedInputLimit !== undefined ||
+    catalog?.totalWindow !== undefined || catalog?.inputWindow !== undefined
+  const configuredOutput = providerModelOutputLimit(profile, model)
+  const advertisedOutput = catalog?.outputLimit === undefined
+    ? configuredOutput : Math.min(configuredOutput ?? Infinity, catalog.outputLimit)
+  const userOutputBudget =
+    settings?.maxOutputTokens ?? advertisedOutput ?? providerOutputBudget(profile, model)
   return {
     totalWindow,
     inputWindow,
     outputLimit: advertisedOutput,
     userOutputBudget,
     requestedOutput: Math.min(userOutputBudget, DEFAULT_SUMMARY_OUTPUT),
-    source: totalWindow === undefined && inputWindow === undefined
-      ? 'unknown'
-      : hasSetting && settings?.contextWindowSource !== 'catalog'
-        ? 'configured'
-        : hasCatalog || hasSetting ? 'catalog' : 'preset',
+    source:
+      totalWindow === undefined && inputWindow === undefined
+        ? 'unknown'
+        : hasSetting && settings?.contextWindowSource !== 'catalog'
+          ? 'configured'
+          : hasCatalog || hasSetting
+            ? 'catalog'
+            : 'preset',
+  }
+}
+
+export const compressionStartingWindow = (connection: Connection) => {
+  const accepted = connection.kind === 'custom' && acceptedModelInput(connection.profile, connection.model)
+  return Math.min(OFFICIAL_CONTEXT_WINDOW, Math.max(DEFAULT_COMPRESSION_WINDOW, accepted || 0))
+}
+
+/** A preview for model settings and planning. Runtime rejection can narrow the working allowance. */
+export const compressionWindowEstimate = (connection: Connection) => {
+  const { totalWindow, inputWindow } = compressionModelLimits(connection)
+  return {
+    windowTokens: Math.min(
+      totalWindow ?? inputWindow ?? compressionStartingWindow(connection),
+      inputWindow ?? Infinity
+    ),
+    estimated: totalWindow === undefined && inputWindow === undefined,
   }
 }
 
 export type CompressionBudgetInput = {
   /** Remaining material in this stage, already estimated by the compression engine. */
   materialTokens: number
+  /** Text-size estimate before transport calibration, stable for the same excerpt. */
+  writingMaterialTokens?: number
   /** Rolling summary input, if this stage uses one. */
   previousTokens: number
   /** System instructions and request framing. */
@@ -74,8 +102,16 @@ export type CompressionBudgetInput = {
   learnedOutputLimit?: number
   /** Per-pass working hypothesis for an unknown context, never persisted as a model fact. */
   workingWindowTokens?: number
-  /** Output target after a known truncation. */
+  /** Reserve requested by a bounded retry of this exact material. */
   desiredOutputTokens?: number
+  /** Output headroom observed to be needed by other requests in this stage of the same pass. */
+  outputHeadroom?: number
+  /** A conservative working allowance after an unquantified parameter rejection. */
+  workingOutputLimit?: number
+  /** Reserve against the complete, already assembled input rather than sizing a group. */
+  fitMaterial?: boolean
+  /** The service's input count for this same material, including cached tokens when reported. */
+  reportedInputTokens?: number
   stage: 'leaf' | 'merge'
 }
 
@@ -86,10 +122,27 @@ export type CompressionBudget = {
   inputTokens: number
   /** Actual max output tokens to place in the next request. */
   outputTokens: number
+  /** Length requested in the instructions, independent of extra generation room. */
+  targetTokens: number
   /** Estimated material tokens the next request can carry; zero means no safe request. */
   segmentTokens: number
   safetyTokens: number
 }
+
+const summaryRatio = (stage: CompressionBudgetInput['stage']) => (stage === 'leaf' ? 10 : 5)
+
+export const compressionWritingTarget = (
+  stage: CompressionBudgetInput['stage'],
+  material: number
+) =>
+  Math.max(
+    8,
+    Math.min(
+      Math.max(96, Math.ceil(material / summaryRatio(stage))),
+      Math.floor(material * 0.8),
+      DEFAULT_SUMMARY_OUTPUT
+    )
+  )
 
 /**
  * Plan one leaf or merge request. A shared window reserves output within that
@@ -99,18 +152,21 @@ export type CompressionBudget = {
  */
 export const planCompressionBudget = (
   connection: Connection,
-  input: CompressionBudgetInput
+  input: CompressionBudgetInput,
+  limits = compressionModelLimits(connection),
 ): CompressionBudget => {
-  const limits = compressionModelLimits(connection)
   const reportedContext = positive(input.learnedContextLimit)
-  const totalWindow = limits.totalWindow === undefined
-    ? reportedContext
-    : reportedContext === undefined
-      ? limits.totalWindow
-      : Math.min(limits.totalWindow, reportedContext)
+  const totalWindow =
+    limits.totalWindow === undefined
+      ? reportedContext
+      : reportedContext === undefined
+        ? limits.totalWindow
+        : Math.min(limits.totalWindow, reportedContext)
   const inputWindow = limits.inputWindow
-  const workingWindow = Math.min(OFFICIAL_CONTEXT_WINDOW,
-    Math.max(512, positive(input.workingWindowTokens) ?? UNKNOWN_CONTEXT_START))
+  const workingWindow = Math.min(
+    OFFICIAL_CONTEXT_WINDOW,
+    Math.max(512, positive(input.workingWindowTokens) ?? compressionStartingWindow(connection))
+  )
   const windowTokens = totalWindow ?? inputWindow ?? workingWindow
   const safetyMargin = (window: number) => Math.max(64, Math.ceil(window * 0.1))
   const safetyTokens = safetyMargin(windowTokens)
@@ -120,33 +176,63 @@ export const planCompressionBudget = (
   const framing = systemTokens + previousTokens + 128
   const unknown = totalWindow === undefined && inputWindow === undefined
   const sharedWindow = totalWindow ?? (unknown ? workingWindow : undefined)
-  const sharedCapacity = sharedWindow === undefined
-    ? Infinity
-    : sharedWindow - safetyMargin(sharedWindow)
-  const inputCapacity = inputWindow === undefined
-    ? Infinity
-    : inputWindow - safetyMargin(inputWindow)
+  const sharedCapacity =
+    sharedWindow === undefined ? Infinity : sharedWindow - safetyMargin(sharedWindow)
+  const inputCapacity =
+    inputWindow === undefined ? Infinity : inputWindow - safetyMargin(inputWindow)
+  const requiredInput = input.fitMaterial
+    ? Math.max(framing + materialTokens, positive(input.reportedInputTokens) ?? 0)
+    : framing + 1
   const outputCeiling = Math.min(
     limits.outputLimit ?? Infinity,
     limits.userOutputBudget,
     positive(input.learnedOutputLimit) ?? Infinity,
-    sharedCapacity - framing - 1,
+    positive(input.workingOutputLimit) ?? Infinity,
+    sharedCapacity - requiredInput,
     unknown ? Math.floor(workingWindow / 4) : Infinity
   )
-  if (outputCeiling < MIN_OUTPUT || inputCapacity <= framing || materialTokens === 0) {
-    return { windowTokens, inputTokens: 0, outputTokens: 0, segmentTokens: 0, safetyTokens }
+  if (outputCeiling < MIN_OUTPUT || inputCapacity < requiredInput || materialTokens === 0) {
+    return {
+      windowTokens,
+      inputTokens: 0,
+      outputTokens: 0,
+      targetTokens: 0,
+      segmentTokens: 0,
+      safetyTokens,
+    }
   }
-  const summaryRatio = input.stage === 'leaf' ? 10 : 5
-  const requested = positive(input.desiredOutputTokens) ?? Math.min(
-    limits.requestedOutput,
-    Math.max(256, Math.ceil(materialTokens / summaryRatio))
+
+  const writingTarget = compressionWritingTarget(
+    input.stage,
+    input.writingMaterialTokens ?? materialTokens
   )
-  const outputTokens = Math.min(outputCeiling, Math.max(MIN_OUTPUT, requested))
+  const initialRoom = unknown
+    ? Math.min(1_024, 256 + Math.ceil(materialTokens / 4))
+    : Math.min(4_096, 1_024 + Math.ceil(materialTokens * 0.75))
+  const initial = Math.min(
+    limits.requestedOutput,
+    Math.max(initialRoom, Math.ceil(writingTarget * 1.25))
+  )
+  // Measured pressure in one request informs similar requests. Short unrelated excerpts
+  // still cannot inherit the full reserve of an exceptionally large batch.
+  const observedRoom = Math.min(
+    positive(input.outputHeadroom) ?? 0,
+    Math.max(4_096, materialTokens * 2)
+  )
+  const desired = positive(input.desiredOutputTokens)
+  const requested = desired ?? Math.max(initial, observedRoom)
+  // Leave space for useful input while sizing a group. Exact retries deduct their full input instead.
+  const groupingCeiling =
+    !input.fitMaterial && desired === undefined && sharedWindow !== undefined
+      ? Math.max(MIN_OUTPUT, Math.floor((sharedCapacity - framing) / 3))
+      : Infinity
+  const outputTokens = Math.min(outputCeiling, groupingCeiling, Math.max(MIN_OUTPUT, requested))
+  const targetTokens = Math.min(writingTarget, Math.max(8, Math.floor(outputTokens * 0.8)))
   const inputTokens = Math.min(sharedCapacity - outputTokens, inputCapacity)
   const segmentTokens = Math.min(
     materialTokens,
     inputTokens - framing,
-    outputTokens * summaryRatio
+    outputTokens * summaryRatio(input.stage)
   )
-  return { windowTokens, inputTokens, outputTokens, segmentTokens, safetyTokens }
+  return { windowTokens, inputTokens, outputTokens, targetTokens, segmentTokens, safetyTokens }
 }
