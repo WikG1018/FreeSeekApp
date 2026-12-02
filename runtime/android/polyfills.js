@@ -1,0 +1,6 @@
+import 'core-js/stable/array/at'
+import 'core-js/stable/object/has-own'
+import 'core-js/stable/promise/all-settled'
+import 'core-js/stable/promise/with-resolvers'
+import 'core-js/stable/string/replace-all'
+import 'core-js/stable/structured-clone'

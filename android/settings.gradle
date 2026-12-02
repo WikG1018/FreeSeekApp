@@ -1,4 +1,8 @@
 include ':app'
+if (gradle.startParameter.taskNames.any { it.contains('runtime:') }
+    || providers.gradleProperty('freeseekRuntime').isPresent()) {
+    include ':runtime'
+}
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
 

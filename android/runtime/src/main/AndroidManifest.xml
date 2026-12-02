@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="app.freeseek.runtime.permission.EXECUTE" android:protectionLevel="signature" />
+    <application android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:icon="@mipmap/ic_launcher_round" android:label="@string/runtime_name">
+        <provider android:name=".Jobs" android:authorities="app.freeseek.runtime.jobs"
+            android:exported="true" android:permission="app.freeseek.runtime.permission.EXECUTE" />
+    </application>
+</manifest>

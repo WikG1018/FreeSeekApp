@@ -1,0 +1,112 @@
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'com.chaquo.python:gradle:17.2.0' }
+}
+apply plugin: 'com.android.application'
+apply plugin: 'com.chaquo.python'
+
+def signature = new Properties()
+def config = rootProject.file('keystore.properties')
+if (config.exists()) config.withInputStream { signature.load(it) }
+android {
+    namespace = 'app.freeseek.runtime'
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId 'app.freeseek.runtime'
+        minSdk 29
+        targetSdk rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName '1.0'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('guest-v1').get().asFile
+    sourceSets.main.res.srcDir layout.buildDirectory.dir('generated/runtime-brand').get().asFile
+    if (config.exists()) {
+        signingConfigs {
+            release {
+                storeFile rootProject.project(':app').file(signature['storeFile'])
+                storePassword signature['storePassword']
+                keyAlias signature['keyAlias']
+                keyPassword signature['keyPassword']
+            }
+        }
+        buildTypes.release.signingConfig signingConfigs.release
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version '3.13'
+        if (System.getenv('FREESEEK_BUILD_PYTHON')) buildPython System.getenv('FREESEEK_BUILD_PYTHON')
+        pip {
+            options '--find-links', layout.buildDirectory.dir('office-wheels').get().asFile.toURI().toString()
+            install 'chaquopy-libxml2==2.9.8+freeseek.2.15.4'
+            install 'chaquopy-libxslt==1.1.32+freeseek.1.1.45'
+            install 'chaquopy-freetype==2.9.1+freeseek.2.14.3'
+            install 'chaquopy-libjpeg==1.5.3+freeseek.3.2.1'
+            install 'lxml==6.2.1+freeseek.1'
+            install 'Pillow==11.0.0'
+            install 'python-docx==1.2.0'
+            install 'python-pptx==1.0.2'
+            install 'openpyxl==3.1.5'
+            install 'XlsxWriter==3.2.9'
+            install 'pypdf==7.1.0'
+            install 'reportlab==4.4.10'
+            install 'charset-normalizer==3.4.4'
+            install 'et-xmlfile==2.0.0'
+            install 'typing-extensions==4.15.0'
+        }
+    }
+    sourceSets {
+        main {
+            srcDir '../../runtime/office'
+            exclude 'test_*.py', '__pycache__/**', '*.pyc'
+        }
+    }
+}
+
+tasks.register('verifyGuestInputs') {
+    doLast {
+        def assets = layout.buildDirectory.dir('guest-v1').get().asFile
+        for (name in ['index.html','guest.js','start.js','v86.wasm','v86-legacy.wasm','kernel.bin','initrd.bin','fs.json','licenses.json','office-font.ttc']) {
+            if (!new File(assets, name).isFile()) throw new GradleException("Prepare the signed runtime assets with runtime/android/build_guest.py first: " + name)
+        }
+    }
+}
+tasks.register('copyRuntimeIcon', Copy) {
+    from(rootProject.file('app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png'))
+    into(layout.buildDirectory.dir('generated/runtime-brand/mipmap-xxhdpi'))
+}
+tasks.named('preBuild').configure { dependsOn 'verifyGuestInputs', 'copyRuntimeIcon' }
+
+['debug','release'].each { variant ->
+    def meta = tasks.register("describe${variant.capitalize()}Package") {
+        doLast {
+            def dir = layout.buildDirectory.dir("outputs/apk/${variant}").get().asFile
+            def apk = new File(dir, "runtime-${variant}.apk")
+            if (!apk.isFile()) throw new GradleException("A signed runtime APK is required")
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            apk.withInputStream { input ->
+                byte[] buf = new byte[65536]
+                for (int n = input.read(buf); n != -1; n = input.read(buf)) digest.update(buf,0,n)
+            }
+            def metadata = layout.buildDirectory.dir("distribution/${variant}").get().asFile
+            metadata.mkdirs()
+            def extracted = 0L
+            def nativeSize = ['arm64-v8a': 0L, 'x86_64': 0L]
+            new java.util.zip.ZipFile(apk).withCloseable { archive ->
+                archive.entries().each { entry ->
+                    if ((entry.name ==~ /classes\d*\.dex/) || entry.name.startsWith("assets/chaquopy/")) extracted += entry.size
+                    nativeSize.keySet().each { abi ->
+                        if (entry.name.startsWith("lib/${abi}/")) nativeSize[abi] += entry.size
+                    }
+                }
+            }
+            extracted += layout.buildDirectory.file('guest-v1/office-font.ttc').get().asFile.length()
+            new File(metadata,'agent-runtime-release.json').text = groovy.json.JsonOutput.toJson([
+                protocol:1, bytes:apk.length(), installedBytes:apk.length()+extracted+nativeSize.values().max(),
+                sha256:digest.digest().encodeHex().toString()])
+        }
+    }
+    tasks.matching { it.name == "assemble${variant.capitalize()}" }.configureEach { finalizedBy meta }
+}
