@@ -56,9 +56,10 @@ def collect_alpine(root, recipe):
     for digest, filename in inputs:
         if not re.fullmatch(r"[A-Za-z0-9._+-]+", filename):
             raise ValueError(f"Unexpected source filename in {recipe}")
-        urls = [recipe_url + filename]
+        mirrors = [mirror + filename for mirror in MIRRORS]
+        urls = [recipe_url + filename, *mirrors]
         if re.search(r"\.(?:tar|tgz|zip|jar|xz)", filename):
-            urls = [mirror + filename for mirror in MIRRORS] + urls
+            urls = [*mirrors, recipe_url + filename]
         fetch(urls, directory / filename, digest)
     (directory / "alpine-source.txt").write_text(recipe_url + "APKBUILD\n", encoding="utf-8")
     print(f"{section}/{name}: {len(inputs)} verified inputs", flush=True)
