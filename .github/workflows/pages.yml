@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       pages: read
@@ -48,6 +48,29 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Stage Android runtime and corresponding source
+        shell: bash
+        env:
+          RUNTIME_TRANSFER: ${{ secrets.FREESEEK_RUNTIME_V1_TRANSFER }}
+        run: |
+          output=dist/downloads/android-runtime/v1
+          mkdir -p "$output" runtime-sources/freeseek
+          # After the first deployment, use the already published copy.
+          runtime_url="https://wikg1018.github.io/FreeSeekApp/downloads/android-runtime/v1/freeseek-agent-runtime.apk"
+          curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 180 \
+            "${RUNTIME_TRANSFER:-$runtime_url}" -o "$output/freeseek-agent-runtime.apk"
+          unset RUNTIME_TRANSFER
+          test "$(wc -c < "$output/freeseek-agent-runtime.apk")" = 116029566
+          echo '0ba6e28b7500f691b5ef205875572f1e6e567cf24e255a7dd55d0a16e0118e9e  freeseek-agent-runtime.apk' > "$output/SHA256SUMS"
+          (cd "$output" && sha256sum -c SHA256SUMS)
+          cp runtime/android/agent-runtime-release.json "$output/"
+          cp runtime/android/distribution-index.html "$output/index.html"
+          git archive HEAD LICENSE android/runtime runtime | tar -x -C runtime-sources/freeseek
+          python3 runtime/android/collect_distribution_sources.py runtime-sources
+          tar -czf "$output/runtime-v1-sources.tar.gz" -C runtime-sources .
+          (cd "$output" && sha256sum runtime-v1-sources.tar.gz >> SHA256SUMS)
+          test "$(du -sb dist | cut -f1)" -lt 1000000000
 
       - name: Upload site
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
