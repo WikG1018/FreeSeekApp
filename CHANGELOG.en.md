@@ -1,5 +1,13 @@
 # Release notes
 
+## v3.1.29 — 2026-12-04
+
+- Improved chat recovery, exports across windows, and draft saving. Interrupted imports preserve records that require a decision, and one unreadable chat no longer blocks recovery of others.
+- Fixed a spurious retry screen during startup. On Android, the local development environment shows download progress, network waits, and installation status.
+- Text chats can continue after switching models when older attachments are unavailable or unsupported. Queued messages also work with custom connections that use no API key.
+- Completed replies are saved and incomplete streams show an interruption message. Resumed Agent tasks check current memory permissions, and conflicting dependency archives show a reason.
+- Each request records the connection and model that handled it. OpenCode Go quota errors now link to the console.
+
 ## v3.1.20
 
 - FreeSeek checks the selected model's capacity with its provider before compressing history. Input and output limits are handled separately. When the provider omits capacity details, completed requests on that connection help size batches.

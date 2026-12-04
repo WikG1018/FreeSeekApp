@@ -41,6 +41,11 @@ const port = Number(process.env.FREESEEK_TEST_PORT) || 8187
 const base = `http://127.0.0.1:${port}`
 const filterInput = process.env.FREESEEK_TEST_FILTER
 const filter = filterInput ? new RegExp(filterInput) : null
+const shardInput = process.env.FREESEEK_TEST_SHARD
+const shard = shardInput ? /^[1-9]\d*\/[1-9]\d*$/.test(shardInput) && shardInput.split('/').map(Number) : null
+if (shardInput && (!shard || shard[0] > shard[1] || !shard.every(Number.isSafeInteger))) {
+  throw new Error('Set FREESEEK_TEST_SHARD to a shard number and total, for example 1/3')
+}
 const commit = (() => {
   try {
     return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
@@ -134,8 +139,9 @@ server.stderr.on('data', (data) => {
 })
 let browser
 const run = async (name, test, setup, waitReady = true) => {
-  registered++
+  const caseIndex = registered++
   if (filter && !filter.test(name)) return
+  if (shard && caseIndex % shard[1] !== shard[0] - 1) return
   uploadBehavior = { status: 200, body: { id: 'file-api-new' }, mode: 'normal', delay: 0 }
   uploadRequests = []
   maxActiveUploads = 0

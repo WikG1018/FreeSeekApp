@@ -11,6 +11,8 @@ on:
       - 'scripts/test/windows-*'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - 'CHANGELOG.md'
+      - 'CHANGELOG.en.md'
       - '.github/workflows/windows-transport.yml'
 
 permissions:
