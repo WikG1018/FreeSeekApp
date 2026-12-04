@@ -42,6 +42,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CustomHttpPlugin.class);
         registerPlugin(PublicWebPlugin.class);
         registerPlugin(AgentGoalsPlugin.class);
+        registerPlugin(DeviceRuntimePlugin.class);
         registerPlugin(DiagnosticSharePlugin.class);
         registerPlugin(PhotoCapturePlugin.class);
         registerPlugin(PdfPreviewPlugin.class);

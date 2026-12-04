@@ -1,6 +1,82 @@
 import assert from 'node:assert/strict'
 
 export const runCompressionAuditCases = async (run) => {
+  await run('unknown custom model suggests long-history compression without inventing a context window', async (page) => {
+    const result = await page.evaluate(() => {
+      const a = window.__audit
+      const model = 'unknown-context-fixture'
+      const profile = { ...a.providers.emptyProfile(), model, url: 'https://unknown.example.test/v1' }
+      const connection = { kind: 'custom', profile, model }
+      const text = '这一段是要保留的聊天背景。'
+      const rounds = a.compression.contextRounds(Array.from({ length: 5 }, (_, index) => [
+        a.fixtures.user('u' + index, text.repeat(12_000)),
+        a.fixtures.assistant('a' + index, '已经记录。'),
+      ]).flat())
+      const short = a.compression.planCompression(rounds.slice(0, 1), undefined, connection)
+      const long = a.compression.planCompression(rounds, undefined, connection)
+      return { short: short.near, long: long.near, unknown: long.limit === undefined, tooLarge: long.currentTooLarge }
+    })
+    assert.deepEqual(result, { short: false, long: true, unknown: true, tooLarge: false })
+  })
+
+  await run('compression retries transient transport failures and honors the service retry delay', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const mock = Symbol('compression-fixture')
+      const url = 'https://retry-fixture.invalid/v1'
+      const model = 'summary-test'
+      const profile = { ...a.providers.emptyProfile(), url, model, protocol: 'anthropic' }
+      const note = '地点改为东仓，明天交货。'
+      const rounds = [[a.fixtures.user('u', '明天在东仓交货。'.repeat(600)), a.fixtures.assistant('a', '收到')]]
+      const delays = []
+      let calls = 0
+      let balanceCalls = 0
+      const originalFetch = window.fetch
+      const originalTimeout = window.setTimeout
+      window.setTimeout = (callback, duration, ...args) => {
+        if (duration === 7000 || duration === 6000) {
+          delays.push(duration)
+          return originalTimeout(callback, 0, ...args)
+        }
+        return originalTimeout(callback, duration, ...args)
+      }
+      const generate = () => a.compression.generateContextSummary(
+        { kind: 'custom', profile, model }, rounds, undefined, { start: 0, end: 1 },
+        new AbortController().signal, { sessionId: 'retry-summary', progress() {}, async record() {} },
+      )
+      let summary, balance
+      try {
+        window.fetch = async (address, init) => {
+          if (!String(address).startsWith(url)) return originalFetch(address, init)
+          calls++
+          if (calls === 1) return Response.json({}, { status: 429, headers: { 'Retry-After': '7' } })
+          if (calls === 2) return Response.json({}, { status: 503 })
+          return a.response(note)
+        }
+        summary = (await generate()).text
+        window.fetch = async (address, init) => {
+          if (!String(address).startsWith(url)) return originalFetch(address, init)
+          balanceCalls++
+          return Response.json({ error: { code: 'insufficient_quota', message: String(mock) } }, { status: 429 })
+        }
+        try {
+          await generate()
+        } catch (error) {
+          balance = a.compression.describeCompressionFailure(error).key
+        }
+      } finally {
+        window.fetch = originalFetch
+        window.setTimeout = originalTimeout
+      }
+      return { summary, calls, delays, balance, balanceCalls }
+    })
+    assert.match(result.summary, /东仓/)
+    assert.equal(result.calls, 3)
+    assert.deepEqual(result.delays, [7000, 6000])
+    assert.equal(result.balanceCalls, 1)
+    assert.equal(result.balance, 'compressionFailedBalance')
+  })
+
   await run(
     'compression uses the official GLM-5.3 reasoning controls for its selected protocol',
     async (page) => {

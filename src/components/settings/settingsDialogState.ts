@@ -25,6 +25,7 @@ export type SettingsPageId =
   | 'agents'
   | 'agentDetails'
   | 'agentTools'
+  | 'agentRuntime'
   | 'agentExtensions'
   | 'agentEdit'
   | 'appearance'
@@ -43,7 +44,7 @@ export type SettingsPageId =
 
 /** 设置目录中各页面所属的上一级。 */
 export const parentSettingsPage = (page: SettingsPageId): SettingsPageId => {
-  if (page === 'agentExtensions') {
+  if (page === 'agentExtensions' || page === 'agentRuntime') {
     return 'agentTools'
   }
   if (page === 'personaEdit') {
@@ -102,6 +103,7 @@ export const useSettingsDialog = create(() => ({
   page: 'home' as SettingsPageId,
   showTutorial: false,
   backToConversation: false,
+  installRuntimeOnOpen: false,
   providerModelTarget: undefined as ModelSelection | undefined,
 }))
 
@@ -115,13 +117,14 @@ useSettingsDialog.subscribe((current, previous) => {
 
 export const openSettings = (
   page: SettingsPageId = 'home',
-  { showTutorial = false, backToConversation = false, providerModelTarget }: {
+  { showTutorial = false, backToConversation = false, installRuntimeOnOpen = false, providerModelTarget }: {
     showTutorial?: boolean
     backToConversation?: boolean
+    installRuntimeOnOpen?: boolean
     providerModelTarget?: ModelSelection
   } = {}
 ) => useSettingsDialog.setState({
-  open: true, closing: false, page, showTutorial, backToConversation, providerModelTarget,
+  open: true, closing: false, page, showTutorial, backToConversation, installRuntimeOnOpen, providerModelTarget,
 })
 
 export const openProviderModelSettings = (target: ModelSelection) => {

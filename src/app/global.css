@@ -121,6 +121,15 @@ option {
   transform-origin: top left;
 }
 
+:root {
+  --fs-overlay-scale: 1;
+}
+@supports (zoom: 1) {
+  :root {
+    --fs-overlay-scale: var(--fs-ui-scale, 1);
+  }
+}
+
 body.dark {
   color-scheme: dark;
 }

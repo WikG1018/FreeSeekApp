@@ -14,6 +14,12 @@ export const describeKnownApiError = (
   code = ''
 ): TranslationMessage | undefined => {
   if (
+    /^(?:insufficient[_-](?:funds|balance|credits|quota)|billing_hard_limit_reached|credit_balance_too_low)$/i.test(code) ||
+    /\b(?:insufficient (?:funds|balance|credits)|(?:account|credit) balance (?:is )?too low)\b|余额不足/.test(message.toLowerCase())
+  ) {
+    return { key: 'replyInsufficientBalance' }
+  }
+  if (
     /\bcontent exists risk\b/i.test(message) ||
     /^(?:content_policy_violation|content_filter|safety_violation)$/i.test(code)
   ) {
@@ -85,7 +91,13 @@ export const describeKnownApiError = (
       message
     )
   ) {
-    return { key: 'replyContextTooLong', params: apiLimitCounts(message) }
+    const turn = apiSingleUserTurnCounts(message)
+    return {
+      key: 'replyContextTooLong',
+      params: turn
+        ? { requestedTokens: turn.requested, contextLimitTokens: turn.limit, singleUserTurnLimitTokens: turn.limit }
+        : apiLimitCounts(message),
+    }
   }
   if (/uploaded an (unsupported|invalid) image/i.test(message)) {
     return { key: 'apiImageUnsupported' }
@@ -94,6 +106,13 @@ export const describeKnownApiError = (
     return { key: 'apiImageTooLarge' }
   }
   return undefined
+}
+
+/** 仅识别单轮输入限制的固定句式。整段对话超限仍由通用上下文处理。 */
+export const apiSingleUserTurnCounts = (message: string) => {
+  const match = /\buser input too long,\s*([\d,]+) tokens? exceeds max (?:32768|32,768) tokens?\b/i.exec(message)
+  const requested = match ? Number(match[1].replaceAll(',', '')) : 0
+  return requested > 32768 && requested <= 10000000 ? { requested, limit: 32768 } : undefined
 }
 
 /** 只提取服务端固定错误句式中的有限 Token 计数，不输出原始报错/正文。 */

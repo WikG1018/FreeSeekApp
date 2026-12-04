@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { runAdaptiveCompressionCases } from './compression-adaptive-cases.mjs'
+import { runOfficialTurnCases } from './official-turn-cases.mjs'
 import { readCompressionInput } from './compression-payload.mjs'
 
 export const runCompressionCases = async (run) => {
@@ -247,7 +248,7 @@ export const runCompressionCases = async (run) => {
     }
   )
   await run(
-    'official document parsing caps input at 32k while the chat window still carries the local text',
+    'an official 32k single-turn rejection retries a DOCX as local text',
     async (page) => {
       const result = await page.evaluate(async () => {
         const a = window.__audit,
@@ -296,7 +297,7 @@ export const runCompressionCases = async (run) => {
           const document = blocks.find((part) => part.type === 'document')
           const inlined = blocks.find((part) => part.text?.startsWith('[Document:'))
           calls.push(document ? 'document' : inlined ? 'text' : 'none')
-          // 官方把文档解析成正文的那一步只要 32k，聊天窗口是 1M：报错不该让整轮失败。
+          // This endpoint rejected one user turn. Local text may fit without its file reference.
           if (document) {
             return Response.json(
               {
@@ -331,6 +332,7 @@ export const runCompressionCases = async (run) => {
       assert.ok(result.original > 0)
     }
   )
+  await runOfficialTurnCases(run)
   await run(
     'compression prompts once, estimates savings, and retains the result and consent across backup restore',
     async (page) => {
@@ -1848,7 +1850,11 @@ export const runCompressionCases = async (run) => {
         const refused = summary && text.includes('KEEP_VERBATIM')
         events.push(summary ? refused ? 'refused' : 'later-summary' : 'reply')
         if (summary && !refused && serverDown) {
-          await route.fulfill({ status: 503, json: { error: { message: 'Service is unavailable' } } })
+          await route.fulfill({
+            status: 503,
+            headers: { 'Retry-After': '60', 'Access-Control-Expose-Headers': 'Retry-After' },
+            json: { error: { message: 'Service is unavailable' } },
+          })
         } else if (!summary && serverDown) {
           await route.fulfill({ status: 400, json: { error: {
             code: 'context_length_exceeded', message: 'The current chat exceeds the context window.',

@@ -4,6 +4,7 @@ import { createId } from '../../utils/id.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { useProviders, validModel, type ModelSelection } from '../providers.js'
 import { thirdPartySearchKey, useSettings } from '../settings.js'
+import { useAgentExtensions } from '../tasks/extensions.js'
 import { automaticPreference, type AutoPreference } from './automaticRules.js'
 
 export const MEMORY_TEXT_LIMIT = 400
@@ -68,6 +69,7 @@ type Library = {
   enabled: boolean
   automatic: boolean
   automaticVersion?: 1 | 2
+  automaticExcludedProviders?: string[]
   memories: MemoryNote[]
   suggestions: MemorySuggestion[]
   activity: MemoryActivity[]
@@ -174,6 +176,10 @@ export const containsCredential = (text: string) => {
       text
     )
   ) {
+    return true
+  }
+  const mcpKey = useAgentExtensions.getState().mcp?.key.trim()
+  if (mcpKey && text.includes(mcpKey)) {
     return true
   }
   const settings = useSettings.getState()
@@ -534,10 +540,23 @@ export const allowsMemory = (grant: MemoryGrant, connection: string, sessionId: 
 export const usesAutomaticMemory = (library: Library) =>
   library.automaticVersion === 2 && library.enabled && library.automatic
 
+// The provider ID stays stable across edits to its address or key.
+export const setAutomaticMemoryProvider = (id: string, enabled: boolean) =>
+  change((current) => {
+    const excluded = new Set(current.automaticExcludedProviders ?? [])
+    if (enabled) {
+      excluded.delete(id)
+    } else {
+      excluded.add(id)
+    }
+    return { ...current, automaticExcludedProviders: [...excluded] }
+  })
+
 export const canSendMemory = (library: Library, connection: string, sessionId: string) =>
   library.enabled &&
-  (usesAutomaticMemory(library) ||
-    library.grants.some((grant) => allowsMemory(grant, connection, sessionId)))
+  (usesAutomaticMemory(library)
+    ? !library.automaticExcludedProviders?.includes(connection.split(':', 1)[0])
+    : library.grants.some((grant) => allowsMemory(grant, connection, sessionId)))
 
 export const allowMemory = (grant: MemoryGrant) =>
   change((current) => {

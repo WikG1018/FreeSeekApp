@@ -1127,6 +1127,13 @@ export const initUpdateChecker = (): void => {
     }
   })
 
+  window.addEventListener('offline', () => {
+    if (Capacitor.getPlatform() === 'android' && useUpdate.getState().status === 'downloading') {
+      void UpdateNative.cancel().catch((error) =>
+        logEvent('update', 'download.disconnect-failed', diagnosticError(error), 'warn'))
+    }
+  })
+
   // 常驻检查
   window.setInterval(() => run('periodic'), PERIODIC_INTERVAL)
 }

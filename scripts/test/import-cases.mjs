@@ -527,6 +527,39 @@ export const runImportCases = async ({ run }) => {
     assert.equal(await page.evaluate(async () => (await window.__audit.db.loadSession('valid-zero')).rootMessageId), '0')
   })
 
+  await run('legacy staging can only be discarded after confirmation of a verified active history', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      await a.seed([a.fixtures.session({ id: 'active-chat', title: '当前对话' })])
+      await a.db.addStagingSession(a.fixtures.session({ id: 'legacy-draft', title: '旧导入副本' }))
+      await new Promise((resolve, reject) => {
+        const opening = indexedDB.open('freeseek')
+        opening.onerror = () => reject(opening.error)
+        opening.onsuccess = () => {
+          const db = opening.result
+          const transaction = db.transaction('historyState', 'readwrite')
+          transaction.objectStore('historyState').delete('incompleteStaging')
+          transaction.oncomplete = () => { db.close(); resolve() }
+          transaction.onabort = () => { db.close(); reject(transaction.error) }
+        }
+      })
+      let errorKey
+      try {
+        await a.db.prepareHistoryMerge()
+      } catch (error) {
+        errorKey = error.key
+      }
+      const before = await a.db.getStorageSummary()
+      await a.db.prepareHistoryMerge(true)
+      const after = await a.db.getStorageSummary()
+      return {
+        errorKey, before: before.alternateSessionCount, after: after.alternateSessionCount,
+        title: (await a.db.loadSession('active-chat')).title,
+      }
+    })
+    assert.deepEqual(result, { errorKey: 'backupLegacyStaging', before: 1, after: 0, title: '当前对话' })
+  })
+
   await run(
     'a damaged chat list and interrupted import are recovered while empty backups preserve history',
     async (page) => {
@@ -941,6 +974,7 @@ export const runImportCases = async ({ run }) => {
             ],
             usage,
             usageHistory: [{ createdAt: Date.now(), usage, model: 'deepseek-flash' }],
+            ...(i === 0 && { timing: { elapsedMs: 78_000, generation: { tokens: 80, elapsedMs: 4_000 } } }),
           }),
         ]).flat()
         const session = a.branches.appendBranch(
@@ -1026,6 +1060,7 @@ export const runImportCases = async ({ run }) => {
           alternate: recovered.messages.at(-2).blocks.at(-1).text,
           inherited: recovered.inherited.messages[1].blocks[0].text,
           compression: recovered.compressionUsage[0].usage.output_tokens,
+          timing: recovered.messages[1].timing,
           extendedHeader: head.extendedContextSummaries.version === 1 &&
             head.extendedContextSummaries.contextSummary.text === ownText &&
             head.extendedContextSummaries.inherited.text === inheritedText &&
@@ -1053,6 +1088,7 @@ export const runImportCases = async ({ run }) => {
         alternate: 'Original answer 11999',
         inherited: 'Earlier output',
         compression: 80,
+        timing: { elapsedMs: 78_000, generation: { tokens: 80, elapsedMs: 4_000 } },
         extendedHeader: true,
         ownSummary: true,
         recoveredSupplement: true,

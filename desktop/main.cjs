@@ -4,12 +4,12 @@ const { pathToFileURL } = require('node:url')
 const { registerWindowsUpdates } = require('./updates.cjs')
 const { registerOutputShare } = require('./share.cjs')
 const { registerOfficePreview } = require('./officePreview.cjs')
-const { registerAgentHost } = require('./agentHost.cjs')
 const { registerPublicWeb } = require('./publicWeb.cjs')
 const { createDesktopDiagnostics } = require('./diagnostics.cjs')
 
 const SCHEME = 'freeseek'
 const HOME = 'freeseek://app/'
+const goalSmoke = !app.isPackaged && process.env.FREESEEK_GOAL_SMOKE === '1'
 const assets = path.join(__dirname, '..', 'dist')
 const allowedAssets =
   /^(?:index\.html|startup-mark\.png|web-version\.json|LICENSE|static\/[\w./~-]+)$/
@@ -76,6 +76,8 @@ const requestProvider = async (request, address) => {
         'transfer-encoding',
         'upgrade',
         'x-freeseek-network',
+        'x-freeseek-request-id',
+        'x-freeseek-transport-error',
       ].includes(header)
     ) {
       headers.delete(header)
@@ -91,15 +93,25 @@ const requestProvider = async (request, address) => {
       ...(request.body ? { body: request.body, duplex: 'half' } : {}),
     })
     const forwarded = new Headers()
-    for (const field of ['content-type', 'x-ds-request-id', 'x-request-id', 'request-id']) {
+    for (const field of [
+      'content-type', 'x-ds-request-id', 'x-request-id', 'request-id', 'mcp-session-id', 'retry-after',
+    ]) {
       const value = response.headers.get(field)
       if (value) {
         forwarded.set(field, value)
       }
     }
     return new Response(response.body, { status: response.status, headers: forwarded })
-  } catch {
-    return new Response(null, { status: 502 })
+  } catch (error) {
+    const code =
+      /^(?:net::)?(ERR_[A-Z0-9_]{1,64})$/.exec(error?.message)?.[1] ??
+      (['ENOENT', 'EACCES', 'EPERM', 'EBUSY'].includes(error?.code) ? error.code : 'UNKNOWN')
+    const requestId = request.headers.get('x-freeseek-request-id') ?? ''
+    if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(requestId)) {
+      diagnostics.record('desktop.provider-network-failed', { requestId, code }, 'warn')
+    }
+    // This header belongs to the bridge. The upstream response headers are allowlisted above.
+    return new Response(null, { status: 502, headers: { 'x-freeseek-transport-error': code } })
   }
 }
 
@@ -134,6 +146,7 @@ const createWindow = () => {
     icon: path.join(assets, 'startup-mark.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      additionalArguments: goalSmoke ? ['--freeseek-goal-smoke'] : [],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -204,10 +217,13 @@ if (app.requestSingleInstanceLock()) {
       registerOutputShare(isMainFrame)
       registerOfficePreview(isMainFrame)
       registerPublicWeb(isMainFrame)
-      agentHost = registerAgentHost(isMainFrame, () => {
-        if (!mainWindow) createWindow()
-        showMainWindow()
-      })
+      if (goalSmoke) {
+        const { registerAgentHost } = require('./agentHost.cjs')
+        agentHost = registerAgentHost(isMainFrame, () => {
+          if (!mainWindow) createWindow()
+          showMainWindow()
+        })
+      }
       createWindow()
     })
     .catch(() => {

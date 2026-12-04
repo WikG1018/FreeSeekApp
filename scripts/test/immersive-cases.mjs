@@ -552,7 +552,7 @@ export const runImmersiveCases = async ({ run }) => {
         providerId
       )
       await panel.getByText('当前模型未设置上下文上限。', { exact: true }).waitFor()
-      assert.equal(await ring.getAttribute('aria-label'), '上下文使用')
+      assert.equal(await ring.getAttribute('aria-label'), '当前模型未设置上下文上限。')
       assert.equal(await ring.getAttribute('data-level'), null)
       await panel.getByRole('button', { name: '关闭', exact: true }).click()
       await panel.waitFor({ state: 'hidden' })

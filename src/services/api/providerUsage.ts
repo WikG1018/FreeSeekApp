@@ -6,6 +6,19 @@ const record = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {}
 
+/** Model identity as returned by the service for the specific request. */
+export const providerResponseModel = (protocol: ProviderProfile['protocol'], response: Record<string, unknown>) => {
+  const value = protocol === 'gemini'
+    ? response.modelVersion ?? response.model
+    : protocol === 'responses'
+      ? record(response.response).model ?? response.model
+      : record(response.message).model ?? response.model
+  return typeof value === 'string' && value.length <= 200 && value.trim() &&
+    Array.from(value).every((char) => char.charCodeAt(0) >= 32)
+    ? value.trim()
+    : undefined
+}
+
 const hasCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 const count = (value: unknown) => (hasCount(value) ? value : 0)

@@ -1,6 +1,7 @@
 import { readMessageEvent } from '../../api/parseEvent.js'
 import type { MessageUsage } from '../../api/types.js'
 import type { FileAttachment, Message, ReplyBlock, Session } from '../types.js'
+import { readReplyTiming } from '../replyTiming.js'
 import {
   MAX_ROLE_ALIASES,
   MAX_ROLE_NAME,
@@ -20,6 +21,8 @@ import {
   goalBudgets,
   isAgentBudgetMinutes,
   isAgentRunMode,
+  taskQuestion,
+  TASK_ANSWER_LIMIT,
   type AgentTaskRun,
 } from '../../tasks/runState.js'
 import {
@@ -32,6 +35,7 @@ import {
 import type { TaskProgress, TaskPlanStep, TaskStep } from '../../tasks/tools.js'
 import { taskFileKind, taskFileMime } from '../../tasks/artifacts.js'
 import { validateProject } from '../../tasks/projectFiles.js'
+import { validOfficeReceipt } from '../../tasks/officeReceipt.js'
 import { isTaskWebError, publicWebUrl } from '../../tasks/publicWeb.js'
 
 const invalid = (): never => fail('backupIncomplete')
@@ -119,6 +123,8 @@ const agentReasons = [
   'source-failed',
   'waiting-browser',
   'waiting-foreground',
+  'waiting-runtime',
+  'runtime-interrupted',
   'criteria-unmet',
   'no-progress',
   'interrupted',
@@ -155,8 +161,21 @@ const readAgentRun = (value: unknown): AgentTaskRun => {
   }
   const live = status === 'running' || status === 'planning'
   const question = optional(raw.question, string)
+  const pendingQuestion = optional(raw.pendingQuestion, (value) => {
+    const item = record(value)
+    return taskQuestion(id(item.id), item) ?? invalid()
+  })
+  const answers = optional(raw.answers, (value) => {
+    if (!Array.isArray(value) || value.length > 32) {return invalid()}
+    return value.map((entry) => {
+      const item = record(entry)
+      const question = string(item.question), answer = string(item.answer)
+      if (!answer.trim() || answer.length > TASK_ANSWER_LIMIT || !question.trim() || question.length > 400) {return invalid()}
+      return { id: id(item.id), question, answer }
+    })
+  })
   if (
-    status === 'awaiting-input' &&
+    status === 'awaiting-input' && !pendingQuestion &&
     (raw.mode !== 'plan' || !question?.trim() || question.length > 400)
   ) {
     return invalid()
@@ -174,6 +193,8 @@ const readAgentRun = (value: unknown): AgentTaskRun => {
     revision,
     approvedRevision: approved,
     question: question?.slice(0, 400),
+    pendingQuestion: status === 'awaiting-input' ? pendingQuestion : undefined,
+    answers,
     criteria,
     met,
     budgetMinutes: raw.budgetMinutes,
@@ -349,6 +370,7 @@ const taskProgress = (value: unknown): TaskProgress => {
         kind !== 'browser' &&
         kind !== 'tool' &&
         kind !== 'plan' &&
+        kind !== 'clarification' &&
         kind !== 'files' &&
         kind !== 'verification' &&
         kind !== 'calculate' &&
@@ -378,6 +400,8 @@ const taskProgress = (value: unknown): TaskProgress => {
       detail: optional(step.detail, string)?.slice(0, 200),
       output: optional(step.output, string)?.slice(0, 8_000),
       assertions: optional(step.assertions, number),
+      language: step.language === 'node' ? 'node' as const : step.language === 'python' ? 'python' as const : undefined,
+      projectHash: typeof step.projectHash === 'string' && /^[a-f0-9]{64}$/.test(step.projectHash) ? step.projectHash : undefined,
       elapsedMs: optional(step.elapsedMs, number),
       retryAt: optional(step.retryAt, number),
       evidence:
@@ -413,6 +437,7 @@ const taskProgress = (value: unknown): TaskProgress => {
     return {
       ...file,
       sizeMm,
+      ...(validOfficeReceipt(raw.officeReceipt) && { officeReceipt: raw.officeReceipt, officeImported: true }),
       createdAt: optional(raw.createdAt, number),
       sha256:
         typeof raw.sha256 === 'string' && /^[a-f0-9]{64}$/.test(raw.sha256)
@@ -428,13 +453,27 @@ const taskProgress = (value: unknown): TaskProgress => {
   ) {
     return invalid()
   }
+  const run = optional(raw.run, readAgentRun)
+  if (run && raw.pendingRuntime) {
+    run.status='blocked'
+    run.reason='checkpoint-missing'
+    run.background=false
+  }
   return {
     plan,
     steps,
     artifacts,
+    usedPackages: optional(raw.usedPackages, value => {
+      if (!Array.isArray(value) || value.length>12) { return invalid() }
+      return value.map(entry=>{
+        const p=record(entry), name=string(p.name), sha256=string(p.sha256)
+        if (!/^[\w.+-]{1,160}\.(whl|tgz)$/i.test(name) || !/^[a-f0-9]{64}$/.test(sha256)) { return invalid() }
+        return {fileId:id(p.fileId),name,sha256}
+      })
+    }),
     warning: raw.warning,
-    run: optional(raw.run, readAgentRun),
-    readCheckpoint: readTaskCheckpoint(raw.readCheckpoint),
+    run,
+    readCheckpoint: run?.status === 'completed' ? undefined : readTaskCheckpoint(raw.readCheckpoint),
     workspaceId: optional(raw.workspaceId, id),
     project: optional(raw.project, (value) => {
       try {
@@ -635,6 +674,7 @@ const message = (value: unknown): Message => {
             explanation: null,
           },
         }),
+    timing: readReplyTiming(item.timing),
     usage: optional(item.usage, usage),
     usageHistory: optional(item.usageHistory, (value) =>
       list(value, (raw) => {
@@ -643,6 +683,8 @@ const message = (value: unknown): Message => {
           createdAt: number(entry.createdAt),
           usage: usage(entry.usage),
           model: optional(entry.model, (value) => (validModel(value) ? value : invalid())),
+          providerId: entry.providerId === null ? null : optional(entry.providerId, id),
+          requestedModel: optional(entry.requestedModel, (value) => (validModel(value) ? value : invalid())),
         }
       })
     ),
@@ -915,6 +957,7 @@ export const readNativeSession = (value: unknown): Session => {
           createdAt: number(entry.createdAt),
           model: validModel(entry.model) ? entry.model : invalid(),
           connection: { providerId, revision: optional(ref.revision, id) },
+          ...(entry.source === 'memory' && { source: 'memory' as const }),
           ...(entry.requestId !== undefined && { requestId: id(entry.requestId) }),
           ...(entry.phase !== undefined && {
             phase: entry.phase === 'leaf' || entry.phase === 'merge' ? entry.phase : invalid(),

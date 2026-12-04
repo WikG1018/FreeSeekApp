@@ -19,7 +19,7 @@ import {
 } from '../components/settings/settingsDialogState.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Capacitor,
   registerPlugin,
@@ -77,6 +77,7 @@ import { hasChatConnection } from '../services/providers.js'
 import { bindEdgeFeedback } from './edgeFeedback.js'
 import { ChatSaveNotice } from './ChatSaveNotice.js'
 import {
+  HistoryVaultExport,
   HistoryVaultOutcome,
   HistoryVaultRestore,
   type HistoryVaultResult,
@@ -90,6 +91,14 @@ const FontScale = registerPlugin<{ setFontScale(options: { scale: number }): Pro
 const Appearance = registerPlugin<{ setTheme(options: { dark: boolean }): Promise<void> }>(
   'Appearance'
 )
+
+const StableSider = memo(Sider)
+const ActiveConversation = ({ id, streaming, siderCollapsed }: {
+  id: string; streaming: boolean; siderCollapsed: boolean
+}) => {
+  const session = useChatStore((state) => state.sessionCache[id])
+  return session ? <SessionView session={session} streaming={streaming} siderCollapsed={siderCollapsed} /> : null
+}
 
 export const App = () => {
   const t = useTranslate()
@@ -133,7 +142,7 @@ export const App = () => {
   }, [roleVoiceIntro])
   const [donationOpen, setDonationOpen] = useState(false)
   const [donationFullscreen, setDonationFullscreen] = useState(false)
-  const openDonation = () => setDonationOpen(true)
+  const openDonation = useCallback(() => setDonationOpen(true), [])
   const milestone = useScreenTimeMilestones((state) => state.playing)
   const initError = useChatStore((state) => state.initError)
   const historyUpgradeBlocked = useChatStore((state) => state.historyUpgradeBlocked)
@@ -145,10 +154,10 @@ export const App = () => {
   const canUseVault = historyVaultAvailable()
   const saveError = useChatStore((state) => Object.keys(state.sessionSaveErrors).length > 0)
   const importingHistory = useChatStore((state) => state.importingHistory)
-  const session = useChatStore((state) =>
+  const loadedChatId = useChatStore((state) =>
     state.activeId !== null && Object.hasOwn(state.sessionCache, state.activeId)
-      ? state.sessionCache[state.activeId]
-      : undefined
+      ? state.activeId
+      : null
   )
   const sessionLoadError = useChatStore((state) =>
     state.activeId === null ? false : state.sessionLoadErrors[state.activeId] === true
@@ -180,7 +189,7 @@ export const App = () => {
     !donationOpen &&
     !onboarding &&
     roleVoiceIntro !== 'open'
-      ? (session?.id ?? null)
+      ? loadedChatId
       : null
 
   useLayoutEffect(() => setScreenTimeChat(visibleChat), [visibleChat])
@@ -235,7 +244,7 @@ export const App = () => {
   const canOpenRoleVoiceIntro =
     roleVoiceIntro === 'pending' &&
     ready &&
-    (activeId === null || !!session) &&
+    (activeId === null || loadedChatId !== null) &&
     !onboarding &&
     !importingHistory &&
     !sessionLoadError &&
@@ -389,13 +398,13 @@ export const App = () => {
             onDonate={openDonation}
           />
         ) : siderCollapsed ? null : (
-          <Sider listPosition={siderListPosition} donationOpen={donationOpen} onDonate={openDonation} />
+          <StableSider listPosition={siderListPosition} donationOpen={donationOpen} onDonate={openDonation} />
         )}
         <main className={styles.main} aria-hidden={siderOpen || undefined}>
           {saveError && <ChatSaveNotice />}
           <div className={styles.content}>
             {siderCollapsed ? <CollapsedSider /> : null}
-            {!ready || (activeId !== null && !session) ? (
+            {!ready || (activeId !== null && loadedChatId === null) ? (
               <div className={styles.loadingView}>
                 {isMobile ? <MobileHeader /> : null}
                 <div className={styles.loadingState} role="status" aria-live="polite">
@@ -468,14 +477,13 @@ export const App = () => {
                       {t('historyStartWithoutRestore')}
                     </Button>
                   )}
+                  {!ready && initError && canUseVault && (
+                    <HistoryVaultExport disabled={importingHistory || restoringVault} />
+                  )}
                 </div>
               </div>
-            ) : session ? (
-              <SessionView
-                session={session}
-                streaming={streaming}
-                siderCollapsed={siderCollapsed}
-              />
+            ) : loadedChatId !== null ? (
+              <ActiveConversation id={loadedChatId} streaming={streaming} siderCollapsed={siderCollapsed} />
             ) : (
               <Welcome
                 motionActive={

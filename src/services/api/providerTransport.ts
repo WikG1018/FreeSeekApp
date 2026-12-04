@@ -4,6 +4,8 @@ import { abortReason } from '../../utils/abort.js'
 import { fetchApiRequest } from './windowsTransport.js'
 import { ApiError } from './errorTypes.js'
 
+export const PROVIDER_JSON_TIMEOUT_MS = 300_000
+
 const Native = registerPlugin<{
   start(options: {
     id: string
@@ -12,7 +14,8 @@ const Native = registerPlugin<{
     method: string
     headers: Record<string, string>
     body?: string
-  }): Promise<{ status: number; contentType: string; mcpSessionId?: string }>
+    waitForJson?: boolean
+  }): Promise<{ status: number; contentType: string; mcpSessionId?: string; retryAfter?: string }>
   read(options: { id: string }): Promise<{ data: string } | { done: true }>
   cancel(options: { id: string }): Promise<void>
   requestLocalNetwork(): Promise<{ granted: boolean }>
@@ -33,7 +36,7 @@ const nativeBodyFailure = (error: unknown) => {
 /** Android keeps receiving in native code and WebView pulls the bytes when it can run. */
 export const providerFetch = async (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal },
+  init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal; waitForJson?: boolean },
   requestId?: string,
   allowPermission = true
 ): Promise<Response> => {
@@ -102,6 +105,7 @@ export const providerFetch = async (
       method: init.method,
       headers: init.headers,
       body: init.body,
+      waitForJson: init.waitForJson,
     })
     init.signal.throwIfAborted()
     const noBody = [101, 204, 205, 304].includes(response.status)
@@ -110,6 +114,7 @@ export const providerFetch = async (
       headers: {
         'Content-Type': response.contentType,
         ...(response.mcpSessionId && { 'Mcp-Session-Id': response.mcpSessionId }),
+        ...(response.retryAfter && { 'Retry-After': response.retryAfter }),
       },
     })
     if (noBody) {

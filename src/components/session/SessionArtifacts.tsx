@@ -3,7 +3,9 @@ import { useTranslate, type TranslationMessage } from '../../i18n/index.js'
 import { addDraftFiles } from '../../services/chat/drafts.js'
 import { useProviders } from '../../services/providers.js'
 import { showToast } from '../base/toastState.js'
-import { loadBackupFile } from '../../services/chat/store.js'
+import { loadBackupFile, useChatStore } from '../../services/chat/store.js'
+import { fileDigest, validOfficeReceipt, type OfficeSource } from '../../services/tasks/officeReceipt.js'
+import { allSessionMessages } from '../../services/chat/sessionData.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { saveBackup } from '../../services/saveBackup.js'
 import { useSettings } from '../../services/settings.js'
@@ -70,11 +72,15 @@ export const ArtifactPreview = ({
   sessionId,
   back,
   close,
+  location,
+  showEvidence = false,
 }: {
   file: SessionArtifact
   sessionId: string
   back?: () => void
   close: () => void
+  location?: OfficeSource
+  showEvidence?: boolean
 }) => {
   const t = useTranslate()
   const [revision, setRevision] = useState(0)
@@ -84,6 +90,28 @@ export const ArtifactPreview = ({
   const [textOnly, setTextOnly] = useState(false)
   const hasTextMode = taskFileKind(file.name) === 'docx'
   const [readError, setReadError] = useState<TranslationMessage['key']>()
+  const [original, setOriginal] = useState<{ file: SessionArtifact; location: OfficeSource }>()
+  const [verifiedOutput, setVerifiedOutput] = useState(false)
+  const receipt = validOfficeReceipt(file.officeReceipt) && verifiedOutput ? file.officeReceipt : undefined
+  const evidencePanel = useOptionPanel(t('agentCheckEvidence'), { kind: 'details', align: 'end', initiallyOpen: showEvidence })
+  const showOriginal = (source: OfficeSource) => {
+    const session = useChatStore.getState().sessionCache[sessionId]
+    const messages = session && allSessionMessages(session)
+    const tree = new Map(messages?.map((m, i) => [m.id, { m, parent: m.parentId === undefined ? messages[i-1]?.id : m.parentId }]))
+    let node = [...tree.values()].find(({ m }) => m.role === 'assistant' && m.task?.artifacts.some(a => a.id === file.id))
+    const visited = new Set<string>()
+    while (node && !visited.has(node.m.id)) {
+      visited.add(node.m.id)
+      const input = node.m.role === 'user' && node.m.files.find(f => f.id === source.fileId && f.name === source.name)
+      if (input) {
+        evidencePanel.close()
+        setOriginal({ file: { ...input, createdAt: node.m.createdAt }, location: source })
+        return
+      }
+      node = node.parent ? tree.get(node.parent) : undefined
+    }
+    setNotice({ key: 'agentOriginalFileUnavailable', error: true })
+  }
   const [pending, setPending] = useState<'save' | 'share' | 'open'>()
   const lock = useRef(false)
   const [notice, setNotice] = useState<TranslationMessage & { error?: boolean }>()
@@ -103,6 +131,7 @@ export const ArtifactPreview = ({
     const { signal } = controller
     let closeDocument: (() => void) | undefined
     setPreview(undefined)
+    setVerifiedOutput(false)
     setReadError(undefined)
     setLoading(true)
     void (async () => {
@@ -114,6 +143,13 @@ export const ArtifactPreview = ({
           throw new Error('Task file is missing')
         }
         hasFile = true
+        if (location && await fileDigest(next) !== location.sha256) {throw new Error('Source fingerprint changed')}
+        if (validOfficeReceipt(file.officeReceipt) && file.sha256 &&
+            file.officeReceipt.outputs[taskFileKind(file.name) as keyof typeof file.officeReceipt.outputs] === file.sha256) {
+          const intact = await fileDigest(next) === file.sha256
+          signal.throwIfAborted()
+          setVerifiedOutput(intact)
+        }
         setBlob(next)
         const { readArtifact } = await import('../../services/tasks/preview.js')
         const value = await readArtifact(file, next, signal, textOnly)
@@ -155,7 +191,7 @@ export const ArtifactPreview = ({
       controller.abort()
       closeDocument?.()
     }
-  }, [file, revision, textOnly])
+  }, [file, revision, textOnly, location])
 
   const act = async (action: 'save' | 'share' | 'open') => {
     if (!blob || lock.current) {
@@ -223,13 +259,13 @@ export const ArtifactPreview = ({
           : notice && t(notice.key, notice.params)
 
   return (
-    <Modal
+    <><Modal
       title={
         <div className={styles.readerHeader}>
           <button
             type="button"
             className={styles.readerBack}
-            aria-label={t(back ? 'taskFileBack' : 'agentFileBackChat')}
+            aria-label={t(location ? 'agentBackToReport' : back ? 'taskFileBack' : 'agentFileBackChat')}
             disabled={!!pending}
             onClick={closeTopModal}
           >
@@ -294,6 +330,21 @@ export const ArtifactPreview = ({
         </div>
       }
     >
+      {receipt && (
+        <div className={styles.evidenceControl}>
+          <button type="button" className={styles.evidenceLink} ref={evidencePanel.anchorRef} {...evidencePanel.trigger}>{t('agentCheckEvidence')}</button>
+          {evidencePanel.render(<div className={styles.evidenceBody}>
+            <strong>{t(receipt.basis === 'gross' ? 'agentGrossDifference' : 'agentNetDifference')}</strong>
+            <b>{new Intl.NumberFormat(undefined, { style: 'currency', currency: receipt.currency, signDisplay: 'exceptZero' }).format(receipt.differenceCents / 100)}</b>
+            {receipt.sources.map(s => <button type="button" data-panel-item="" key={s.fileId}
+              className={optionStyles.option} onClick={() => showOriginal(s)}>
+              <span className={optionStyles.copy}><span>{s.name}</span><small>{s.sheet} · {s.cell}</small></span>
+              <span>{(s.cents / 100).toLocaleString()} ›</span>
+            </button>)}
+            <small>{t(receipt.sources.every(s => s.controlVerified) ? 'agentOfficeTotalRows' : 'agentOfficeRows', { a: receipt.sources[0].rows, b: receipt.sources[1].rows, issues: receipt.unresolved })}</small>
+          </div>)}
+        </div>
+      )}
       {actions.render(
         <>
           <button
@@ -336,7 +387,7 @@ export const ArtifactPreview = ({
         </>
       )}
       {preview ? (
-        <ArtifactReader value={preview} fileId={file.id} fileName={file.name} />
+        <ArtifactReader value={preview} fileId={file.id} fileName={file.name} location={location} />
       ) : loading ? (
         <p className={styles.feedback} role="status">
           {t('taskFileLoading')}
@@ -366,6 +417,9 @@ export const ArtifactPreview = ({
         )
       )}
     </Modal>
+    {original && <ArtifactPreview key={original.file.id} sessionId={sessionId} file={original.file} location={original.location}
+      back={() => { setOriginal(undefined); evidencePanel.show() }} close={() => setOriginal(undefined)} />}
+    </>
   )
 }
 
@@ -383,6 +437,7 @@ export const SessionArtifactsButton = ({
     focusFirst: false,
   })
   const [selected, setSelected] = useState<SessionArtifact>()
+  const [showEvidence, setShowEvidence] = useState(false)
   const [query, setQuery] = useState('')
   const listRef = useRef<HTMLDivElement>(null)
   const restore = useRef<{ id: string; scrollTop: number }>()
@@ -471,6 +526,7 @@ export const SessionArtifactsButton = ({
                             scrollTop: listRef.current?.scrollTop ?? 0,
                           }
                           panel.close()
+                          setShowEvidence(false)
                           setSelected(file)
                         }}
                       >
@@ -491,12 +547,18 @@ export const SessionArtifactsButton = ({
                 </p>
               )}
             </div>
+            {results.some(f => validOfficeReceipt(f.officeReceipt)) && <button type="button" className={styles.evidenceLink}
+              data-panel-item="" onClick={() => {
+                const report = results.find(f => validOfficeReceipt(f.officeReceipt))
+                if (report) { restore.current = { id: report.id, scrollTop: listRef.current?.scrollTop ?? 0 }; setShowEvidence(true); panel.close(); setSelected(report) }
+              }}>{t('agentCheckEvidence')}</button>}
           </>
         )}
       {selected && (
         <ArtifactPreview
           key={selected.id}
           file={selected}
+          showEvidence={showEvidence}
           sessionId={sessionId}
           back={() => {
             setSelected(undefined)

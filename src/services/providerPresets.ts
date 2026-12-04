@@ -12,6 +12,8 @@ export type ProviderAccess = {
   docs: string
   streamUsage?: boolean
   completionTokens?: boolean
+  fixedEndpoint?: boolean
+  models?: readonly string[]
 }
 export type ProviderPreset = {
   id: string
@@ -82,7 +84,22 @@ export const isOfficialGlm53 = (address: string, model: string, protocol: Provid
   }
 }
 
+export const DEEPSEEK_MODELS = ['deepseek-flash', 'deepseek-v4-pro'] as const
+
 export const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    region: 'domestic',
+    access: [
+      {
+        ...api('https://api.deepseek.com', 'https://platform.deepseek.com/api_keys'),
+        fixedEndpoint: true,
+        models: DEEPSEEK_MODELS,
+        streamUsage: true,
+      },
+    ],
+  },
   {
     id: 'xiaomimimo',
     name: '小米 MiMo',

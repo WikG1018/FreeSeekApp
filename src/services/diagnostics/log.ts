@@ -508,6 +508,7 @@ export const readDiagnosticLogs = async (): Promise<{
 }
 
 export const initDiagnostics = () => {
+  let loggedLayoutWarning = false
   logEvent('app', 'started', {
     online: navigator.onLine,
     language: navigator.language,
@@ -533,7 +534,25 @@ export const initDiagnostics = () => {
         )
         return
       }
-      logEvent('ui', 'uncaught-error', diagnosticError(event.error), 'error')
+      const duringStartup = document.documentElement.hasAttribute('data-fs-starting')
+      if (window.__FreeSeekStartup?.isLayoutWarning?.(event)) {
+        if (!loggedLayoutWarning) {
+          loggedLayoutWarning = true
+          logEvent('ui', 'layout.resize-deferred', { duringStartup }, 'warn')
+        }
+        return
+      }
+      const details = diagnosticError(event.error)
+      if (!event.error) {
+        details.reason = event.message === 'Script error.' ? 'script-error' : 'window-error-event'
+        details.frames = safeFrames([`${event.filename}:${event.lineno}:${event.colno}`])
+      }
+      logEvent(
+        'ui',
+        'uncaught-error',
+        { ...details, duringStartup, line: event.lineno, column: event.colno },
+        'error'
+      )
     },
     true
   )

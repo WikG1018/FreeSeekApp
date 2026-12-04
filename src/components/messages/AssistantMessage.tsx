@@ -1,8 +1,8 @@
 import { useTranslate } from '../../i18n/index.js'
 import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
 import clsx from 'clsx'
-import { memo, useRef, useState } from 'react'
-import { IconBranchOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
+import { memo, useRef, useState, type MouseEvent } from 'react'
+import { IconBranchOutline16, IconEllipsisOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
 import { contextReplyWasRejected, describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { canBranchFromReply } from '../../services/chat/forkConversation.js'
@@ -61,6 +61,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   onSelectVersion,
   onPlanReply,
   onBranchReply,
+  onMessageActions,
 }: {
   sessionId: string
   message: AssistantMessageType
@@ -72,6 +73,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   onSelectVersion: SelectMessageVersion
   onPlanReply: () => void
   onBranchReply: (messageId: string) => void
+  onMessageActions?: (event: MouseEvent<HTMLElement>) => void
 }) {
   const t = useTranslate()
   const sessionAgent = useChatStore((state) => state.sessionCache[sessionId]?.mode === 'agent')
@@ -146,6 +148,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       {answer ? (
         <ExpandableContent
           text={answer.markdown}
+          messageBody
           streaming={streaming}
           render={(content) => (
             <Markdown
@@ -229,12 +232,21 @@ export const AssistantMessage = memo(function AssistantMessage({
                 <button
                   type="button"
                   className={styles.noticeAction}
-                  onClick={() => openSettings('account')}
+                  onClick={() => openSettings(message.connection && message.connection.providerId !== 'deepseek'
+                    ? 'providers' : 'account')}
                 >
                   {t('changeApiKey')}
                 </button>
               </>
             ) : null}
+            {notice.action === 'openCodeConsole' && (
+              <>
+                {' '}
+                <a className={styles.noticeAction} href="https://opencode.ai/console" target="_blank" rel="noreferrer">
+                  {t('providerOpenCodeConsole')}
+                </a>
+              </>
+            )}
             {notice.action === 'topUp' ? (
               <>
                 {' '}
@@ -305,7 +317,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 )}
               </div>
             )}
-            {(rejectedContext || compressionRefused) && (
+            {notice.action && (rejectedContext || compressionRefused) && (
               <div className={styles.compressionEstimate}>
                 {t(compressionRefused ? 'compressionRefusalKeepHint' : 'compressionRecentHint')}
               </div>
@@ -342,35 +354,45 @@ export const AssistantMessage = memo(function AssistantMessage({
               </span>
             </button>
           ) : null}
-          <MessageUsage message={message} />
-          <div
-            className={clsx(styles.actions, (isLast || playback !== 'idle') && styles.alwaysShow)}
-          >
-            {playback === 'loading' && !roleSpeaking ? (
-              <span className={styles.speakingRole} role="status">
-                {t('ttsPreparing')}
-              </span>
-            ) : null}
-            {copyText ? <CopyButton text={copyText} /> : null}
-            {responseText && !refused && !hasRoleSpeech ? (
-              <ReadAloudButton message={message} text={responseText} sessionId={sessionId} />
-            ) : null}
-            {canBranchFromReply(message) && (
+          <MessageUsage message={message}>
+            <div
+              className={clsx(styles.actions, (isLast || playback !== 'idle') && styles.alwaysShow)}
+            >
+              {playback === 'loading' && !roleSpeaking ? (
+                <span className={styles.speakingRole} role="status">
+                  {t('ttsPreparing')}
+                </span>
+              ) : null}
+              {copyText ? <CopyButton text={copyText} /> : null}
+              {responseText && !refused && !hasRoleSpeech ? (
+                <ReadAloudButton message={message} text={responseText} sessionId={sessionId} />
+              ) : null}
+              {canBranchFromReply(message) && (
+                <IconButton
+                  icon={<IconBranchOutline16 />}
+                  tooltip={t('branchFromReply')}
+                  tooltipPlacement="bottom"
+                  onClick={() => onBranchReply(message.id)}
+                />
+              )}
               <IconButton
-                icon={<IconBranchOutline16 />}
-                tooltip={t('branchFromReply')}
+                icon={<IconRefreshOutline16 />}
+                tooltip={t('regenerate')}
                 tooltipPlacement="bottom"
-                onClick={() => onBranchReply(message.id)}
+                disabled={busy || refused}
+                onClick={() => void regenerateReply(sessionId, message.id)}
               />
-            )}
-            <IconButton
-              icon={<IconRefreshOutline16 />}
-              tooltip={t('regenerate')}
-              tooltipPlacement="bottom"
-              disabled={busy || refused}
-              onClick={() => void regenerateReply(sessionId, message.id)}
-            />
-          </div>
+              {answer && onMessageActions && (
+                <IconButton
+                  icon={<IconEllipsisOutline16 />}
+                  tooltip={t('messageActions')}
+                  tooltipPlacement="bottom"
+                  aria-haspopup="dialog"
+                  onClick={onMessageActions}
+                />
+              )}
+            </div>
+          </MessageUsage>
           {isLast && !message.task?.run && canContinueReply(message) ? (
             <Button
               variant="outlined"

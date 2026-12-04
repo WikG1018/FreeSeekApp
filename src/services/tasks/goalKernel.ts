@@ -1,4 +1,4 @@
-import { verifyCriterion } from './verification.js'
+import { criterionOutcome } from './verification.js'
 import { analyzeTableData, calculate } from './dataOperations.js'
 import {
   announceClientTools,
@@ -11,12 +11,14 @@ import type { SearchOutput, ToolDefinition } from '../api/searchTool.js'
 import type { ProviderProfile } from '../providers.js'
 import { makeTaskFileBytes, type TaskFileKind } from './artifacts.js'
 import { excerptEvidence, textExcerpt, textPosition } from './readerRange.js'
-import { taskRequestLimit, type AgentTaskRun } from './runState.js'
+import { recordTaskAnswer, taskQuestion, taskRequestLimit, type AgentTaskRun } from './runState.js'
 import type { TaskReadResult } from './evidence.js'
 import type { TaskArtifact, TaskPlanStep, TaskStep } from './tools.js'
 import { foregroundTools } from './creatorTools.js'
-import { addCacheCounts, normalizeProviderUsage } from '../api/providerUsage.js'
-import type { CacheCounts, MessageUsage } from '../api/types.js'
+import { addCacheCounts, normalizeProviderUsage, providerResponseModel } from '../api/providerUsage.js'
+import type { CacheCounts } from '../api/types.js'
+import { addGenerationTiming, generationTiming } from '../chat/replyTiming.js'
+import type { GenerationTiming, ReplyUsageEntry } from '../chat/types.js'
 
 type Json = Record<string, unknown>
 type Protocol = ProviderProfile['protocol']
@@ -24,6 +26,8 @@ type Protocol = ProviderProfile['protocol']
 export type GoalInput = {
   run: AgentTaskRun
   protocol: Protocol
+  providerId?: string
+  requestedModel?: string
   body: Json
   definitions: ToolDefinition[]
   links: string[]
@@ -49,6 +53,7 @@ type Observation = {
   url?: string
   nextPage?: string
   downloadedBytes?: number
+  outputDurationMs?: number
   truncated?: boolean
   retryAt?: number
   confirmed?: boolean
@@ -57,7 +62,7 @@ type Observation = {
 type Pending = {
   token: string
   step?: TaskStep
-  operation: 'model' | 'source' | 'pin' | 'write' | 'foreground'
+  operation: 'model' | 'source' | 'pin' | 'write' | 'foreground' | 'question'
   tool?: string
   source?: string
   args?: Json
@@ -66,6 +71,8 @@ type Pending = {
 type GoalState = {
   run: AgentTaskRun
   protocol: Protocol
+  providerId?: string
+  requestedModel?: string
   request: Json
   definitions: ToolDefinition[]
   links: string[]
@@ -88,7 +95,8 @@ type GoalState = {
   goalIdleRounds?: number
   goalWorked?: boolean
   worked: boolean
-  usageEntries?: { createdAt: number; usage: MessageUsage; model?: string }[]
+  generation?: GenerationTiming
+  usageEntries?: ReplyUsageEntry[]
   usage: {
     input: number
     output: number
@@ -137,6 +145,7 @@ const inputOf = (source: unknown) => {
 }
 
 const allowedTools = new Set([
+  'ask_task_question',
   'update_task_plan',
   'verify_goal_criteria',
   'list_task_files',
@@ -327,7 +336,7 @@ const outputText = (output: Json, protocol: Protocol): string => {
     .join('')
 }
 
-const recordUsage = (state: GoalState, output: Json) => {
+const recordUsage = (state: GoalState, output: Json, outputDurationMs?: number) => {
   const reported = asRecord(output.usage ?? output.usageMetadata)
   if (!Object.keys(reported).length) {
     return
@@ -345,13 +354,20 @@ const recordUsage = (state: GoalState, output: Json) => {
   state.usage.cacheCounts = addCacheCounts(previous, usage.cache_counts ?? null)
   state.usage.input += usage.input_tokens
   state.usage.output += usage.output_tokens
+  state.generation = addGenerationTiming(
+    state.generation,
+    generationTiming(outputDurationMs, usage.output_tokens)
+  )
   state.usage.cacheRead += usage.cache_read_input_tokens
   state.usage.cacheWrite += usage.cache_creation_input_tokens
   const entries = (state.usageEntries ??= [])
+  const requestedModel = state.requestedModel ?? (text(state.request.model) || undefined)
   entries.push({
     createdAt: Date.now(),
     usage,
-    model: text(output.model || state.request.model) || undefined,
+    model: providerResponseModel(state.protocol, output) ?? requestedModel,
+    providerId: state.providerId,
+    requestedModel,
   })
 }
 
@@ -409,13 +425,26 @@ export const stop = (json: string, code: string, now: number): string => {
 
 export const resume = (json: string, now: number, optionsJson = '{}'): string => {
   const state = JSON.parse(json) as GoalState
-  if (!['paused', 'blocked', 'partial', 'failed'].includes(state.run.status)) {
+  const options = asRecord(JSON.parse(optionsJson))
+  if (state.run.status === 'awaiting-input' && state.pending?.operation === 'question') {
+    const answer = asRecord(options.answer)
+    const answers = recordTaskAnswer(state.run, text(answer.id), text(answer.answer))
+    if (!answers) {
+      return json
+    }
+    outcome(
+      state,
+      { text: JSON.stringify({ user_answer: answers[answers.length - 1].answer }) },
+      state.pending.step
+    )
+    state.pending = undefined
+    state.run = { ...state.run, answers, pendingQuestion: undefined, status: 'paused' }
+  } else if (!['paused', 'blocked', 'partial', 'failed'].includes(state.run.status)) {
     return json
   }
   if (state.pending?.operation === 'foreground') {
     return json
   }
-  const options = asRecord(JSON.parse(optionsJson))
   const previousLimit = taskRequestLimit(state.run)
   const requestedLimit = finite(options.requestLimit)
   const requestLimit =
@@ -538,21 +567,21 @@ const localTool = (state: GoalState, name: string, args: Json): TaskReadResult =
   }
   if (name === 'verify_goal_criteria') {
     const met = new Set(state.run.met)
+    const checks = new Map(state.run.checks?.map(c => [c.criterion, c]))
     for (const verification of asArray(args.checks).map(asRecord).slice(0, 8)) {
       const criterion = finite(verification.criterion)
       const ids = asArray(verification.evidence).slice(0, 16)
-      if (
-        Number.isInteger(criterion) &&
-        criterion > 0 &&
-        criterion <= state.run.criteria.length &&
-        verifyCriterion(state.run.criteria[criterion - 1], ids, state.artifacts, state.steps)
-      ) {
+      if (!Number.isInteger(criterion) || criterion < 1 || criterion > state.run.criteria.length) { continue }
+      const outcome = criterionOutcome(state.run.criteria[criterion - 1], ids, state.artifacts, state.steps)
+      checks.set(criterion, {criterion, outcome})
+      if (outcome === 'verified') {
         met.add(criterion)
       } else {
         met.delete(criterion)
       }
     }
     state.run.met = Array.from(met)
+    state.run.checks = [...checks.values()]
     return {
       text: JSON.stringify({ verified: state.run.met, required: state.run.criteria.length }),
     }
@@ -576,7 +605,9 @@ const localTool = (state: GoalState, name: string, args: Json): TaskReadResult =
 export const next = (json: string, now: number): string => {
   const state = JSON.parse(json) as GoalState
   let effect: GoalEffect | undefined
-  state.run.elapsedMs = Math.max(0, now - state.run.startedAt)
+  if (state.run.status === 'running') {
+    state.run.elapsedMs = Math.max(0, now - state.run.startedAt)
+  }
   // This loop only handles local transitions. Each network or disk effect returns to the host.
   for (let actions = 0; actions < 26 && state.run.status === 'running' && !effect; actions++) {
     const turn = toolTurn(state)
@@ -627,6 +658,15 @@ export const next = (json: string, now: number): string => {
           kind: 'tool',
           detail: 'unknown-tool',
         })
+      } else if (call.name === 'ask_task_question') {
+        const pendingQuestion = taskQuestion(step.id, args)
+        step.kind = 'clarification'
+        if (!pendingQuestion) {
+          outcome(state, failure('Provide one question and up to five short choices.'), step)
+        } else {
+          state.run = { ...state.run, status: 'awaiting-input', pendingQuestion }
+          state.pending = { token, operation: 'question', step }
+        }
       } else if (foregroundTools.has(call.name)) {
         state.run = {
           ...state.run,
@@ -733,7 +773,7 @@ export const apply = (json: string, result: string): string => {
     state.run.requestInFlight = !value.confirmed
     const response = inputOf(value.content)
     const answer = outputText(response, state.protocol)
-    recordUsage(state, response)
+    recordUsage(state, response, value.outputDurationMs)
     recordAnswer(state, answer)
     if (value.error || !value.content) {
       const reason =
@@ -956,9 +996,8 @@ const recordSource = (state: GoalState, pending: Pending, value: Observation) =>
 }
 
 export const view = (json: string): string => {
-  const { run, plan, artifacts, steps, pending, answer, usage, usageEntries, blocks } = JSON.parse(
-    json
-  ) as GoalState
+  const { run, plan, artifacts, steps, pending, answer, usage, usageEntries, generation, blocks } =
+    JSON.parse(json) as GoalState
   return JSON.stringify({
     run,
     plan,
@@ -967,6 +1006,7 @@ export const view = (json: string): string => {
     answer,
     usage,
     usageEntries,
+    generation,
     blocks,
   })
 }

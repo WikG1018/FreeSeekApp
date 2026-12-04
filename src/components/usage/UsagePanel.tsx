@@ -172,6 +172,11 @@ export const UsageContent = ({
             {t('usageWebSearches')} {formatTokens(stats.total.webSearches)}
           </span>
         </div>
+        {stats.total.memoryRequests > 0 && (
+          <p className={styles.sectionHint}>
+            {t('usageIncludesMemory', { count: stats.total.memoryRequests })}
+          </p>
+        )}
       </div>
 
       {/* 两项明细 */}

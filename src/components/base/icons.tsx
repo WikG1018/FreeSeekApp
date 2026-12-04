@@ -366,6 +366,18 @@ export const IconRefreshOutline16 = () => (
   </svg>
 )
 
+export const IconExpandOutline16 = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5m6-1-3.7 3.7M14 10l3.7-3.7" />
+  </svg>
+)
+
+export const IconCollapseOutline16 = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M9 4v5H4m11-5v5h5m0 6h-5v5M4 15h5v5M9 9 5.5 5.5m9.5 9.5 3.5 3.5" />
+  </svg>
+)
+
 export const IconSendOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path

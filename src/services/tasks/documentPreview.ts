@@ -1,8 +1,10 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
+import type { PDFPageProxy } from 'pdfjs-dist'
 import { strToU8, zipSync } from 'fflate'
 import { blobBase64 } from '../../utils/blobBase64.js'
 import { archiveSize, readArchive, readEntry, skipEntry } from '../chat/history/zipReader.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
+import type { InlineImageParam, TextBlockParam } from '../api/types.js'
 
 export type PageImage = { url: string; width: number; height: number; dispose?: () => void }
 export type PagedDocument = {
@@ -144,75 +146,226 @@ const androidPDF = async (file: Blob, signal: AbortSignal): Promise<PagedDocumen
   }
 }
 
-const webPDF = async (
-  file: Blob,
-  mode: 'pdf' | 'office',
-  signal: AbortSignal
-): Promise<PagedDocument> => {
+const openWebPDF = async (file: Blob, signal: AbortSignal, strict = false) => {
   const assets = new URL('static/pdfjs/', document.baseURI)
   const pdfjs = await loadPdfRuntime(assets)
   signal.throwIfAborted()
+  const data = new Uint8Array(await file.arrayBuffer())
+  signal.throwIfAborted()
   pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', assets).href
   const loading = pdfjs.getDocument({
-    data: new Uint8Array(await file.arrayBuffer()),
+    data,
     cMapUrl: new URL('cmaps/', assets).href,
     standardFontDataUrl: new URL('standard_fonts/', assets).href,
     wasmUrl: new URL('wasm/', assets).href,
     iccUrl: new URL('iccs/', assets).href,
     enableXfa: false,
     maxImageSize: 16_000_000,
+    stopAtErrors: strict,
   })
+  let closed = false
   const close = () => {
+    if (closed) {
+      return
+    }
+    closed = true
+    signal.removeEventListener('abort', close)
     void loading.destroy().catch(() => {})
   }
   signal.addEventListener('abort', close, { once: true })
   try {
     const pdf = await loading.promise
     signal.throwIfAborted()
-    return {
-      mode,
-      count: pdf.numPages,
-      render: async (index, width, pageSignal) => {
-        const page = await pdf.getPage(index + 1)
-        pageSignal.throwIfAborted()
-        const initial = page.getViewport({ scale: 1 })
-        const viewport = page.getViewport({
-          scale: Math.min(width / initial.width, 2200 / initial.height),
-        })
-        const canvas = document.createElement('canvas')
-        canvas.width = Math.max(1, Math.round(viewport.width))
-        canvas.height = Math.max(1, Math.round(viewport.height))
-        const task = page.render({ canvas, viewport, background: '#ffffff' })
-        const cancel = () => task.cancel()
-        pageSignal.addEventListener('abort', cancel, { once: true })
-        try {
-          await task.promise
-          return await imageFromCanvas(canvas, pageSignal)
-        } finally {
-          pageSignal.removeEventListener('abort', cancel)
-          canvas.width = 0
-          canvas.height = 0
-          page.cleanup()
-        }
-      },
-      text: async (index) => {
-        const page = await pdf.getPage(index + 1)
-        const content = await page.getTextContent()
-        return content.items
-          .map((item) => ('str' in item ? item.str : ''))
-          .join(' ')
-          .slice(0, 16_000)
-      },
-      close,
-    }
+    return { pdf, ops: pdfjs.OPS, close }
   } catch (error) {
     close()
     if ((error as Error)?.name === 'PasswordException') {
       throw new DocumentPreviewError('password')
     }
     throw error
+  }
+}
+
+const renderPDFPage = async <T>(
+  page: PDFPageProxy,
+  width: number,
+  signal: AbortSignal,
+  result: (canvas: HTMLCanvasElement, signal: AbortSignal) => Promise<T>
+) => {
+  signal.throwIfAborted()
+  const initial = page.getViewport({ scale: 1 })
+  const viewport = page.getViewport({ scale: Math.min(width / initial.width, 2200 / initial.height) })
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(viewport.width))
+  canvas.height = Math.max(1, Math.round(viewport.height))
+  const task = page.render({ canvas, viewport, background: '#ffffff' })
+  const cancel = () => task.cancel()
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    await task.promise
+    signal.throwIfAborted()
+    return await result(canvas, signal)
   } finally {
-    signal.removeEventListener('abort', close)
+    signal.removeEventListener('abort', cancel)
+    canvas.width = 0
+    canvas.height = 0
+    page.cleanup()
+  }
+}
+
+const webPDF = async (
+  file: Blob,
+  mode: 'pdf' | 'office',
+  signal: AbortSignal
+): Promise<PagedDocument> => {
+  const { pdf, close } = await openWebPDF(file, signal)
+  return {
+    mode,
+    count: pdf.numPages,
+    render: async (index, width, pageSignal) =>
+      renderPDFPage(await pdf.getPage(index + 1), width, pageSignal, imageFromCanvas),
+    text: async (index) => {
+      const page = await pdf.getPage(index + 1)
+      const content = await page.getTextContent()
+      return content.items
+        .map((item) => ('str' in item ? item.str : ''))
+        .join(' ')
+        .slice(0, 16_000)
+    },
+    close,
+  }
+}
+
+/** Read text by page. Keep a page image when text alone cannot convey a scan or drawing. */
+export const readPDFForChat = async (
+  file: Blob,
+  signal: AbortSignal,
+  includeImages: boolean,
+  textLimit: number,
+  imageLimit = 64 * 1024 * 1024
+): Promise<(TextBlockParam | InlineImageParam)[] | undefined> => {
+  if (file.size > documentPreviewLimit('pdf')) {
+    throw new DocumentPreviewError('limit')
+  }
+  const opened = await openWebPDF(file, signal, true).catch((error) => {
+    signal.throwIfAborted()
+    if (!includeImages || Capacitor.getPlatform() !== 'android' ||
+        (error instanceof DocumentPreviewError && error.reason === 'password')) {
+      throw error
+    }
+    return undefined
+  })
+  if (!opened) {
+    // An old Android WebView may not load the PDF worker. The system renderer can still read the pages.
+    const native = await androidPDF(file, signal)
+    const pages: (TextBlockParam | InlineImageParam)[] = []
+    let bytes = 0
+    try {
+      if (native.count > 600) {
+        throw new DocumentPreviewError('limit')
+      }
+      for (let i = 0; i < native.count; i++) {
+        signal.throwIfAborted()
+        const page = await native.render(i, 1700, signal)
+        const response = await fetch(page.url, {signal})
+        if (!response.ok) {
+          throw new DocumentPreviewError('format')
+        }
+        const blob = await response.blob()
+        bytes += blob.size
+        if (bytes > imageLimit) {
+          throw new DocumentPreviewError('limit')
+        }
+        pages.push({type:'text', text:'[Page ' + (i + 1) + ']'},
+          {type:'image', source:{type:'base64', media_type:'image/png', data:await blobBase64(blob)}})
+      }
+      return pages
+    } finally {
+      native.close()
+    }
+  }
+  const { pdf, ops, close } = opened
+  try {
+    const visualOps = new Set([
+      ops.shadingFill, ops.stroke, ops.closeStroke, ops.fill, ops.eoFill, ops.fillStroke,
+      ops.eoFillStroke, ops.closeFillStroke, ops.closeEOFillStroke, ops.rawFillPath,
+      ops.paintImageMaskXObject, ops.paintImageMaskXObjectGroup, ops.paintImageXObject,
+      ops.paintInlineImageXObject, ops.paintInlineImageXObjectGroup, ops.paintImageXObjectRepeat,
+      ops.paintImageMaskXObjectRepeat, ops.paintSolidColorImageMask,
+    ])
+    const parts: (TextBlockParam | InlineImageParam)[] = []
+    let bytes = 0
+    let imageBytes = 0, imageCount = 0
+    for (let i = 1; i <= pdf.numPages; i++) {
+      signal.throwIfAborted()
+      const page = await pdf.getPage(i)
+      try {
+        const { fnArray, argsArray } = await page.getOperatorList()
+        let hasVisuals = fnArray.some(
+          (op, index) => visualOps.has(op) ||
+            (op === ops.constructPath && argsArray[index]?.[0] !== ops.endPath) ||
+            (op === ops.setTextRenderingMode && argsArray[index]?.[0] !== 0)
+        ) || (await page.getAnnotations()).length > 0
+        if (hasVisuals && !includeImages) {
+          return undefined
+        }
+        const stream = page.streamTextContent() as ReadableStream<
+          Awaited<ReturnType<typeof page.getTextContent>>
+        >
+        const reader = stream.getReader()
+        const text: string[] = []
+        try {
+          for (;;) {
+            const { value, done } = await reader.read()
+            signal.throwIfAborted()
+            if (done) {
+              break
+            }
+            const content = value.items
+              .map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : ''))
+              .join('')
+            bytes += new Blob([content]).size
+            if (bytes > textLimit) {
+              throw new DocumentPreviewError('limit')
+            }
+            text.push(content)
+          }
+        } finally {
+          void reader.cancel().catch(() => {})
+          reader.releaseLock()
+        }
+        const content = text.join('').trim()
+        const readable = content && !content.includes('\0') && !content.includes('\uFFFD')
+        hasVisuals ||= !readable && (Boolean(content) || fnArray.includes(ops.showText))
+        if (hasVisuals && !includeImages) {
+          return undefined
+        }
+        if (readable || hasVisuals) {
+          parts.push({ type: 'text', text: `[Page ${i}]\n${readable ? content : ''}` })
+        }
+        if (hasVisuals) {
+          if (++imageCount > 600) {
+            throw new DocumentPreviewError('limit')
+          }
+          const blob = await renderPDFPage(page, 1800, signal, (canvas) =>
+            new Promise<Blob>((resolve, reject) => canvas.toBlob(
+              (value) => value ? resolve(value) : reject(new DocumentPreviewError('format')),
+              'image/jpeg', 0.9
+            )))
+          imageBytes += blob.size
+          if (imageBytes > imageLimit) {
+            throw new DocumentPreviewError('limit')
+          }
+          parts.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await blobBase64(blob) } })
+          signal.throwIfAborted()
+        }
+      } finally {
+        page.cleanup()
+      }
+    }
+    return parts.length ? parts : undefined
+  } finally {
+    close()
   }
 }
 

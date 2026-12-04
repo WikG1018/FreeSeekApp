@@ -819,6 +819,115 @@ export const runHistoryRecoveryCases = async (run) => {
     }
   )
 
+  await run('interrupted history import with matching IDs reads only the explicitly committed text', async (page) => {
+    await page.evaluate(async () => {
+      const a = window.__audit
+      const session = a.fixtures.session({
+        id: 'same-chat', title: '已提交的原会话', messages: [a.fixtures.user('old', '已确认的正文')],
+      })
+      await a.seed([session])
+      await a.db.addStagingSession({
+        ...session, title: '未确认的会话', messages: [a.fixtures.user('incoming', '待确认的正文')],
+      })
+    })
+    await changeHistory(page, [['historyState', 'put', true, 'useStagingStores']])
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    await page.evaluate(() => window.__audit.store.selectSession('same-chat'))
+    await page.getByText('已确认的正文', { exact: true }).waitFor()
+    assert.equal(await page.getByText('待确认的正文', { exact: true }).count(), 0)
+  })
+
+  await run('ambiguous history with matching IDs retains both bodies until the user chooses', async (page) => {
+    await page.evaluate(async () => {
+      const a = window.__audit
+      const original = a.fixtures.session({
+        id: 'shared-id', messages: [a.fixtures.user('old', '第一份原文')],
+      })
+      await a.seed([original])
+      await a.db.addStagingSession({
+        ...original, messages: [a.fixtures.user('new', '第二份原文')],
+      })
+    })
+    await changeHistory(page, [
+      ['historyState', 'put', true, 'useStagingStores'],
+      ['historyState', 'delete', 'committedUseStagingStores'],
+    ])
+    const edits = await page.evaluate(async () => {
+      const a = window.__audit
+      const edit = a.fixtures.session({ id: 'shared-id', messages: [a.fixtures.user('edit', '旧窗口里的新修改')] })
+      const result = (operation) => operation.then(() => 'allowed', (error) => error.reason)
+      return [
+        await result(a.db.saveSession(edit)),
+        await result(a.db.deleteSession(edit.id)),
+      ]
+    })
+    assert.deepEqual(edits, ['selection-uncertain', 'selection-uncertain'])
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().historyMissing)
+    await page.getByText(/暂时无法确认哪一份是已保存的聊天记录/).waitFor()
+    const summary = await page.evaluate(async () => {
+      await window.__audit.db.recoverStaging()
+      return window.__audit.db.getStorageSummary()
+    })
+    assert.equal(summary.sessionCount, 1)
+    assert.equal(summary.alternateSessionCount, 1)
+  })
+
+  await run('full history export captures a conversation saved in another window', async (page) => {
+    await page.evaluate(async () => {
+      const a = window.__audit
+      await a.seed([a.fixtures.session({ id: 'first-window' })])
+    })
+    const peer = await page.context().newPage()
+    await peer.goto(page.url())
+    await peer.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    await peer.evaluate(async () => {
+      const a = window.__audit
+      await a.db.saveSession(a.fixtures.session({
+        id: 'second-window', messages: [a.fixtures.user('body', '另一窗口写入的新正文')],
+      }))
+    })
+    const exported = await page.evaluate(async () => {
+      const a = window.__audit
+      const backup = await a.backup.exportHistory()
+      const entries = a.readArchive(backup.blob)
+      const manifest = JSON.parse(await (await a.readEntry((await entries.next()).value)).text())
+      await entries.return()
+      return {
+        stale: !a.store.useChatStore.getState().sessions.some(({ id }) => id === 'second-window'),
+        ids: manifest.sessions.sort(),
+      }
+    })
+    assert.deepEqual(exported, { stale: true, ids: ['first-window', 'second-window'] })
+  })
+
+  await run('closing an earlier window preserves newer text and other conversation drafts', async (page) => {
+    const peer = await page.context().newPage()
+    await peer.goto(page.url())
+    await peer.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    await peer.evaluate(() => {
+      const { drafts } = window.__audit
+      drafts.setDraftText('shared', '较早窗口的草稿')
+      drafts.flushDraftTexts()
+    })
+    await page.evaluate(() => {
+      const { drafts } = window.__audit
+      drafts.setDraftText('shared', '最新的草稿')
+      drafts.setDraftText('another', '另一个对话的草稿')
+      drafts.flushDraftTexts()
+    })
+    await peer.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+    await peer.close()
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    const texts = await page.evaluate(() => {
+      const { drafts } = window.__audit
+      return ['shared', 'another'].map((id) => drafts.getDraft(id).text)
+    })
+    assert.deepEqual(texts, ['最新的草稿', '另一个对话的草稿'])
+  })
+
   await run(
     'history visibility rebuilds around a malformed record without deleting any data',
     async (page) => {

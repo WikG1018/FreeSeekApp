@@ -115,6 +115,24 @@ export const createConfig = ({
               stage: rspack.Compilation.PROCESS_ASSETS_STAGE_REPORT,
             },
             () => {
+              const htmlAsset = !dev && compilation.getAsset('index.html')
+              if (htmlAsset) {
+                const html = htmlAsset.source.source().toString().replace(/\r\n?/g, '\n')
+                const runtimeHashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map(
+                  ([, script]) => "'sha256-" + createHash('sha256').update(script).digest('base64') + "'"
+                )
+                const policy = [
+                  "base-uri 'none'",
+                  "object-src 'none'",
+                  "form-action 'none'",
+                  ["script-src 'self' 'wasm-unsafe-eval'", ...runtimeHashes].join(' '),
+                  "worker-src 'self' blob:",
+                ].join('; ')
+                compilation.updateAsset('index.html', new rspack.sources.RawSource(html.replace(
+                  '<meta charset="utf-8" />',
+                  '<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="' + policy + '" />'
+                )))
+              }
               const entry = compilation.entrypoints.get('main')?.getFiles() ?? []
               // Offline startup needs the optional compatibility group and its split dependencies.
               const app = compilation.namedChunkGroups.get('app')?.getFiles() ?? []

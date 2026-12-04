@@ -28,7 +28,8 @@ interface Window {
   __FreeSeekNativeSplashDone?: boolean
   __FreeSeekStartup?: {
     mounted: () => void
-    ready: (handoff?: (reveal: () => void) => void) => void
+    ready: (handoff?: (reveal: () => boolean) => void) => void
+    isLayoutWarning: (event: ErrorEvent) => boolean
     fail: (phase: 'bootstrap' | 'render', error: unknown) => void
     /** 上报启动进行到哪一步，超时诊断里会带上最后一步。 */
     step: (name: string) => void

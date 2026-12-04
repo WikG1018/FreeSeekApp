@@ -1,6 +1,33 @@
 import assert from 'node:assert/strict'
 
 export const runFontCases = async (run) => {
+  await run('zoomed context panels stay inside mobile and desktop windows', async (page) => {
+    const anchor = page.getByTestId('context-usage')
+    const panel = page.getByTestId('option-panel')
+    for (const width of [390, 1366]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const scale of [0.85, 1.25]) {
+        await page.evaluate((value) => window.__audit.settings.setFontScale(value), scale)
+        await anchor.click()
+        await panel.waitFor()
+        await page.waitForFunction((value) => {
+          const overlay = document.querySelector('[data-testid="option-panel"]')
+          return Number(getComputedStyle(overlay).zoom) === value && overlay.style.left !== ''
+        }, scale)
+        const geometry = await panel.evaluate((node) => ({
+          width: node.offsetWidth,
+          rect: node.getBoundingClientRect().toJSON(),
+        }))
+        const trigger = await anchor.boundingBox()
+        assert.ok(Math.abs(geometry.rect.width - geometry.width * scale) <= 2)
+        assert.ok(geometry.rect.left >= 0 && geometry.rect.right <= width + 1)
+        assert.ok(geometry.rect.top >= 0 && geometry.rect.bottom <= trigger.y + 2)
+        await page.keyboard.press('Escape')
+        await panel.waitFor({ state: 'detached' })
+      }
+    }
+  })
+
   await run(
     'font setting covers app text, form controls, code, formula labels and Mermaid and persists',
     async (page) => {

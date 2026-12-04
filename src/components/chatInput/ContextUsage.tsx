@@ -1,4 +1,4 @@
-import { memo, useMemo, type RefObject } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import {
@@ -15,8 +15,9 @@ import {
   formatContextTokens,
   type ContextModel,
 } from '../../services/chat/contextCompression.js'
-import { contextReplyWasRejected } from '../../services/chat/describe.js'
+import { contextReplyWasRejected, previousOfficialTurnLimit } from '../../services/chat/describe.js'
 import { EMPTY_DRAFT, useDrafts } from '../../services/chat/drafts.js'
+import type { Session } from '../../services/chat/types.js'
 import {
   replySystemPrompt,
   setSessionMemoryPaused,
@@ -53,9 +54,17 @@ export const ContextUsage = memo(function ContextUsage({
     ? { kind: 'deepseek' }
     : profile && { kind: 'custom', model, profile }
   // Recalculate settled history after generation or compression, never on stream frames.
-  const session = useChatStore((state) =>
+  const settled = useChatStore((state) =>
     sessionId !== null && !state.streaming[sessionId] ? state.sessionCache[sessionId] : undefined
   )
+  const generating = useChatStore((state) => sessionId !== null && Boolean(state.streaming[sessionId]))
+  const stable = useRef<Session>()
+  const session = settled ?? (generating && sessionId !== null
+    ? stable.current?.id === sessionId ? stable.current : useChatStore.getState().sessionCache[sessionId]
+    : undefined)
+  useLayoutEffect(() => {
+    stable.current = session
+  }, [session])
   const inheritance = useChatStore((state) => (sessionId === null ? state.inheritFrom : null))
   const defaultPrompt = usePersonas((state) =>
     sessionId === null
@@ -74,7 +83,7 @@ export const ContextUsage = memo(function ContextUsage({
   const draftMemoryPaused = useChatStore((state) => sessionId === null && state.draftMemoryPaused)
   const lastQuestion = visible.at(-2)
   const lastError =
-    lastReply?.role === 'assistant' && lastReply.status === 'error'
+    lastReply?.role === 'assistant' && lastReply.status === 'error' && !previousOfficialTurnLimit(lastReply)
       ? lastReply.error?.localMessage
       : undefined
   const rejected =
@@ -136,7 +145,9 @@ export const ContextUsage = memo(function ContextUsage({
   const progress = Math.min(1, ratio ?? 0)
   const level = progress >= 1 ? 'full' : progress >= CONTEXT_NEAR_LIMIT ? 'near' : undefined
   const title = t('contextUsageTitle')
-  const label = percent === null ? title : t('contextUsageLabel', { percent })
+  const label = percent === null
+    ? history !== undefined && connection && !limit ? t('contextUsageLimitUnknown') : title
+    : t('contextUsageLabel', { percent })
   const displayModel = providerModelLabel(model, profile)
   const panel = useOptionPanel(title, {
     side: 'top',

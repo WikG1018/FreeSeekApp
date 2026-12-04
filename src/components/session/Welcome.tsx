@@ -21,7 +21,7 @@ export const Welcome = ({ motionActive }: { motionActive: boolean }) => {
   const apiKey = useSettings((state) => state.apiKey)
   const custom = useProviders((state) => state.selection.providerId !== 'deepseek')
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-composer-boundary="">
       {isMobile ? <MobileHeader /> : null}
       <div className={styles.welcome}>
         <div className={styles.brand}>

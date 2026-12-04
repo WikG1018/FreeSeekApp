@@ -1,8 +1,8 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
-import { IconBookOutline16, IconEditOutline16 } from '../base/icons.js'
+import { IconBookOutline16, IconEditOutline16, IconEllipsisOutline16 } from '../base/icons.js'
 import { editMessage, retryUpload, useChatStore } from '../../services/chat/store.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
 import type { UserMessage as UserMessageType } from '../../services/chat/types.js'
@@ -30,6 +30,7 @@ export const UserMessage = memo(function UserMessage({
   busy,
   versions,
   onSelectVersion,
+  onMessageActions,
 }: {
   sessionId: string
   message: UserMessageType
@@ -40,6 +41,7 @@ export const UserMessage = memo(function UserMessage({
   busy: boolean
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
+  onMessageActions?: (event: MouseEvent<HTMLElement>) => void
 }) {
   const t = useTranslate()
   const memoryEnabled = useAssistantLibrary((state) => state.data.enabled)
@@ -128,7 +130,7 @@ export const UserMessage = memo(function UserMessage({
       ) : (
         <>
           {message.content ? (
-            <ExpandableContent className={styles.bubble} text={message.content} />
+            <ExpandableContent className={styles.bubble} text={message.content} messageBody />
           ) : null}
           <div className={styles.bottom}>
             <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
@@ -157,6 +159,15 @@ export const UserMessage = memo(function UserMessage({
                   setEditing(true)
                 }}
               />
+              {message.content && onMessageActions && (
+                <IconButton
+                  icon={<IconEllipsisOutline16 />}
+                  tooltip={t('messageActions')}
+                  tooltipPlacement="bottom"
+                  aria-haspopup="dialog"
+                  onClick={onMessageActions}
+                />
+              )}
             </div>
             <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
           </div>

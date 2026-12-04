@@ -13,6 +13,7 @@ import {
   revokeMemory,
   saveAgent,
   setAutomaticMemory,
+  setAutomaticMemoryProvider,
   useAssistantLibrary,
   usesAutomaticMemory,
   type AgentMemory,
@@ -226,6 +227,20 @@ const LegacyMemoryGrants = ({ grants }: { grants: MemoryGrant[] }) => {
 export const MemoryDetailsPage = () => {
   const t = useTranslate()
   const { data, ready } = useAssistantLibrary()
+  const profiles = useProviders((state) => state.profiles)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<TranslationKey>()
+  const changeProvider = async (id: string, enabled: boolean) => {
+    setPending(true)
+    setError(undefined)
+    try {
+      await setAutomaticMemoryProvider(id, enabled)
+    } catch (failure) {
+      setError(assistantErrorKey(failure))
+    } finally {
+      setPending(false)
+    }
+  }
   if (!ready) {
     return <AssistantLibraryStatus />
   }
@@ -238,6 +253,20 @@ export const MemoryDetailsPage = () => {
           description={t('assistantMemoryRelatedHelp')}
         />
         <Row label={t('assistantMemoryPaused')} description={t('assistantMemoryPauseHelp')} />
+        {usesAutomaticMemory(data) && profiles.length > 0 && (
+          <SettingsDisclosure settingRow title={t('assistantMemoryConnectionsTitle')}>
+            {profiles.map(({ id, name }) => (
+              <SwitchRow
+                key={id}
+                label={name}
+                disabled={pending}
+                checked={!data.automaticExcludedProviders?.includes(id)}
+                change={(enabled) => void changeProvider(id, enabled)}
+              />
+            ))}
+            {error && <p className={styles.settingError} role="alert">{t(error)}</p>}
+          </SettingsDisclosure>
+        )}
         {data.enabled && !usesAutomaticMemory(data) && data.grants.length > 0 && (
           <LegacyMemoryGrants grants={data.grants} />
         )}

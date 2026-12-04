@@ -160,6 +160,9 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     }
     const rect = anchor.getBoundingClientRect()
     const bounds = safeViewport()
+    // Portal surfaces zoom independently of the app root. Measure in the viewport,
+    // then convert the final geometry to the floating element's layout space.
+    const scale = Number.parseFloat(getComputedStyle(floating).getPropertyValue('zoom')) || 1
     const spaceAbove = rect.top - offset - bounds.top
     const spaceBelow = bounds.bottom - rect.bottom - offset
 
@@ -173,8 +176,8 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
             resolved === 'top' ? rect.top - offset - height : rect.bottom + offset,
             bounds.bottom - height
           )
-        ),
-        left: alignLeft(rect, width, align, alignOffset, bounds),
+        ) / scale,
+        left: alignLeft(rect, width, align, alignOffset, bounds) / scale,
       })
       return
     }
@@ -183,32 +186,32 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       spaceAbove,
       spaceBelow,
       side,
-      Math.min(minSpace, floating.scrollHeight + 2)
+      Math.min(minSpace, floating.scrollHeight + 2) * scale
     )
-    const overlap = Math.max(spaceAbove, spaceBelow) < Math.min(116, floating.scrollHeight + 2)
+    const overlap = Math.max(spaceAbove, spaceBelow) < Math.min(116, floating.scrollHeight + 2) * scale
     const available = overlap
       ? bounds.bottom - bounds.top
       : resolved === 'top'
         ? spaceAbove
         : spaceBelow
-    const limit = Math.max(0, Math.min(maxHeight, available))
-    const height = Math.min(floating.offsetHeight, limit)
+    const limit = Math.max(0, Math.min(maxHeight * scale, available))
+    const height = Math.min(floating.offsetHeight * scale, limit)
     const width = matchAnchorWidth
       ? Math.min(rect.width, Math.max(0, bounds.right - bounds.left))
       : undefined
     const natural = resolved === 'top' ? rect.top - offset - height : rect.bottom + offset
-    const panelWidth = width ?? floating.offsetWidth
+    const panelWidth = width ?? floating.offsetWidth * scale
     const left = alignLeft(rect, panelWidth, align, alignOffset, bounds)
     const pointer =
       pointToAnchor && !overlap && (resolved === 'top' || typeof pointToAnchor === 'string')
     const pointerTarget = pointToAnchor === 'end' ? rect.right - 20 : rect.left + rect.width / 2
     applyPosition({
-      top: Math.max(bounds.top, Math.min(natural, bounds.bottom - height)),
-      left,
-      width,
-      maxHeight: limit,
+      top: Math.max(bounds.top, Math.min(natural, bounds.bottom - height)) / scale,
+      left: left / scale,
+      width: width === undefined ? undefined : width / scale,
+      maxHeight: limit / scale,
       '--fs-panel-anchor-x': pointer
-        ? `${Math.max(16, Math.min(pointerTarget - left, panelWidth - 16))}px`
+        ? `${Math.max(16, Math.min((pointerTarget - left) / scale, panelWidth / scale - 16))}px`
         : undefined,
       '--fs-panel-pointer-edge': pointer ? (resolved === 'top' ? 'bottom' : 'top') : undefined,
     })

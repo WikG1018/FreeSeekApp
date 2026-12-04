@@ -1,7 +1,8 @@
 import { ApiError, streamMessage } from '../api/client.js'
-import { classifyApiError, type ApiErrorCondition } from '../api/errors.js'
+import { classifyApiError, isRetryableApiError, type ApiErrorCondition } from '../api/errors.js'
 import { apiLimitCounts, isContextRejection } from '../api/knownErrors.js'
 import { streamProviderMessage } from '../api/providerClient.js'
+import { PROVIDER_JSON_TIMEOUT_MS } from '../api/providerTransport.js'
 import { recordedCache } from '../api/providerUsage.js'
 import type { MessageUsage, StopReason } from '../api/types.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
@@ -13,6 +14,7 @@ import {
   OFFICIAL_CONTEXT_WINDOW,
   providerModelContextLimits,
   providerModelContextWindow,
+  providerModelParameters,
   providerOutputBudget,
   type Connection,
 } from '../providers.js'
@@ -73,12 +75,15 @@ const MAX_OUTPUT_ESCALATIONS = 2
 const MAX_OUTPUT_ADJUSTMENTS_PER_SOURCE = 3
 const MAX_RESPONSE_CHARS = 2 * 1024 * 1024
 const MAX_SEGMENT_IDLE_MS = 180_000
+const TRANSPORT_RETRY_DELAYS_MS = [2000, 6000] as const
+const MAX_AUTOMATIC_RETRY_WAIT_MS = 30_000
 const MAX_FAILED_GROUPS_WITHOUT_PROGRESS = 4
 const MAX_MERGE_FAILURES = 6
 const MAX_SPLITS_PER_SOURCE = 2
 const MAX_CONTEXT_SPLITS = 4
 const MIN_SPLIT_TOKENS = 1_024
 const RECENT_ROUNDS_TO_KEEP = 4
+const LONG_UNMEASURED_HISTORY = 512_000
 
 /**
  * 判断这次失败值不值得「剥掉 reasoning 参数再试一次」。
@@ -617,7 +622,7 @@ export const planCompression = (
     end,
     limit,
     estimatedInput: fixed + tokens,
-    near: nearBudget !== undefined && fixed + tokens >= nearBudget,
+    near: nearBudget === undefined ? tokens >= LONG_UNMEASURED_HISTORY : fixed + tokens >= nearBudget,
     currentTooLarge: inputBudget !== undefined && fixed >= inputBudget,
     historyEstimate: {
       before: tokens,
@@ -933,7 +938,8 @@ async function summarizeChunk(
     idleTimer = setTimeout(() => {
       timedOut = true
       controller.abort()
-    }, MAX_SEGMENT_IDLE_MS)
+    }, nonStreaming || (provider && !providerModelParameters(provider, connection.model).stream)
+      ? PROVIDER_JSON_TIMEOUT_MS : MAX_SEGMENT_IDLE_MS)
   }
   resetIdle()
   const officialGlm = provider && isOfficialGlm53(provider.url, connection.model, provider.protocol)
@@ -1740,7 +1746,7 @@ export async function generateContextSummary(
     currentOutputTokens = next.outputTokens
     currentWindowTokens = next.windowTokens
     currentSegmentChars = range.end - range.start
-    const attempt = async (nonStreaming: boolean): Promise<Attempt> => {
+    const send = async (nonStreaming: boolean): Promise<Attempt> => {
       let charge: CompressionCharge | undefined
       const learnInput = () => {
         if (!charge) {
@@ -1805,6 +1811,40 @@ export async function generateContextSummary(
           signal.throwIfAborted()
         }
         return { error, charge, measured, attempted: true, budget: next }
+      }
+    }
+
+    let retries = 0
+    const attempt = async (json: boolean): Promise<Attempt> => {
+      for (;;) {
+        const result = await send(json)
+        const error = result.error
+        if (result.charge || !(error instanceof ApiError) || !isRetryableApiError(error) ||
+          retryableRead(error) || retries >= TRANSPORT_RETRY_DELAYS_MS.length ||
+          (classifyApiError(error) === 'network' && retries > 0)) {
+          return result
+        }
+        const delay = Math.max(TRANSPORT_RETRY_DELAYS_MS[retries], error.retryAfterMs ?? 0)
+        if (delay > MAX_AUTOMATIC_RETRY_WAIT_MS) {
+          return result
+        }
+        retries++
+        logEvent('chat', 'compression.strategy', {
+          ...operation,
+          phase: stage,
+          strategy: 'retry-segment-transport',
+          retryCount: retries,
+          delayMs: delay,
+          ...diagnosticError(error),
+        }, 'warn')
+        await job.record(undefined, snapshot())
+        await abortableDelay(delay, signal)
+        // A remembered JSON fallback can be specific to a gateway instance. Re-probe SSE
+        // if a previously verified fallback connection drops.
+        if (json && summaryTransport === 'non-streaming' && classifyApiError(error) === 'network') {
+          summaryTransport = undefined
+          json = false
+        }
       }
     }
 

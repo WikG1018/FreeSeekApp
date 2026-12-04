@@ -3,6 +3,7 @@ package app.freeseek.chat;
 import android.content.Context;
 import android.database.sqlite.SQLiteDatabaseCorruptException;
 import android.database.sqlite.SQLiteFullException;
+import android.database.sqlite.SQLiteException;
 import android.os.Build;
 import android.system.ErrnoException;
 import android.system.OsConstants;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
@@ -35,14 +37,28 @@ public class HistoryVaultPlugin extends Plugin {
     @FunctionalInterface
     private interface Operation { JSObject run(HistoryVault store) throws Exception; }
 
+    private static File directory(Context app) {
+        return new File(app.getNoBackupFilesDir(), "history-vault");
+    }
+
+    private static File[] damagedCopies(Context app) {
+        File[] copies = app.getNoBackupFilesDir().listFiles((parent, name) ->
+            name.matches("history-vault-damaged-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"));
+        return copies == null ? new File[0] : copies;
+    }
+
+    private static HistoryVault open(Context app) throws java.io.IOException {
+        return new HistoryVault(directory(app), failure ->
+            DiagnosticsLog.warn(app, "backup", "vault.cleanup-deferred",
+                new JSObject().put("faultCode", faultCode(failure))));
+    }
+
     private void run(PluginCall call, String stage, Operation operation) {
         Context app = getContext().getApplicationContext();
         IO.execute(() -> {
             try {
                 if (vault == null) {
-                    vault = new HistoryVault(new File(app.getNoBackupFilesDir(), "history-vault"), failure ->
-                        DiagnosticsLog.warn(app, "backup", "vault.cleanup-deferred",
-                            new JSObject().put("faultCode", faultCode(failure))));
+                    vault = open(app);
                 }
                 JSObject result = operation.run(vault);
                 if (result == null) call.resolve();
@@ -59,7 +75,57 @@ public class HistoryVaultPlugin extends Plugin {
     }
 
     @PluginMethod public void status(PluginCall call) {
-        run(call, "status", store -> statusResult(store.status()));
+        Context app = getContext().getApplicationContext();
+        run(call, "status", store -> statusResult(store.status()).put("retainedCopies", damagedCopies(app).length));
+    }
+
+    @PluginMethod public void rebuild(PluginCall call) {
+        Context app = getContext().getApplicationContext();
+        IO.execute(() -> {
+            try {
+                if (call.getBoolean("confirmed", false) != Boolean.TRUE) {
+                    throw new IllegalArgumentException("Private history rebuild needs confirmation");
+                }
+                try {
+                    if (vault == null) vault = open(app);
+                    vault.status();
+                    throw new HistoryVault.Fault("CHANGED", "Private history index is readable");
+                } catch (Exception failure) {
+                    if (!"UNREADABLE".equals(faultCode(failure))) throw failure;
+                }
+                if (vault != null) {
+                    vault.close();
+                    vault = null;
+                }
+                File source = directory(app);
+                File retained = new File(source.getParentFile(), "history-vault-damaged-" + UUID.randomUUID());
+                HistoryVault.quarantine(source, retained);
+                vault = open(app);
+                DiagnosticsLog.record(app, "backup", "vault.index-rebuilt", new JSObject());
+                call.resolve(statusResult(vault.status()).put("retainedCopies", damagedCopies(app).length));
+            } catch (Exception failure) {
+                String code = faultCode(failure);
+                DiagnosticsLog.warn(app, "backup", "vault.rebuild-failed", new JSObject().put("faultCode", code));
+                call.reject("Private history rebuild failed", code);
+            }
+        });
+    }
+
+    @PluginMethod public void discardDamaged(PluginCall call) {
+        Context app = getContext().getApplicationContext();
+        IO.execute(() -> {
+            try {
+                if (call.getBoolean("confirmed", false) != Boolean.TRUE) {
+                    throw new IllegalArgumentException("Retained history removal needs confirmation");
+                }
+                for (File file : damagedCopies(app)) HistoryVault.deleteQuarantine(app.getNoBackupFilesDir(), file);
+                call.resolve(new JSObject().put("retainedCopies", damagedCopies(app).length));
+            } catch (Exception failure) {
+                String code = faultCode(failure);
+                DiagnosticsLog.warn(app, "backup", "vault.discard-damaged-failed", new JSObject().put("faultCode", code));
+                call.reject("Retained history removal failed", code);
+            }
+        });
     }
 
     @PluginMethod public void begin(PluginCall call) {
@@ -258,6 +324,10 @@ public class HistoryVaultPlugin extends Plugin {
                 return "UNREADABLE";
             }
             String msg = String.valueOf(cause.getMessage()).toLowerCase(Locale.ROOT);
+            if (cause instanceof SQLiteException && (msg.contains("file is not a database") ||
+                    msg.contains("no such table:"))) {
+                return "UNREADABLE";
+            }
             if (msg.contains("enospc") || msg.contains("no space") || msg.contains("quota exceeded")) {
                 return "NO_SPACE";
             }

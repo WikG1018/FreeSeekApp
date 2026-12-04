@@ -4,6 +4,7 @@ import { createId } from '../../utils/id.js'
 import {
   cancelUpload,
   markAttachmentLocal,
+  localPdfRef,
   isImage,
   resolveMimeType,
   uploadAttachment,
@@ -27,51 +28,111 @@ type Draft = { text: string; attachments: DraftAttachment[]; pendingEdit?: boole
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [] }
 
 const DRAFT_TEXT_KEY = 'freeseek:draft-texts'
-const restoreDraftTexts = () => {
+const DRAFT_TEXT_PREFIX = DRAFT_TEXT_KEY + ':'
+const DRAFT_CLEAR_KEY = 'freeseek:drafts-cleared-at'
+type DraftText = { text: string; editedAt: number }
+type DraftEdit = DraftText & { baseText: string }
+const draftTextKey = (id: string | null) => DRAFT_TEXT_PREFIX + JSON.stringify(id)
+const draftClock = () => Number.isFinite(performance.timeOrigin) ? performance.timeOrigin + performance.now() : Date.now()
+
+const parseDraftJson = (value: string | null): unknown => {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(DRAFT_TEXT_KEY) ?? '[]')
-    if (!Array.isArray(value)) {
-      return new Map<string | null, Draft>()
-    }
-    return new Map<string | null, Draft>(
-      value
-        .filter(
-          (entry) =>
-            Array.isArray(entry) &&
-            entry.length === 2 &&
-            (entry[0] === null || typeof entry[0] === 'string') &&
-            typeof entry[1] === 'string'
-        )
-        .map(([id, text]) => [id, { text, attachments: [] }])
-    )
+    return value === null ? undefined : JSON.parse(value)
   } catch {
-    return new Map<string | null, Draft>()
+    return undefined
   }
 }
+
+const decodeDraftText = (value: string | null): DraftText | undefined => {
+  const record = parseDraftJson(value) as Partial<DraftText> | undefined
+  return record && typeof record.text === 'string' && typeof record.editedAt === 'number' &&
+    Number.isFinite(record.editedAt)
+    ? { text: record.text, editedAt: record.editedAt }
+    : undefined
+}
+
+const draftClearTime = () => Number(localStorage.getItem(DRAFT_CLEAR_KEY)) || 0
+
+const restoreDraftTexts = () => {
+  const drafts = new Map<string | null, Draft>()
+  try {
+    const cleared = draftClearTime()
+    const legacy = parseDraftJson(localStorage.getItem(DRAFT_TEXT_KEY))
+    if (!cleared && Array.isArray(legacy)) {
+      for (const entry of legacy) {
+        if (Array.isArray(entry) && (entry[0] === null || typeof entry[0] === 'string') &&
+          typeof entry[1] === 'string' && entry[1]) {
+          drafts.set(entry[0], { text: entry[1], attachments: [] })
+        }
+      }
+    }
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (!key?.startsWith(DRAFT_TEXT_PREFIX)) {
+        continue
+      }
+      const id = parseDraftJson(key.slice(DRAFT_TEXT_PREFIX.length))
+      if (id !== null && typeof id !== 'string') {
+        continue
+      }
+      const record = decodeDraftText(localStorage.getItem(key))
+      if (record && record.editedAt > cleared) {
+        if (record.text) {
+          drafts.set(id, { text: record.text, attachments: [] })
+        } else {
+          drafts.delete(id)
+        }
+      }
+    }
+  } catch {
+    // Saved drafts are optional when the WebView's storage is unavailable.
+  }
+  return drafts
+}
+
 /** 文字草稿恢复到原会话；附件仍由页面内存与上传任务持有。 */
 export const useDrafts = create<{ drafts: Map<string | null, Draft> }>(() => ({
   drafts: restoreDraftTexts(),
 }))
+const draftEdits = new Map<string | null, DraftEdit>()
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 export const flushDraftTexts = () => {
   clearTimeout(saveTimer)
   saveTimer = undefined
+  if (!draftEdits.size) {
+    return
+  }
   try {
-    const entries = [...useDrafts.getState().drafts]
-      .filter(([, draft]) => draft.text && !draft.pendingEdit)
-      .map(([id, draft]) => [id, draft.text])
-    if (entries.length) {
-      localStorage.setItem(DRAFT_TEXT_KEY, JSON.stringify(entries))
-    } else {
-      localStorage.removeItem(DRAFT_TEXT_KEY)
+    const cleared = draftClearTime()
+    for (const [id, edit] of draftEdits) {
+      const key = draftTextKey(id)
+      const saved = decodeDraftText(localStorage.getItem(key))
+      // Compare edit times, independent of which window was closed first.
+      if (edit.editedAt > cleared && (!saved || saved.editedAt <= edit.editedAt) &&
+        (edit.text || !saved || saved.text === edit.baseText)) {
+        const { text, editedAt } = edit
+        localStorage.setItem(key, JSON.stringify({ text, editedAt }))
+      }
+      draftEdits.delete(id)
     }
   } catch (error) {
     logEvent('storage', 'drafts.save-failed', diagnosticError(error), 'warn')
   }
 }
-useDrafts.subscribe(() => {
-  clearTimeout(saveTimer)
-  saveTimer = setTimeout(flushDraftTexts, 300)
+
+const persistedText = (draft?: Draft) => draft?.pendingEdit ? '' : (draft?.text ?? '')
+useDrafts.subscribe(({ drafts }, previous) => {
+  for (const id of new Set([...drafts.keys(), ...previous.drafts.keys()])) {
+    const before = persistedText(previous.drafts.get(id))
+    const text = persistedText(drafts.get(id))
+    if (before !== text) {
+      draftEdits.set(id, { text, editedAt: draftClock(), baseText: draftEdits.get(id)?.baseText ?? before })
+    }
+  }
+  if (draftEdits.size) {
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(flushDraftTexts, 300)
+  }
 })
 window.addEventListener('pagehide', flushDraftTexts)
 document.addEventListener('visibilitychange', () => {
@@ -208,7 +269,8 @@ export const prepareDraftMessage = (
     files.push({
       id: attachment.id,
       serverId:
-        !local && task?.status === 'done' && !task.serverId.startsWith('local:')
+        !local && task?.status === 'done' && (!task.serverId.startsWith('local:') ||
+          task.serverId === localPdfRef(attachment.id))
           ? task.serverId
           : null,
       name: attachment.file.name,
@@ -302,7 +364,21 @@ export const clearAllDrafts = () => {
     draft.attachments.forEach((attachment) => releaseAttachment(attachment, true))
   }
   useDrafts.setState({ drafts: new Map() })
-  flushDraftTexts()
+  try {
+    localStorage.setItem(DRAFT_CLEAR_KEY, String(draftClock()))
+    draftEdits.clear()
+    clearTimeout(saveTimer)
+    saveTimer = undefined
+    localStorage.removeItem(DRAFT_TEXT_KEY)
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(DRAFT_TEXT_PREFIX)) {
+        localStorage.removeItem(key)
+      }
+    }
+  } catch (error) {
+    logEvent('storage', 'drafts.save-failed', diagnosticError(error), 'warn')
+  }
 }
 
 useProviders.subscribe((state, previous) => {

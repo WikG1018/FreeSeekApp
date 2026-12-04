@@ -119,3 +119,15 @@
 :global([data-ime-compact]) .toBottom {
   display: none;
 }
+
+@media (pointer: coarse) {
+  .scroll :global([data-message-share-body]) {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+
+  .scroll :global([data-message-native-selection]) {
+    -webkit-touch-callout: default;
+    user-select: text;
+  }
+}

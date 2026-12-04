@@ -17,7 +17,9 @@ export type Workspace = {
   createdAt: number
   updatedAt: number
   revision: number
+  firstRevision?: number
   source?: { repository: string; revision: string }
+  pendingHistoryImport?: string
 }
 
 export type WorkspaceChange = {
@@ -118,11 +120,13 @@ export const useWorkspaces = create<{ items: Workspace[] }>(() => ({ items: [] }
 const byTime = (left: Workspace, right: Workspace) => right.updatedAt - left.updatedAt
 const receive = (workspace: Workspace) =>
   useWorkspaces.setState(({ items }) => ({
-    items: [...items.filter(({ id }) => id !== workspace.id), workspace].sort(byTime),
+    items: [...items.filter(({ id }) => id !== workspace.id), ...(workspace.pendingHistoryImport ? [] : [workspace])].sort(byTime),
   }))
 
 export const refreshWorkspaces = async () => {
-  const items = (await (await open()).getAll('workspaces')).sort(byTime)
+  const items = (await (await open()).getAll('workspaces'))
+    .filter((workspace) => !workspace.pendingHistoryImport)
+    .sort(byTime)
   useWorkspaces.setState({ items })
   return items
 }
@@ -349,7 +353,10 @@ export const undoWorkspaceRevision = (
   })
 }
 
-const backupLimit = 64 * 1024 * 1024
+const legacyBackupLimit = 64 * 1024 * 1024
+const archiveLimit = 2 * 1024 * 1024 * 1024
+const recordLimit = 64 * 1024 * 1024
+export const retainedWorkspaceRevisions = 60
 
 export class WorkspaceBackupLimit extends Error {
   constructor() {
@@ -367,42 +374,116 @@ export const exportWorkspaceBackup = async (id: string) => {
   if (!workspace) {
     throw new Error('Project missing')
   }
-  const header = JSON.stringify({
-    kind: 'freeseek-project',
-    version: 1,
-    workspace,
-    files: projectFiles(files),
-  })
-  const parts = [new Blob([header.slice(0, -1), ',"revisions":['])]
-  let size = parts[0].size + 2
-  const history = tx.objectStore('revisions')
-  for (
-    let cursor = await history.openCursor(revisionRange(id));
-    cursor;
-    cursor = await cursor.continue()
-  ) {
-    const part = new Blob([parts.length > 1 ? ',' : '', JSON.stringify(cursor.value)])
-    size += part.size
-    if (size > backupLimit) {
+  const parts: Blob[] = []
+  let size = 0
+  const append = (record: unknown) => {
+    const part = new Blob([JSON.stringify(record)])
+    size += part.size + 1
+    if (part.size > recordLimit || size > archiveLimit) {
       throw new WorkspaceBackupLimit()
     }
     parts.push(part)
   }
+  append({ kind: 'freeseek-project', version: 2, workspace })
+  append(projectFiles(files))
+  let revision = workspace.revision
+  for (
+    let cursor = await tx.objectStore('revisions').openCursor(revisionRange(id), 'prev');
+    cursor;
+    cursor = await cursor.continue()
+  ) {
+    if (cursor.value.revision !== revision--) {
+      throw new Error('Incomplete project revisions')
+    }
+    append(cursor.value)
+  }
   await tx.done
-  return new Blob([...parts, ']}'], { type: 'application/json' })
+  if (revision !== (workspace.firstRevision ?? 1) - 1) {
+    throw new Error('Incomplete project revisions')
+  }
+  if (!workspace.firstRevision && size < legacyBackupLimit) {
+    const metadata = JSON.stringify({ kind: 'freeseek-project', version: 1, workspace })
+    const history = parts.slice(2).reverse().flatMap((part, index) => index ? [',', part] : [part])
+    const legacy = new Blob([
+      metadata.slice(0, -1), ',"files":', parts[1], ',"revisions":[', ...history, ']}',
+    ], { type: 'application/json' })
+    if (legacy.size <= legacyBackupLimit) {
+      return legacy
+    }
+  }
+  return new Blob(parts.flatMap((part) => [part, '\n']), { type: 'application/x-ndjson' })
 }
 
-export const importWorkspaceBackup = async (blob: Blob, signal: AbortSignal) => {
-  if (blob.size > backupLimit) {
-    throw new WorkspaceBackupLimit()
+const validateWorkspaceHeader = (workspace: Workspace, files: SourceProject, expected?: string) => {
+  const first = workspace?.firstRevision ?? 1
+  if (
+    !workspace ||
+    typeof workspace.id !== 'string' ||
+    (expected !== undefined && expected !== workspace.id) ||
+    !/^[a-z0-9-]{1,64}$/i.test(workspace.id) ||
+    typeof workspace.name !== 'string' || !workspace.name.trim() || workspace.name.length > 80 ||
+    !Number.isSafeInteger(workspace.revision) || workspace.revision < 0 ||
+    !Number.isSafeInteger(first) || first < 1 || first > Math.max(1, workspace.revision) ||
+    !Array.isArray(files) || files.length > workspaceLimits.files ||
+    !files.every((file) => typeof file?.path === 'string' && typeof file.text === 'string')
+  ) {
+    throw new Error('Invalid project backup')
   }
-  return importWorkspaceSnapshot(JSON.parse(await blob.text()), signal)
+  validateProject(files, workspaceLimits)
 }
+
+const stepBack = (item: WorkspaceRevision, expected: number, state: Map<string, string>) => {
+  if (
+    item?.revision !== expected ||
+    !Number.isFinite(item.createdAt) ||
+    !['patch', 'import', 'restore'].includes(item.kind) ||
+    !Array.isArray(item.changes) || item.changes.length > workspaceLimits.files * 2
+  ) {
+    throw new Error('Invalid project revision')
+  }
+  const seen = new Set<string>()
+  for (const change of item.changes) {
+    if (
+      typeof change?.path !== 'string' || !validProjectPath(change.path) || seen.has(change.path) ||
+      change.before === change.after ||
+      (change.before !== null && typeof change.before !== 'string') ||
+      (change.after !== null && typeof change.after !== 'string') ||
+      (state.get(change.path) ?? null) !== change.after
+    ) {
+      throw new Error('Invalid project revision')
+    }
+    seen.add(change.path)
+    if (change.before === null) {
+      state.delete(change.path)
+    } else {
+      state.set(change.path, change.before)
+    }
+  }
+  validateProject([...state].map(([path, text]) => ({ path, text })), workspaceLimits)
+  return {
+    workspaceId: item.workspaceId,
+    revision: expected,
+    createdAt: item.createdAt,
+    kind: item.kind,
+    changes: item.changes.map(({ path, before, after }) => ({ path, before, after })),
+  }
+}
+
+const restoredWorkspace = (workspace: Workspace, id: string, files: SourceProject): Workspace => ({
+  id, name: workspace.name, fileCount: files.length,
+  createdAt: Number.isFinite(workspace.createdAt) ? workspace.createdAt : Date.now(),
+  updatedAt: Date.now(), revision: workspace.revision,
+  ...(workspace.firstRevision && { firstRevision: workspace.firstRevision }),
+  ...(workspace.source &&
+    typeof workspace.source.repository === 'string' &&
+    /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(workspace.source.repository) &&
+    /^[a-f0-9]{40}$/i.test(workspace.source.revision) && {
+      source: { repository: workspace.source.repository, revision: workspace.source.revision },
+    }),
+})
 
 export const importWorkspaceSnapshot = async (
-  snapshot: unknown,
-  signal: AbortSignal,
-  expected?: string
+  snapshot: unknown, signal: AbortSignal, expected?: string, pendingHistoryImport?: string
 ) => {
   const data = snapshot as {
     kind?: unknown
@@ -412,96 +493,195 @@ export const importWorkspaceSnapshot = async (
     revisions: WorkspaceRevision[]
   }
   signal.throwIfAborted()
-  const { workspace, files, revisions } = data
+  const { workspace, files, revisions } = data ?? {}
   if (
-    data.kind !== 'freeseek-project' ||
-    data.version !== 1 ||
-    !workspace ||
-    typeof workspace.id !== 'string' ||
-    (expected !== undefined && expected !== workspace.id) ||
-    !/^[a-z0-9-]{1,64}$/i.test(workspace.id) ||
-    typeof workspace.name !== 'string' ||
-    !workspace.name.trim() ||
-    workspace.name.length > 80 ||
-    !Array.isArray(files) ||
-    !files.every((file) => typeof file?.path === 'string' && typeof file.text === 'string') ||
-    !Array.isArray(revisions) ||
-    revisions.length !== workspace.revision
+    data?.kind !== 'freeseek-project' || data.version !== 1 || !workspace ||
+    workspace.firstRevision !== undefined || !Array.isArray(revisions) || revisions.length !== workspace.revision
   ) {
     throw new Error('Invalid project backup')
   }
-  validateProject(files, workspaceLimits)
+  validateWorkspaceHeader(workspace, files, expected)
   const state = new Map(files.map(({ path, text }) => [path, text]))
   const chain: WorkspaceRevision[] = []
   for (let index = revisions.length - 1; index >= 0; index--) {
-    const item = revisions[index]
-    if (
-      item?.revision !== index + 1 ||
-      !Number.isFinite(item.createdAt) ||
-      !['patch', 'import', 'restore'].includes(item.kind) ||
-      !Array.isArray(item.changes) ||
-      item.changes.length > workspaceLimits.files * 2
-    ) {
-      throw new Error('Invalid project revision')
-    }
-    const seen = new Set<string>()
-    for (const change of item.changes) {
-      if (
-        typeof change?.path !== 'string' ||
-        !validProjectPath(change.path) ||
-        seen.has(change.path) ||
-        change.before === change.after ||
-        (change.before !== null && typeof change.before !== 'string') ||
-        (change.after !== null && typeof change.after !== 'string') ||
-        (state.get(change.path) ?? null) !== change.after
-      ) {
-        throw new Error('Invalid project revision')
-      }
-      seen.add(change.path)
-      if (change.before === null) {
-        state.delete(change.path)
-      } else {
-        state.set(change.path, change.before)
-      }
-    }
-    validateProject(
-      [...state].map(([path, text]) => ({ path, text })),
-      workspaceLimits
-    )
-    chain.push({
-      workspaceId: workspace.id,
-      revision: item.revision,
-      createdAt: item.createdAt,
-      kind: item.kind,
-      changes: item.changes.map(({ path, before, after }) => ({ path, before, after })),
-    })
+    chain.push(stepBack(revisions[index], index + 1, state))
     signal.throwIfAborted()
   }
   const saved = await getWorkspace(workspace.id)
   const id = saved ? createId() : workspace.id
   return insertWorkspace(
-    {
-      id,
-      name: workspace.name,
-      fileCount: files.length,
-      createdAt: Number.isFinite(workspace.createdAt) ? workspace.createdAt : Date.now(),
-      updatedAt: Date.now(),
-      revision: revisions.length,
-      ...(workspace.source &&
-        typeof workspace.source.repository === 'string' &&
-        /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(workspace.source.repository) &&
-        /^[a-f0-9]{40}$/i.test(workspace.source.revision) && {
-          source: { repository: workspace.source.repository, revision: workspace.source.revision },
-        }),
-    },
+    { ...restoredWorkspace(workspace, id, files), pendingHistoryImport },
     files.map(({ path, text }) => ({ path, text })),
     chain.reverse(),
     signal
   )
 }
 
+async function* archiveRecords(bytes: AsyncIterable<Uint8Array>, declared: number, signal: AbortSignal) {
+  if (declared > archiveLimit) {
+    throw new WorkspaceBackupLimit()
+  }
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const encoder = new TextEncoder()
+  let received = 0, recordBytes = 0
+  let parts: string[] = []
+  for await (const buffer of bytes) {
+    signal.throwIfAborted()
+    received += buffer.byteLength
+    if (received > declared) {
+      throw new Error('Invalid project backup size')
+    }
+    const lines = decoder.decode(buffer, { stream: true }).split('\n')
+    for (const [index, line] of lines.entries()) {
+      recordBytes += encoder.encode(line).byteLength
+      if (recordBytes > recordLimit) {
+        throw new WorkspaceBackupLimit()
+      }
+      if (line) {
+        parts.push(line)
+      }
+      if (index < lines.length - 1) {
+        const text = parts.join('')
+        parts = []
+        recordBytes = 0
+        yield JSON.parse(text) as unknown
+      }
+    }
+  }
+  if (decoder.decode() || parts.length || received !== declared) {
+    throw new Error('Incomplete project backup')
+  }
+}
+
+/** Stream and validate the entire history, including the ZIP entry's trailing CRC, before committing. */
+export const importWorkspaceArchive = async (
+  bytes: AsyncIterable<Uint8Array>, size: number, signal: AbortSignal, expected?: string, pendingHistoryImport?: string
+) => {
+  const records = archiveRecords(bytes, size, signal)
+  try {
+    const header = (await records.next()).value as { kind?: string; version?: number; workspace: Workspace } | undefined
+    const files = (await records.next()).value as SourceProject
+    if (header?.kind !== 'freeseek-project' || header.version !== 2) {
+      throw new Error('Invalid project backup')
+    }
+    const workspace = header.workspace
+    validateWorkspaceHeader(workspace, files, expected)
+    const state = new Map(files.map(({ path, text }) => [path, text]))
+    const tx = (await open()).transaction(['workspaces', 'files', 'revisions', 'revisionSummaries'], 'readwrite')
+    const projects = tx.objectStore('workspaces')
+    const done = tx.done
+    void done.catch(() => {})
+    let reading = true
+    let failure: unknown
+    let waiter: { resolve: () => void; reject: (reason: unknown) => void } | undefined
+    const active = () => failure
+      ? Promise.reject(failure)
+      : new Promise<void>((resolve, reject) => { waiter = { resolve, reject } })
+    // Local file reads can yield without an IDB request pending. Keep the single transaction open
+    // and resume writes inside an IDB response task, after a record or the final CRC has been verified.
+    const keepAlive = (async () => {
+      while (reading) {
+        await projects.getKey(workspace.id)
+        const current = waiter
+        waiter = undefined
+        current?.resolve()
+      }
+    })().catch((error: unknown) => {
+      failure = error
+      waiter?.reject(error)
+    })
+    let saved: Workspace
+    try {
+      const id = (await projects.getKey(workspace.id)) ? createId() : workspace.id
+      saved = { ...restoredWorkspace(workspace, id, files), pendingHistoryImport }
+      const revisions = tx.objectStore('revisions')
+      const summaries = tx.objectStore('revisionSummaries')
+      const first = workspace.firstRevision ?? 1
+      let revision = workspace.revision
+      for await (const raw of records) {
+        signal.throwIfAborted()
+        if (revision < first) {
+          throw new Error('Unexpected project revision')
+        }
+        const entry = { ...stepBack(raw as WorkspaceRevision, revision--, state), workspaceId: id }
+        await active()
+        await Promise.all([revisions.add(entry), summaries.add(summarizeRevision(entry))])
+      }
+      signal.throwIfAborted()
+      if (revision !== first - 1) {
+        throw new Error('Incomplete project revisions')
+      }
+      await active()
+      await Promise.all([
+        projects.add(saved),
+        ...files.map(({ path, text }) => tx.objectStore('files').add({ workspaceId: id, path, text })),
+      ])
+    } catch (error) {
+      try { tx.abort() } catch { /* Already aborted by the browser. */ }
+      throw error
+    } finally {
+      reading = false
+      await keepAlive
+    }
+    await done
+    receive(saved)
+    logEvent('storage', 'workspace.created', { fileCount: saved.fileCount })
+    return saved
+  } finally {
+    await records.return(undefined)
+  }
+}
+
+export const importWorkspaceBackup = async (blob: Blob, signal: AbortSignal) => {
+  const prefix = await blob.slice(0, 64).text()
+  if (prefix.startsWith('{"kind":"freeseek-project","version":2,')) {
+    const bytes = (async function* () {
+      const reader = blob.stream().getReader()
+      try {
+        for (;;) {
+          const part = await reader.read()
+          if (part.done) {
+            return
+          }
+          yield part.value
+        }
+      } finally {
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
+      }
+    })()
+    return importWorkspaceArchive(bytes, blob.size, signal)
+  }
+  if (blob.size > legacyBackupLimit) {
+    throw new WorkspaceBackupLimit()
+  }
+  return importWorkspaceSnapshot(JSON.parse(await blob.text()), signal)
+}
+
+export const pruneWorkspaceRevisions = async (id: string, expected: number) => {
+  const tx = (await open()).transaction(['workspaces', 'revisions', 'revisionSummaries'], 'readwrite')
+  const workspaces = tx.objectStore('workspaces')
+  const workspace = await workspaces.get(id)
+  if (!workspace || workspace.revision !== expected) {
+    throw new WorkspaceConflict()
+  }
+  const firstRevision = workspace.revision - retainedWorkspaceRevisions + 1
+  if (firstRevision <= (workspace.firstRevision ?? 1)) {
+    await tx.done
+    return false
+  }
+  const range = IDBKeyRange.bound([id, 0], [id, firstRevision], false, true)
+  const updated = { ...workspace, firstRevision }
+  await Promise.all([
+    tx.objectStore('revisions').delete(range), tx.objectStore('revisionSummaries').delete(range),
+    workspaces.put(updated), tx.done,
+  ])
+  receive(updated)
+  return true
+}
+
 /** Roll back copies created by the current history import. Existing projects are never replaced. */
-export const discardImportedWorkspaces = async (ids: Iterable<string>) => {
+export const discardImportedWorkspaces = async (ids: Iterable<string>, expected?: number) => {
   const imported = [...ids]
   if (!imported.length) {
     return
@@ -511,6 +691,9 @@ export const discardImportedWorkspaces = async (ids: Iterable<string>) => {
     'readwrite'
   )
   const files = tx.objectStore('files')
+  if (expected !== undefined && (await tx.objectStore('workspaces').get(imported[0]))?.revision !== expected) {
+    throw new WorkspaceConflict()
+  }
   for (const id of imported) {
     const keys = await files.index('workspace').getAllKeys(id)
     await Promise.all([
@@ -524,3 +707,24 @@ export const discardImportedWorkspaces = async (ids: Iterable<string>) => {
   const removed = new Set(imported)
   useWorkspaces.setState(({ items }) => ({ items: items.filter(({ id }) => !removed.has(id)) }))
 }
+
+/** The history commit decides which copies become visible. Repeating this after a crash is safe. */
+export const finishHistoryWorkspaceImport = async (id: string, keep: ReadonlySet<string>) => {
+  const db = await open()
+  const tx = db.transaction('workspaces', 'readwrite')
+  const discarded: string[] = []
+  for (const workspace of await tx.store.getAll()) {
+    if (workspace.pendingHistoryImport !== id) {
+      continue
+    }
+    if (keep.has(workspace.id)) {
+      await tx.store.put({ ...workspace, pendingHistoryImport: undefined })
+    } else {
+      discarded.push(workspace.id)
+    }
+  }
+  await tx.done
+  await discardImportedWorkspaces(discarded)
+  await refreshWorkspaces()
+}
+export const deleteWorkspace = (id: string, expected: number) => discardImportedWorkspaces([id], expected)

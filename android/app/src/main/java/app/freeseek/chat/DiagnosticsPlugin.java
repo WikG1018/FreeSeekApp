@@ -1,10 +1,15 @@
 package app.freeseek.chat;
 
 import android.app.Activity;
+import android.app.usage.StorageStats;
+import android.app.usage.StorageStatsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Process;
+import android.os.storage.StorageManager;
 import android.provider.DocumentsContract;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSObject;
@@ -113,6 +118,30 @@ public class DiagnosticsPlugin extends Plugin {
         }));
     }
 
+    @PluginMethod
+    public void storageUsage(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            call.reject("System storage statistics unavailable");
+            return;
+        }
+        deviceWorker.execute(() -> {
+            Context context = getContext();
+            try {
+                StorageManager volumes = context.getSystemService(StorageManager.class);
+                StorageStatsManager manager = context.getSystemService(StorageStatsManager.class);
+                StorageStats stats = manager.queryStatsForUid(
+                    volumes.getUuidForPath(context.getDataDir()), Process.myUid());
+                call.resolve(new JSObject()
+                    .put("appBytes", stats.getAppBytes())
+                    .put("dataBytes", stats.getDataBytes())
+                    .put("cacheBytes", stats.getCacheBytes()));
+            } catch (Exception error) {
+                DiagnosticsLog.error(context, "backup", "storage-usage.unavailable", error);
+                call.reject("System storage statistics unavailable");
+            }
+        });
+    }
+
     private static JSObject logSnapshot(Context context) {
         return DiagnosticsLog.snapshot(context)
             .put("retainedClient", RetainedClientLog.snapshot(context))
@@ -160,6 +189,11 @@ public class DiagnosticsPlugin extends Plugin {
         String script = call.getString("script", "");
         if (script.matches("[A-Za-z0-9_-]{1,64}\\.[a-f0-9]{8}\\.(js|css)")) {
             report.put("script", script);
+        }
+        String step = call.getString("step", "");
+        if (Arrays.asList("shell", "bundle", "polyfills:load", "polyfills:skip",
+            "app:importing", "app:loaded", "mounted", "handoff").contains(step)) {
+            report.put("step", step);
         }
         report.put("line", Math.max(0, Math.min(1_000_000, call.getInt("line", 0))));
         report.put("column", Math.max(0, Math.min(1_000_000, call.getInt("column", 0))));

@@ -31,6 +31,7 @@ export const NativeDiagnostics = registerPlugin<{
   recordHistory: (options: { present: boolean; sessionCount?: number }) => Promise<void>
   retainClientEvents: (options: { events: DiagnosticEvent[] }) => Promise<void>
   snapshot: () => Promise<NativeSnapshot>
+  storageUsage: () => Promise<{ appBytes: number; dataBytes: number; cacheBytes: number }>
   readEvents: () => Promise<NativeLogSnapshot>
   exportStartup: (options: {
     mode: 'fallback'

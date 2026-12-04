@@ -4,6 +4,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -316,16 +317,35 @@ const PageBar = ({
 
 const TableReader = ({
   sheets,
+  location,
 }: {
   sheets: Extract<ArtifactReading, { kind: 'table' }>['sheets']
+  location?: { sheet: string; cell: string }
 }) => {
   const t = useTranslate()
-  const [sheet, setSheet] = useState(0)
-  const [page, setPage] = useState(0)
-  const [columnPage, setColumnPage] = useState(0)
+  const target = useMemo(() => {
+    if (!location) {return undefined}
+    const match = /^([A-Z]+)([1-9]\d*)$/.exec(location.cell)
+    const sheet = sheets.findIndex(s => s.name === location.sheet)
+    if (!match || sheet < 0) {return undefined}
+    const source = sheets[sheet]
+    const row = source.rowNumbers?.indexOf(Number(match[2])) ?? Number(match[2]) - 1
+    const column = [...match[1]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
+    if (row < 0 || !source.rows[row] || column >= source.rows[row].length) {return undefined}
+    const pinned = Math.min(COLUMNS_PER_PAGE - 1, source.layout?.freezeColumns ?? 0)
+    const heads = Math.max(1, source.rowNumbers?.filter(n => n <= (source.layout?.freezeRows ?? 0)).length ?? 0)
+    return { sheet, row, column, page: Math.floor(Math.max(0, row - heads) / ROWS_PER_PAGE),
+      columnPage: Math.floor(Math.max(0, column - pinned) / (COLUMNS_PER_PAGE - pinned)) }
+  }, [location, sheets])
+  const [sheet, setSheet] = useState(target?.sheet ?? 0)
+  const [page, setPage] = useState(target?.page ?? 0)
+  const [columnPage, setColumnPage] = useState(target?.columnPage ?? 0)
   const [formula, setFormula] = useState<string>()
-  const [anchor, setAnchor] = useState<{ sheet: number; row: number; column: number }>()
+  const [anchor, setAnchor] = useState<{ sheet: number; row: number; column: number } | undefined>(target)
   const contentRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (target) {contentRef.current?.querySelector('[data-reader-hit="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })}
+  }, [target])
   const current = sheets[sheet]
   const layout = current.layout
   const headers = current.rows[0] ?? []
@@ -338,7 +358,7 @@ const TableReader = ({
     [current]
   )
   const pages = Math.max(1, Math.ceil(bodyCount / ROWS_PER_PAGE))
-  const pinned = Math.min(columns, layout?.freezeColumns ?? 0)
+  const pinned = Math.min(columns, COLUMNS_PER_PAGE - 1, layout?.freezeColumns ?? 0)
   const pageColumns = COLUMNS_PER_PAGE - pinned
   const columnPages = Math.max(1, Math.ceil((columns - pinned) / pageColumns))
   const fromRow = headCount + page * ROWS_PER_PAGE
@@ -368,7 +388,7 @@ const TableReader = ({
       1,
       destination.rowNumbers?.filter((number) => number <= (freezes?.freezeRows ?? 0)).length ?? 0
     )
-    const pins = freezes?.freezeColumns ?? 0
+    const pins = Math.min(COLUMNS_PER_PAGE - 1, freezes?.freezeColumns ?? 0)
     setPage(Math.floor(Math.max(0, target.row - heads) / ROWS_PER_PAGE))
     setColumnPage(Math.floor(Math.max(0, target.column - pins) / (COLUMNS_PER_PAGE - pins)))
     setAnchor(target)
@@ -386,11 +406,12 @@ const TableReader = ({
   }
   const hit = (row: number, column: number) =>
     Boolean(
-      search.needle && anchor?.sheet === sheet && anchor.row === row && anchor.column === column
+      (search.needle || target) && anchor?.sheet === sheet && anchor.row === row && anchor.column === column
     )
 
   return (
     <div className={styles.reader}>
+      {location && <small role="status">{target ? location.sheet + ' · ' + location.cell : t('agentOriginalCellUnavailable')}</small>}
       <ReaderToolbar
         navigation={
           sheets.length > 1 ? (
@@ -877,10 +898,12 @@ export const ArtifactReader = ({
   value,
   fileId,
   fileName,
+  location,
 }: {
   value: ArtifactReading
   fileId: string
   fileName?: string
+  location?: { sheet: string; cell: string }
 }) => {
   const t = useTranslate()
   if (value.kind === 'pages') {
@@ -893,7 +916,7 @@ export const ArtifactReader = ({
     return <DocumentReader sections={value.sections} />
   }
   if (value.kind === 'table') {
-    return <TableReader sheets={value.sheets} />
+    return <TableReader sheets={value.sheets} location={location} />
   }
   if (value.kind === 'project') {
     return <ProjectReader files={value.files} />

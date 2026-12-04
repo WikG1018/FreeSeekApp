@@ -26,6 +26,8 @@ export type AgentStopReason =
   | 'source-failed'
   | 'waiting-browser'
   | 'waiting-foreground'
+  | 'waiting-runtime'
+  | 'runtime-interrupted'
   | 'criteria-unmet'
   | 'no-progress'
   | 'interrupted'
@@ -55,6 +57,55 @@ export type AgentGoalDraft = {
   minutes: AgentBudgetMinutes
 }
 
+export type TaskQuestion = { id: string; question: string; choices: string[]; multiple?: true }
+export type TaskAnswer = { id: string; question: string; answer: string }
+export const TASK_ANSWER_LIMIT = 2000
+
+export const taskQuestion = (
+  id: string,
+  input: Record<string, unknown>
+): TaskQuestion | undefined => {
+  const question = typeof input.question === 'string' ? input.question.trim() : ''
+  const choices = input.choices ?? []
+  const multiple = input.multiple
+  if (
+    !id ||
+    !question ||
+    question.length > 400 ||
+    (multiple !== undefined && typeof multiple !== 'boolean') ||
+    !Array.isArray(choices) ||
+    choices.length > 5 ||
+    !choices.every(
+      (choice): choice is string =>
+        typeof choice === 'string' && choice.trim().length > 0 && choice.trim().length <= 100
+    )
+  ) {
+    return undefined
+  }
+  const unique = [...new Set(choices.map((choice) => choice.trim()))]
+  return { id, question, choices: unique, ...(multiple && unique.length > 1 && { multiple }) }
+}
+
+export const recordTaskAnswer = (
+  run: AgentTaskRun,
+  id: string,
+  value: string
+): TaskAnswer[] | undefined => {
+  const pending = run.pendingQuestion
+  const answer = value.trim()
+  if (
+    run.status !== 'awaiting-input' ||
+    !pending ||
+    pending.id !== id ||
+    !answer ||
+    answer.length > TASK_ANSWER_LIMIT ||
+    run.answers?.some((entry) => entry.id === id)
+  ) {
+    return undefined
+  }
+  return [...(run.answers ?? []).slice(-31), { id, question: pending.question, answer }]
+}
+
 export type AgentTaskRun = {
   id: string
   mode: AgentRunMode
@@ -62,10 +113,13 @@ export type AgentTaskRun = {
   revision: number
   approvedRevision?: number
   question?: string
+  pendingQuestion?: TaskQuestion
+  answers?: TaskAnswer[]
   reason?: AgentStopReason
   criteria: string[]
   /** Criteria marked complete by the runtime after checking the referenced evidence or artifact. */
   met: number[]
+  checks?: { criterion: number; outcome: 'verified' | 'mismatch' | 'review'; projectHash?: string }[]
   budgetMinutes: AgentBudgetMinutes
   budgetRequests: number
   /** Cumulative limit across automatic rounds and user-directed resumes. */
@@ -131,6 +185,7 @@ export const canResumeAgentRun = (run: AgentTaskRun) =>
 export const resumesInForeground = (reason: AgentStopReason | undefined) =>
   reason === 'waiting-browser' ||
   reason === 'waiting-foreground' ||
+  reason === 'waiting-runtime' ||
   reason === 'checkpoint-missing' ||
   reason === 'host-busy' ||
   reason === 'host-unavailable' ||
@@ -138,7 +193,9 @@ export const resumesInForeground = (reason: AgentStopReason | undefined) =>
 export const isPlanWaitingForUser = (
   run: AgentTaskRun | undefined
 ): run is AgentTaskRun & { status: 'awaiting-review' | 'awaiting-input' } =>
-  run?.mode === 'plan' && (run.status === 'awaiting-review' || run.status === 'awaiting-input')
+  run?.mode === 'plan' &&
+  !run.pendingQuestion &&
+  (run.status === 'awaiting-review' || run.status === 'awaiting-input')
 
 export const planConversation = (history: readonly Message[]) => {
   const last = history.at(-1)

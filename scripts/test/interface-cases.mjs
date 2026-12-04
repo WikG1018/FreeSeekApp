@@ -66,6 +66,7 @@ export const runInterfaceCases = async ({ run }) => {
         const unknown = provider({ prompt_tokens: 2000, completion_tokens: 1 }, 'openai')
         const reply = a.fixtures.assistant('cache-reply', '这里可以查看缓存命中率。', {
           model: 'synthetic-cache-model',
+          timing: { elapsedMs: 78_000, generation: { elapsedMs: 44_000, tokens: 2_101 } },
           usage: first,
           usageHistory: [first, second, unknown].map((usage) => ({ createdAt: Date.now(), usage })),
         })
@@ -90,6 +91,10 @@ export const runInterfaceCases = async ({ run }) => {
       await page.getByRole('button', { name: /tok/ }).first().click()
       await page.getByText('缓存命中率', { exact: true }).waitFor()
       await page.getByText('20.7%', { exact: true }).waitFor()
+      const detail = page.getByRole('region', { name: '本轮回复详情' })
+      await detail.getByText('1分18秒', { exact: true }).waitFor()
+      await detail.getByText(/47\.8.*token\/s/).waitFor()
+      assert.match(await page.getByRole('button', { name: /本轮回复详情/ }).innerText(), /^1分18秒/)
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('usage'))
       const totals = page.locator('[data-settings-page="usage"]')
       await totals.getByText('缓存命中率').waitFor()
@@ -304,6 +309,31 @@ export const runInterfaceCases = async ({ run }) => {
             }
             events.push('[DONE]')
           }
+          if (requests === 2) {
+            if (official) {
+              const index = events.findIndex((event) => event.type === 'content_block_start')
+              events[index].content_block.text = text[0]
+              events.splice(index + 1, 0, {
+                type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(1) },
+              })
+            } else {
+              const first = events[0].choices[0]
+              first.delta.content = text[0]
+              delete first.finish_reason
+              events.splice(1, 0, { choices: [{ delta: { content: text.slice(1) }, finish_reason: 'stop' }] })
+            }
+            const encoder = new TextEncoder()
+            return new Response(new ReadableStream({
+              async start(controller) {
+                for (const event of events) {
+                  controller.enqueue(encoder.encode('data: ' +
+                    (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n'))
+                  await new Promise((resolve) => setTimeout(resolve, 30))
+                }
+                controller.close()
+              },
+            }), { headers: { 'Content-Type': 'text/event-stream' } })
+          }
           return new Response(
             events.map((event) => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n\n`).join(''),
             { headers: { 'Content-Type': 'text/event-stream' } }
@@ -314,12 +344,26 @@ export const runInterfaceCases = async ({ run }) => {
       }, { protocol, versions })
 
       const usage = page.getByTestId('message-scroll').getByRole('button', { name: /tok/ })
+      const recordedTimings = new Map()
       const verifyReply = async ({ text, rate, input, output }) => {
         await page.evaluate(() => window.__audit.waitIdle())
         await page.getByText(text, { exact: true }).waitFor()
         assert.equal(await usage.count(), 1)
         assert.match(await usage.getAttribute('title'), new RegExp(`缓存命中率 ${rate}`))
-        assert.match(await usage.innerText(), new RegExp(`^${(input + output).toLocaleString('zh-CN')} tok`))
+        assert.ok((await usage.innerText()).includes((input + output).toLocaleString('zh-CN') + ' tok'))
+        if (protocol === 'deepseek') assert.match(await usage.innerText(), /¥\d+\.\d{5}$/)
+        const timing = await page.evaluate(async () => {
+          const a = window.__audit
+          const session = await a.db.loadSession(a.store.useChatStore.getState().activeId)
+          return a.branches.getVisibleMessages(session).at(-1).timing
+        })
+        assert.ok(timing && timing.elapsedMs >= 0)
+        if (text === versions[1].text) {
+          assert.ok(timing.generation?.elapsedMs > 0)
+          assert.equal(timing.generation.tokens, output)
+        }
+        if (recordedTimings.has(text)) assert.deepEqual(timing, recordedTimings.get(text))
+        recordedTimings.set(text, timing)
       }
       await verifyReply(versions[0])
       const regenerate = page.getByRole('button', { name: '重新生成', exact: true })
@@ -612,12 +656,20 @@ export const runInterfaceCases = async ({ run }) => {
       await page.setViewportSize({ width: 320, height: 520 })
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('account'))
       const scroll = page.getByTestId('settings-scroll')
+      const advanced = page.getByRole('button', { name: '高级自定义配置', exact: true })
+      await advanced.waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
       await scroll.evaluate((el) => {
         el.scrollTop = el.scrollHeight
+        // Record the actual departure position if the browser scrolls the row into view.
+        el.addEventListener('click', () => { el.dataset.auditScrollBefore = String(el.scrollTop) }, {
+          capture: true,
+          once: true,
+        })
       })
-      const from = await scroll.evaluate((el) => el.scrollTop)
+      await advanced.click()
+      const from = Number(await scroll.getAttribute('data-audit-scroll-before'))
       assert.ok(from > 20)
-      await page.getByRole('button', { name: '高级自定义配置', exact: true }).click()
       assert.equal(await scroll.evaluate((el) => el.scrollTop), 0)
       await page.getByRole('button', { name: '添加连接', exact: true }).click()
       await page.getByRole('button', { name: '手动配置', exact: true }).click()
@@ -632,7 +684,11 @@ export const runInterfaceCases = async ({ run }) => {
       await page.locator('[data-settings-page="providers"]').waitFor()
       await back(page)
       await page.locator('[data-settings-page="account"]').waitFor()
-      assert.ok(Math.abs((await scroll.evaluate((el) => el.scrollTop)) - from) <= 2)
+      const restored = await scroll.evaluate((el, previous) => ({
+        top: el.scrollTop,
+        expected: Math.min(previous, el.scrollHeight - el.clientHeight),
+      }), from)
+      assert.ok(Math.abs(restored.top - restored.expected) <= 2, JSON.stringify({ from, ...restored }))
       await page.keyboard.press('Escape')
       await page.getByTestId('settings-directory').waitFor()
       await page.keyboard.press('Escape')
@@ -1446,7 +1502,7 @@ export const runInterfaceCases = async ({ run }) => {
         totals: [expected, expected],
         holidayPrices: [1, 2, 1, 1],
       })
-      const replyUsage = page.getByRole('button', { name: '120.0k tok · ¥0.010', exact: true })
+      const replyUsage = page.getByRole('button', { name: '本轮回复详情 · 120.0k tok · ¥0.01000', exact: true })
       await replyUsage.click()
       await page.getByText(/另有 1 次请求的模型费用待计/).waitFor()
       if (page.viewportSize().width > 900) {

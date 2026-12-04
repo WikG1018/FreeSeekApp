@@ -6,6 +6,8 @@ import type { AgentRunMode } from '../../services/tasks/runState.js'
 import { Row, Section, SwitchRow } from './SettingsRows.js'
 import styles from './AssistantSettings.module.css'
 import type { SettingsPageId } from './settingsDialogState.js'
+import { deviceRuntimeAvailable } from '../../services/tasks/deviceRuntime.js'
+import { useDeviceRuntimeInfo, runtimeStateLabel } from './DeviceRuntimePage.js'
 
 const modeHelp = {
   task: 'agentModeTaskHelp',
@@ -55,12 +57,22 @@ const toolGroups = [
 export const AgentToolsPage = ({ open }: { open: (page: SettingsPageId) => void }) => {
   const t = useTranslate()
   const tools = useSettings((state) => state.agentTools)
+  const [info, , statusFailed] = useDeviceRuntimeInfo()
   const [failed, setFailed] = useState(false)
   return (
     <>
       <p className={styles.hint}>{t('assistantToolsApplies')}</p>
       {toolGroups.map((group) => (
         <Section key={group.label} title={t(group.label)}>
+          {group.label === 'agentCreatorTools' && deviceRuntimeAvailable() && (
+            <Row
+              label={t('agentRuntimeTitle')}
+              description={t('agentRuntimeHelp')}
+              value={t(runtimeStateLabel(info, statusFailed))}
+              target="agentRuntime"
+              onClick={() => open('agentRuntime')}
+            />
+          )}
           {group.items.map(([name, label, description]) => (
             <SwitchRow
               key={name}

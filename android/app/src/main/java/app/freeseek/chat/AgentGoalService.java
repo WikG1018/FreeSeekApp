@@ -312,7 +312,7 @@ public final class AgentGoalService extends Service {
         String status = run(view).optString("status");
         if ("pause".equals(action)) return "paused".equals(status);
         if ("stopped".equals(status)) return true;
-        if (!resumable(status)) return false;
+        if (!resumable(status) && !"awaiting-input".equals(status)) return false;
         String state = db.state(id);
         if (state == null) return false;
         AgentGoalKernel engine = new AgentGoalKernel(context);
@@ -503,11 +503,13 @@ public final class AgentGoalService extends Service {
                 previous = engine.call("stop", previous, "interrupted", now());
                 status = run(previous).optString("status");
             }
-            if (!resumable(status)) return "already-finished";
+            if (!resumable(status) && !"awaiting-input".equals(status)) return "already-finished";
             ticket.githubRetryAt = new JSONObject(previous).optLong("hostGithubRetryAt");
             JSONObject decision = new JSONObject().put("retryUnconfirmed", retryUnconfirmed)
                 .put("requestLimit", input.getJSONObject("run").optLong("requestLimit"))
                 .put("stream", input.getJSONObject("body").optBoolean("stream"));
+            org.json.JSONArray answers = input.getJSONObject("run").optJSONArray("answers");
+            if (answers != null && answers.length() > 0) decision.put("answer", answers.optJSONObject(answers.length() - 1));
             prepared = engine.call("resume", previous, now(), decision.toString());
             if (!"running".equals(run(prepared).optString("status"))) {
                 commit(db, engine, ticket.id, prepared, null);
@@ -899,6 +901,8 @@ public final class AgentGoalService extends Service {
         StringBuilder event = new StringBuilder();
         String failure = "provider-network";
         long progressAt = SystemClock.elapsedRealtime();
+        long firstOutputAt = -1;
+        long lastOutputAt = -1;
         int bytes = 0;
         try {
             while (!source.exhausted()) {
@@ -914,6 +918,8 @@ public final class AgentGoalService extends Service {
                     if ("complete".equals(phase)) break;
                     if (!phase.isEmpty()) {
                         progressAt = SystemClock.elapsedRealtime();
+                        if (firstOutputAt < 0) firstOutputAt = progressAt;
+                        lastOutputAt = progressAt;
                         ticket.renewWake();
                         ModelActivity previous = ticket.activity;
                         long now = System.currentTimeMillis();
@@ -939,6 +945,9 @@ public final class AgentGoalService extends Service {
             failure = "provider-stream";
         }
         JSONObject result = new JSONObject(ticket.kernel.call("finishModelStream", failure));
+        if (firstOutputAt >= 0 && lastOutputAt > firstOutputAt) {
+            result.put("outputDurationMs", lastOutputAt - firstOutputAt);
+        }
         return result.put("downloadedBytes", bytes);
     }
 

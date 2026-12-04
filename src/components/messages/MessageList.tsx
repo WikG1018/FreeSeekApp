@@ -30,6 +30,7 @@ import { AssistantMessage } from './AssistantMessage.js'
 import { ReplyBranchDialog } from './ReplyBranchDialog.js'
 import { ScrollToBottomContext } from './scrollContext.js'
 import { UserMessage } from './UserMessage.js'
+import { useMessageActions } from './useMessageActions.js'
 import type { Message } from '../../services/chat/types.js'
 
 /**
@@ -70,6 +71,7 @@ export const MessageList = ({
   onScrolledChange,
   onPlanReply,
   scrollToTopRef,
+  onShareMessages,
 }: {
   session: Session
   rounds?: ReadonlyMap<string, number>
@@ -77,6 +79,7 @@ export const MessageList = ({
   footer?: React.ReactNode
   onPlanReply: () => void
   scrollToTopRef?: Ref<() => void>
+  onShareMessages: (id: string, messages: readonly Message[]) => void
   /** 滚动超过阈值时上报，供悬浮顶栏决定是否浮现渐隐 */
   onScrolledChange?: (scrolled: boolean) => void
 }) => {
@@ -98,6 +101,7 @@ export const MessageList = ({
   const scrolledRef = useRef(false)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
   const allMessages = useMemo(() => getVisibleMessages(session), [session])
+  const messageActions = useMessageActions(session.id, allMessages, streaming, onShareMessages)
   const [historyWindow, setHistoryWindow] = useState<HistoryWindow>({
     sessionId: session.id,
     count: HISTORY_PAGE_SIZE,
@@ -505,6 +509,7 @@ export const MessageList = ({
           ref={scrollRef}
           className={styles.scroll}
           data-testid="message-scroll"
+          {...messageActions.triggers}
         >
           {/* 会话正文不做回弹：跟随式阅读时内容回弹会干扰输入框附近的视线 */}
           <div ref={contentRef} className={styles.column}>
@@ -524,6 +529,7 @@ export const MessageList = ({
                   sessionId={session.id}
                   message={message}
                   retryUploadId={uploadRetryId}
+                  onMessageActions={messageActions.openFromButton}
                   isFirst={visibleStart + index === 0}
                   isLast={visibleStart + index >= latestIndex - 1}
                   busy={streaming}
@@ -543,6 +549,7 @@ export const MessageList = ({
                   onSelectVersion={selectVersion}
                   onPlanReply={onPlanReply}
                   onBranchReply={requestBranch}
+                  onMessageActions={messageActions.openFromButton}
                 />
               )
             )}
@@ -558,6 +565,7 @@ export const MessageList = ({
           </div>
         </div>
         {footer}
+        {messageActions.menu}
         {branchTarget && <ReplyBranchDialog {...branchTarget} onClose={closeBranch} />}
         {messages.length > 0 && (showingEarlier || !atBottom) ? (
           <button

@@ -32,12 +32,14 @@ contextBridge.exposeInMainWorld('freeseekPublicWeb', {
   cancel: (options) => ipcRenderer.invoke('freeseek:task-web:cancel', options),
 })
 
-contextBridge.exposeInMainWorld(
-  'freeseekAgentGoals',
-  Object.fromEntries(
-    ['permission', 'start', 'snapshot', 'control', 'file', 'forget'].map((method) => [
-      method,
-      (args) => ipcRenderer.invoke('freeseek:goal:' + method, args),
-    ])
+if (process.argv.includes('--freeseek-goal-smoke')) {
+  contextBridge.exposeInMainWorld(
+    'freeseekAgentGoals',
+    Object.fromEntries(
+      ['permission', 'start', 'snapshot', 'control', 'file', 'forget'].map((method) => [
+        method,
+        (args) => ipcRenderer.invoke('freeseek:goal:' + method, args),
+      ])
+    )
   )
-)
+}

@@ -10,9 +10,10 @@ const methods = {
   HistoryVault: [
     'status', 'begin', 'putSession', 'putOriginal', 'append', 'finishEntry',
     'prepare', 'commit', 'cancel', 'deleteSession', 'listSessions', 'listOriginals',
-    'readSession', 'restoreOriginal',
+    'readSession', 'restoreOriginal', 'rebuild', 'discardDamaged',
   ],
   HistoryFiles: ['begin', 'append', 'finish', 'locate', 'prune', 'remove'],
+  Backup: ['create', 'beginArchiveEntry', 'write', 'finish', 'cancel'],
   Diagnostics: ['checkHistory', 'retainClientEvents'],
 }
 
@@ -24,6 +25,7 @@ class VaultFixture {
   diskWrites = new Map()
   diskFaults = new Map()
   generation = 0
+  retainedCopies = 0
   sequence = 0
   calls = []
   faults = new Map()
@@ -59,6 +61,22 @@ class VaultFixture {
 
   async invoke(plugin, method, args) {
     if (plugin === 'Diagnostics') return { present: false }
+    if (plugin === 'Backup') {
+      if (method === 'create') {
+        this.archive = new Map()
+        return { id: 'recovery-zip' }
+      }
+      assert.equal(args.id, 'recovery-zip')
+      if (method === 'beginArchiveEntry') {
+        this.archiveEntry = args.name
+        this.archive.set(args.name, args.key ? Buffer.from(this.disk.get(args.key)) : Buffer.alloc(0))
+      }
+      if (method === 'write') {
+        const prior = this.archive.get(this.archiveEntry)
+        this.archive.set(this.archiveEntry, Buffer.concat([prior, Buffer.from(args.data, 'base64')]))
+      }
+      return {}
+    }
     if (plugin === 'HistoryFiles') {
       if (method === 'begin') {
         this.diskWrites.set(args.key, { size: args.size, chunks: [] })
@@ -93,6 +111,21 @@ class VaultFixture {
       id: args.id, bytes: chunk.length, entryId: this.batch?.entry?.row.id,
     } : args })
     if (this.faults.has(method)) throw rejected(this.faults.get(method))
+    if (method === 'rebuild') {
+      assert.equal(args.confirmed, true)
+      if (this.faults.get('status') !== 'UNREADABLE') throw rejected('CHANGED')
+      this.faults.delete('status')
+      this.retainedCopies++
+      this.sessions.clear()
+      this.originals.clear()
+      this.generation = 0
+      return this.status()
+    }
+    if (method === 'discardDamaged') {
+      assert.equal(args.confirmed, true)
+      this.retainedCopies = 0
+      return { retainedCopies: 0 }
+    }
     if (method === 'status') {
       const status = this.status()
       await this.waitOnPause(method)
@@ -230,6 +263,7 @@ class VaultFixture {
     const records = [...this.sessions.values(), ...this.originals.values()]
     return {
       generation: this.generation,
+      retainedCopies: this.retainedCopies,
       sessionCount: this.sessions.size,
       originalCount: this.originals.size,
       missingOriginalCount: [...this.sessions.values()].reduce((sum, row) => sum + row.missingIds.length, 0),
@@ -330,6 +364,84 @@ const removePrimaryOriginalRecord = (page, fileId) => page.evaluate((fileId) => 
 }), fileId)
 
 export const runHistoryVaultCases = async (run) => {
+  await nativeApp(run, 'rebuilds an unreadable vault only from verified local chat and preserves a separate damaged copy', async (page, vault) => {
+    await page.evaluate(async () => {
+      const a = window.__audit
+      await a.seed([a.fixtures.session({
+        id: 'rebuild-primary', messages: [a.fixtures.user('u', '保留本机正文')],
+      })])
+    })
+    vault.faults.set('status', 'UNREADABLE')
+    const blocked = await page.evaluate(async () => {
+      const a = window.__audit
+      a.store.useChatStore.setState({ historyMissing: true })
+      const result = await a.historyVault.rebuildHistoryVault()
+      a.store.useChatStore.setState({ historyMissing: false })
+      a.settingsDialog.openSettings('historyBackup')
+      return result
+    })
+    assert.equal(blocked, false)
+    const rebuild = page.getByRole('button', { name: /重建本机恢复副本/ })
+    await rebuild.click()
+    const confirm = page.getByRole('dialog', { name: '重建本机恢复副本', exact: true })
+    await confirm.getByRole('button', { name: '取消', exact: true }).click()
+    assert.equal(vault.calls.filter(({ method }) => method === 'rebuild').length, 0)
+    await rebuild.click()
+    await confirm.getByRole('button', { name: '重建本机恢复副本', exact: true }).click()
+    await page.getByText('本机恢复副本已重建。', { exact: true }).waitFor()
+    assert.equal(body(vault, 'rebuild-primary'), '保留本机正文')
+    assert.equal(vault.retainedCopies, 1)
+    const discard = page.getByRole('button', { name: /删除保留的损坏副本/ })
+    await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ missingOriginals: 1 }))
+    assert.equal(await discard.isEnabled(), false)
+    assert.equal(await page.evaluate(() => window.__audit.historyVault.discardDamagedHistoryVaultCopies()), false)
+    assert.equal(vault.retainedCopies, 1)
+    await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ missingOriginals: 0 }))
+    await discard.click()
+    await page.getByRole('dialog', { name: '删除保留的损坏副本', exact: true })
+      .getByRole('button', { name: '删除', exact: true }).click()
+    await page.getByText('保留的损坏副本已删除。', { exact: true }).waitFor()
+    assert.equal(vault.retainedCopies, 0)
+    assert.equal(body(vault, 'rebuild-primary'), '保留本机正文')
+    assert.deepEqual(await localState(page), { 'rebuild-primary': '保留本机正文' })
+  })
+
+  await nativeApp(run, 'exports verified chat and originals when the WebView history is unreadable', async (page, vault) => {
+    const bytes = Buffer.from('TEST ORIGINAL')
+    await page.evaluate(async ({ original, mime }) => {
+      const { db, fixtures } = window.__audit
+      const file = { id: 'vault-original', serverId: null, name: '原件.bin', size: original.length, isImage: false, mimeType: mime }
+      await db.saveSession(fixtures.session({
+        id: 'vault-export-case',
+        messages: [fixtures.user('u', '恢复副本中的正文', { files: [file] })],
+      }), [{ id: file.id, blob: new Blob([Uint8Array.from(original)], { type: mime }) }])
+    }, { original: [...bytes], mime })
+    await page.waitForFunction(() => window.__audit.historyVault.useHistoryVault.getState().protectedSessions === 1)
+    const existingKeys = [...vault.disk.keys()].sort()
+    await page.context().addInitScript(() => {
+      const open = IDBFactory.prototype.open
+      IDBFactory.prototype.open = function (name, ...args) {
+        if (name === 'freeseek') throw new DOMException('Test database unavailable', 'UnknownError')
+        return open.call(this, name, ...args)
+      }
+    })
+    await page.reload()
+    const button = page.getByRole('button', { name: '导出本机恢复副本', exact: true })
+    await button.click()
+    await page.getByText('备份已保存', { exact: true }).waitFor().catch(async (error) => {
+      const notices = await page.getByRole('alert').allTextContents()
+      assert.fail([error.message, ...notices, 'vault operations: ' + vault.calls.map(({ method }) => method).join(', ')].join('\n'))
+    })
+    await button.waitFor()
+    assert.equal(vault.generation, 1)
+    assert.deepEqual([...vault.disk.keys()].sort(), existingKeys)
+    const manifest = JSON.parse(vault.archive.get('manifest.json').toString())
+    assert.deepEqual(manifest.sessions, ['vault-export-case'])
+    assert.equal(manifest.partial.kind, 'recovery')
+    assert.ok([...vault.archive.values()].some((entry) => entry.equals(bytes)))
+    assert.ok([...vault.archive.values()].some((entry) => entry.toString().includes('恢复副本中的正文')))
+  })
+
   await nativeApp(run, 'reconciles a restart on both sides of a single delete receipt', async (page, vault) => {
     await saveChats(page, { targeted: '已确认删除的会话', retained: '另一个会话' })
     const before = vault.generation
@@ -783,6 +895,44 @@ export const runHistoryVaultCases = async (run) => {
     assert.deepEqual(await localState(page), { 'retain-during-recovery': '保留' })
     assert(!vault.sessions.has('delete-during-recovery'))
     assert.equal(await digestLocalOriginal(page, fileId), digest(Buffer.from(original)))
+  })
+
+  await nativeApp(run, 'recovers intact chats beside one unreadable local chat without replacing its copy', async (page, vault) => {
+    const backups = await page.evaluate(async () => {
+      const { db, fixtures } = window.__audit
+      const damaged = fixtures.session({ id: 'damaged', messages: [fixtures.user('u', '原有副本')] })
+      await db.saveSession(damaged)
+      const opening = indexedDB.open('freeseek')
+      const database = await new Promise((resolve, reject) => {
+        opening.onsuccess = () => resolve(opening.result)
+        opening.onerror = () => reject(opening.error)
+      })
+      try {
+        const tx = database.transaction('sessions', 'readwrite')
+        tx.objectStore('sessions').put({ id: damaged.id, title: '正文无法读取', createdAt: 1, updatedAt: 1 })
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve
+          tx.onabort = () => reject(tx.error)
+        })
+      } finally {
+        database.close()
+      }
+      return [damaged, fixtures.session({ id: 'restorable', messages: [fixtures.user('u', '完整的可恢复会话')] })]
+    })
+    for (const chat of backups) {
+      const bytes = Buffer.from(JSON.stringify(chat))
+      vault.write(vault.sessions, { id: chat.id, size: bytes.length, revision: 'saved', originalIds: [], missingIds: [] }, bytes)
+    }
+    vault.generation++
+    const restored = await page.evaluate(async () => {
+      const { db, historyVault } = window.__audit
+      const result = await historyVault.restoreHistoryVault()
+      return { result, index: (await db.vaultSessionIndex()).map(({ id }) => id).sort(),
+        text: (await db.loadSession('restorable')).messages[0].content }
+    })
+    assert.deepEqual(restored, { result: { sessions: 1, originals: 0, kept: 0, missing: 0, skipped: 1 },
+      index: ['damaged', 'restorable'], text: '完整的可恢复会话' })
+    assert.equal(body(vault, 'damaged'), '原有副本')
   })
 
   await nativeApp(run, 'restores paged snapshots with a colliding original ID and preserves both byte streams', async (page, vault) => {

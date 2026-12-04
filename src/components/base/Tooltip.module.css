@@ -3,10 +3,11 @@
 }
 
 .tooltip {
+  zoom: var(--fs-overlay-scale);
   position: fixed;
   z-index: 2000;
   box-sizing: border-box;
-  max-width: calc(100vw - 28px);
+  max-width: calc((100vw - 28px) / var(--fs-overlay-scale));
   padding: 4px 8px;
   border-radius: 10px;
   background-color: var(--dsw-alias-tooltip-bg);

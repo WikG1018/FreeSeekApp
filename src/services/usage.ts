@@ -3,7 +3,7 @@ import { localDayKey as dayKey } from '../utils/localDate.js'
 import type { CacheCounts, MessageUsage } from './api/types.js'
 import { addCacheCounts, recordedCache } from './api/providerUsage.js'
 import { visitStoredSessions } from './chat/db.js'
-import type { AssistantMessage, Session } from './chat/types.js'
+import type { AssistantMessage, ReplyUsageEntry, Session } from './chat/types.js'
 import { usageEntries } from './chat/usage.js'
 import { THIRD_PARTY_SEARCH_RATE } from './api/search.js'
 
@@ -225,6 +225,7 @@ const isPeakBeijing = (timestamp: number): boolean => {
 export type UsageTotals = {
   unpricedRequests: number
   requests: number
+  memoryRequests: number
   /** 缓存命中输入 tokens */
   cacheReadTokens: number
   /** 缓存未命中输入 tokens（含缓存写入） */
@@ -242,6 +243,7 @@ export type DayUsage = UsageTotals & { date: string }
 const emptyTotals = (): UsageTotals => ({
   unpricedRequests: 0,
   requests: 0,
+  memoryRequests: 0,
   cacheReadTokens: 0,
   cacheMissTokens: 0,
   measuredCacheHits: 0,
@@ -255,9 +257,11 @@ const addUsage = (
   totals: UsageTotals,
   detail: MessageUsageDetail,
   priced: boolean,
-  cache: CacheCounts | null
+  cache: CacheCounts | null,
+  memory: boolean
 ) => {
   totals.requests += 1
+  totals.memoryRequests += Number(memory)
   if (!priced) {
     totals.unpricedRequests += 1
   }
@@ -328,23 +332,26 @@ export const computeMessageUsage = (
   }
 }
 
-type UsageEntry = { createdAt: number; usage: MessageUsage; model?: string }
+type UsageEntry = ReplyUsageEntry & { source?: 'memory' }
 
 const estimateEntry = (message: PricedModel, entry: UsageEntry, pricing: PricingState) => {
-  const rate = messagePricing(message, pricing, entry.model)
+  const request = entry.providerId !== undefined || entry.requestedModel !== undefined ? {
+    connection: entry.providerId === undefined
+      ? message.connection : entry.providerId ? { providerId: entry.providerId } : undefined,
+    model: entry.requestedModel ?? entry.model ?? null,
+    responseModel: entry.model,
+  } : message
+  const rate = messagePricing(request, pricing, entry.model)
   const detail = computeMessageUsage(entry.usage, entry.createdAt, rate ?? UNPRICED)
   // An older record can include both billable searches and model usage with no token price.
   const priced = Boolean(rate || (detail.tokens === 0 && entry.usage.standalone_search_requests))
   return { detail, priced }
 }
 
-const entryCache = (message: PricedModel, { usage, model }: UsageEntry) =>
-  recordedCache(
-    usage,
-    message.connection
-      ? message.connection.providerId === 'deepseek'
-      : model !== undefined && pricedModels.includes(model)
-  )
+const entryCache = (message: PricedModel, { usage, model, providerId }: UsageEntry) => {
+  const connection = providerId === undefined ? message.connection?.providerId : providerId
+  return recordedCache(usage, connection ? connection === 'deepseek' : model !== undefined && pricedModels.includes(model))
+}
 
 export const replyCacheCounts = (message: AssistantMessage) =>
   usageEntries(message).reduce<CacheCounts | null>(
@@ -386,7 +393,7 @@ export const summarizeSessionUsage = (session: Session, pricing = usePricing.get
   const total = emptyTotals()
   visitUsageEntries(session, (message, entry) => {
     const { detail, priced } = estimateEntry(message, entry, pricing)
-    addUsage(total, detail, priced, entryCache(message, entry))
+    addUsage(total, detail, priced, entryCache(message, entry), entry.source === 'memory')
   })
   return total
 }
@@ -404,10 +411,11 @@ export const collectUsage = async (signal?: AbortSignal): Promise<UsageStats> =>
         day = days.get(key) ?? emptyTotals()
       const { detail, priced } = estimateEntry(message, entry, pricing)
       const cache = entryCache(message, entry)
-      addUsage(day, detail, priced, cache)
+      const memory = entry.source === 'memory'
+      addUsage(day, detail, priced, cache, memory)
       days.set(key, day)
-      addUsage(total, detail, priced, cache)
-      addUsage(sessionTotals, detail, priced, cache)
+      addUsage(total, detail, priced, cache, memory)
+      addUsage(sessionTotals, detail, priced, cache, memory)
     })
     if (sessionTotals.requests > 0) {
       sessions.push({ ...sessionTotals, id: session.id, title: session.title || '' })
@@ -446,9 +454,8 @@ export const collectModelUsage = async (signal?: AbortSignal): Promise<ModelUsag
     (session) =>
       visitUsageEntries(session, (message, entry) => {
         const recorded = entry.model ?? null
-        const providerId =
-          message.connection?.providerId ??
-          (recorded && pricedModels.includes(recorded) ? 'deepseek' : null)
+        const connection = entry.providerId === undefined ? message.connection?.providerId : entry.providerId
+        const providerId = connection ?? (recorded && pricedModels.includes(recorded) ? 'deepseek' : null)
         const model =
           providerId === 'deepseek' && recorded && flashAliases.includes(recorded)
             ? 'deepseek-flash'
@@ -462,7 +469,7 @@ export const collectModelUsage = async (signal?: AbortSignal): Promise<ModelUsag
         const date = dayKey(entry.createdAt)
         const day = group.days.get(date) ?? emptyTotals()
         const { detail, priced } = estimateEntry(message, entry, pricing)
-        addUsage(day, detail, priced, entryCache(message, entry))
+        addUsage(day, detail, priced, entryCache(message, entry), entry.source === 'memory')
         group.days.set(date, day)
       }),
     signal

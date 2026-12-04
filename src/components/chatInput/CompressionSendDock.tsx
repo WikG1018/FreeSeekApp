@@ -53,7 +53,9 @@ export const CompressionSendDock = ({ sessionId, editorRef, hasDraft, busy, sele
       : pause?.kind === 'restored' ? 'sendQueueWaitConfirm' : pause ? 'sendQueuePaused'
         : busy ? 'sendQueueReplying' : queue?.editing ? 'sendQueueEditing'
           : queue?.error ? 'sendQueuePaused' : 'sendQueueSaving'
-  const title = running && !stopping ? 'compressionManualRunning' : suggestion ? 'compressionPromptTitle'
+  const unknownLimit = suggestion?.error?.localMessage?.params?.unknownLimit === 1
+  const title = running && !stopping ? 'compressionManualRunning' : suggestion
+    ? unknownLimit ? 'compressionLongHistoryTitle' : 'compressionPromptTitle'
     : !running && pause?.kind === 'restored' ? 'sendQueueRestored' : collapsedTitle
   const badge = count ? t('sendQueueCount', { count }) : running && hasDraft ? t('sendQueueAfterCompression') : ''
   const caption = progress && compressionProgressMessage(progress)
@@ -100,7 +102,7 @@ export const CompressionSendDock = ({ sessionId, editorRef, hasDraft, busy, sele
             aria-valuenow={progress?.percent} aria-valuetext={caption ? t(caption.key, caption.params) : undefined}>
             <span style={{ width: `${progress?.percent ?? 0}%` }} />
           </div>}
-          {suggestion && <p className={styles.note}>{t('compressionSuggested')}</p>}
+          {suggestion && <p className={styles.note}>{t(unknownLimit ? 'compressionLongHistory' : 'compressionSuggested')}</p>}
           {pauseDetail && <p className={styles.issue} role="status"><IconWarningOutline16 /><span>{t(pauseDetail.key, pauseDetail.params)}</span></p>}
           {!running && !suggestion && pause?.kind === 'restored' && <p className={styles.note}>{t('sendQueueRestoreHint')}</p>}
           {!running && !suggestion && pause?.kind === 'compression' && (count > 0 || hasSavedProgress) && (

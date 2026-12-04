@@ -73,6 +73,7 @@ const icons: Record<string, string> = {
   deepseek: deepseekIcon,
 }
 export const providerPresetDescriptions: Record<string, TranslationKey | undefined> = {
+  deepseek: 'providerCatalogDeepSeek',
   zhipu: 'providerCatalogZhipu',
   kimi: 'providerCatalogKimi',
   volcengine: 'providerCatalogArk',
@@ -475,6 +476,8 @@ export const newProviderConnection = (
   url: access.url,
   modelListUrl: access.modelListUrl ?? '',
   protocol: access.protocol,
+  model: access.models?.[0] ?? '',
+  models: [...(access.models ?? [])],
   name: presetConnectionName(preset, access, useSettings.getState().locale),
 })
 

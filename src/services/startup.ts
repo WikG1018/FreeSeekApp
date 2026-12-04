@@ -37,13 +37,15 @@ export const markStartupReady = () =>
       document.visibilityState !== 'visible' ||
       matchMedia('(prefers-reduced-motion: reduce)').matches
     if (!panel || !mark || noMotion()) {
-      logEvent('app', 'startup.revealed', {
-        handoff: 'none',
-        uptimeMs: Math.round(performance.now()),
-      })
-      reveal()
+      if (reveal()) {
+        logEvent('app', 'startup.revealed', {
+          handoff: 'none',
+          uptimeMs: Math.round(performance.now()),
+        })
+      }
       return
     }
+    logEvent('app', 'startup.handoff-started', { uptimeMs: Math.round(performance.now()) })
 
     let timeout: ReturnType<typeof setTimeout>
     let frame = 0
@@ -68,12 +70,14 @@ export const markStartupReady = () =>
       panel.style.removeProperty('visibility')
       mark.style.removeProperty('transform')
       greeting?.style.removeProperty('opacity')
-      reveal()
-      logEvent('app', 'startup.revealed', {
-        handoff: native ? 'native' : 'web',
-        destination: panel.dataset.handoff,
-        uptimeMs: Math.round(performance.now()),
-      })
+      const destination = panel.dataset.handoff
+      if (reveal()) {
+        logEvent('app', 'startup.revealed', {
+          handoff: native ? 'native' : 'web',
+          destination,
+          uptimeMs: Math.round(performance.now()),
+        })
+      }
       if (native) {
         void StartupHandoff.dismiss().catch(() => {})
       }

@@ -9,7 +9,8 @@ import {
   setConversationRoleVoiceLive,
   useChatStore,
 } from '../../services/chat/store.js'
-import type { Session } from '../../services/chat/types.js'
+import { snapshotShareMessages, type ShareMessage } from '../../services/chat/conversationShare.js'
+import type { Message, Session } from '../../services/chat/types.js'
 import {
   hasUsageEstimate,
   summarizeSessionUsage,
@@ -27,6 +28,7 @@ import { conversationRounds, sessionArtifacts } from '../../services/tasks/sessi
 import { IconLinkOutline16, IconNewChatOutline20 } from '../base/icons.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
 import { MessageList } from '../messages/MessageList.js'
+import { ConversationShare } from '../messages/ConversationShare.js'
 import { MobileHeader } from './MobileHeader.js'
 import { SessionAssistant, useSessionAgent } from './SessionAssistant.js'
 import { SessionArtifactsButton } from './SessionArtifacts.js'
@@ -64,6 +66,15 @@ export const SessionView = ({
     ? () => selectSession(origin.sessionId, origin.messageId)
     : undefined
   const [assistantOpen, setAssistantOpen] = useState(false)
+  const [share, setShare] = useState<{ sessionId: string; anchor: string; entries: ShareMessage[] }>()
+  const openShare = useCallback((anchor: string, messages: readonly Message[]) => {
+    const entries = snapshotShareMessages(messages)
+    if (entries.some(({ id }) => id === anchor)) {setShare({ sessionId: session.id, anchor, entries })}
+  }, [session.id])
+  const activeShare = share?.sessionId === session.id ? share : undefined
+  useLayoutEffect(() => {
+    setShare((value) => value?.sessionId === session.id ? value : undefined)
+  }, [session.id])
   const { artifacts, rounds } = useMemo(() => {
     if (
       !session.messages.some(
@@ -162,7 +173,7 @@ export const SessionView = ({
     return () => observer.disconnect()
   }, [isMobile, session.id])
   return (
-    <div ref={viewRef} className={styles.view} data-testid="chat-view">
+    <div ref={viewRef} className={styles.view} data-testid="chat-view" data-composer-boundary="">
       {isMobile ? (
         <MobileHeader
           title={title}
@@ -228,12 +239,21 @@ export const SessionView = ({
         rounds={rounds}
         onPlanReply={focusComposer}
         scrollToTopRef={scrollToTopRef}
+        onShareMessages={openShare}
       />
       <div ref={dockRef} className={styles.dock} data-testid="chat-dock">
         <div className={styles.dockInner}>
           <ChatInput sessionId={session.id} editorRef={editorRef} />
         </div>
       </div>
+      {activeShare && (
+        <ConversationShare
+          key={session.id}
+          anchor={activeShare.anchor}
+          entries={activeShare.entries}
+          close={() => setShare(undefined)}
+        />
+      )}
       {assistantOpen && (
         <SessionAssistant
           key={session.id}

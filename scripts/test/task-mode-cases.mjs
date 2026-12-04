@@ -75,7 +75,7 @@ export const runTaskModeCases = async (run) => {
           await new Promise((resolve) =>
             requestAnimationFrame(() => requestAnimationFrame(resolve))
           )
-          const bounds = row.parentElement
+          const bounds = row.closest('[data-testid="chat-composer"]')
             .querySelector('[data-testid="composer-input-surface"]')
             .getBoundingClientRect()
           const buttons = Array.from(row.querySelectorAll('[data-toolbar-control]'))
@@ -672,6 +672,7 @@ export const runTaskModeCases = async (run) => {
       const declaration = result.requests[0].tools.map(({ name }) => name)
       assert.deepEqual(declaration, [
         'update_task_plan',
+        'ask_task_question',
         'calculate',
         'list_task_files',
         'analyze_table',

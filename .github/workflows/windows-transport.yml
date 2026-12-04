@@ -1,0 +1,35 @@
+name: Windows transport
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main, codex/ci-v3.1.29]
+    paths:
+      - 'desktop/**'
+      - 'src/services/api/**'
+      - 'src/services/update.ts'
+      - 'scripts/test/windows-*'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/windows-transport.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  transport:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test:desktop
+      - run: node --test scripts/test/windows-update.test.cjs

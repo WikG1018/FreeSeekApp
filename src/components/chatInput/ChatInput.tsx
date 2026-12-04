@@ -4,7 +4,6 @@ import {
   memo,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type RefObject,
@@ -13,6 +12,8 @@ import {
   IconAddOutline16,
   IconCameraOutline16,
   IconCloseOutline16,
+  IconCollapseOutline16,
+  IconExpandOutline16,
   IconFileOutline16,
   IconImageOutline16,
   IconSendOutline16,
@@ -25,6 +26,7 @@ import { ToolApproval } from './ToolApproval.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
   canQueueSend,
+  answerAgentQuestion,
   manualCompressionFor,
   sendMessage,
   stopReply,
@@ -54,6 +56,7 @@ import { showToast } from '../base/toastState.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
+import { useComposerEditor } from './useComposerEditor.js'
 import { VoiceButton } from './VoiceButton.js'
 import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -64,10 +67,11 @@ import { logEvent } from '../../services/diagnostics/log.js'
 import { isAndroidCamera, takeAndroidPhoto } from '../../services/photoCapture.js'
 import { ComposerToolbar } from './ComposerToolbar.js'
 import { CompressionSendDock } from './CompressionSendDock.js'
+import { AgentQuestionPanel } from './AgentQuestionPanel.js'
 import { WebcamDialog } from './WebcamDialog.js'
 import { useChatMode, useSessionAgent } from '../session/SessionAssistant.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
-import { isPlanWaitingForUser } from '../../services/tasks/runState.js'
+import { isPlanWaitingForUser, TASK_ANSWER_LIMIT } from '../../services/tasks/runState.js'
 import assistantStyles from '../settings/AssistantSettings.module.css'
 
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
@@ -136,6 +140,15 @@ const Input = ({
   const setText = (value: string) => setDraftText(sessionId, value)
   const agent = useSessionAgent(sessionId)
   const mode = useChatMode(sessionId)
+  const decisionReply = useChatStore((state) => {
+    const session = sessionId !== null ? state.sessionCache[sessionId] : undefined
+    const tail = !isWindowsDesktop() && session?.mode === 'agent' ? getVisibleMessages(session).at(-1) : undefined
+    return tail?.role === 'assistant' && tail.task?.run?.status === 'awaiting-input' &&
+      tail.task.run.pendingQuestion ? tail : undefined
+  })
+  const decision = decisionReply?.task?.run?.pendingQuestion
+  const [answerEditorId, setAnswerEditorId] = useState<string>()
+  const [answerErrorId, setAnswerErrorId] = useState<string>()
   const planStatus = useChatStore((state) => {
     const session = sessionId !== null ? state.sessionCache[sessionId] : undefined
     const tail = session?.mode === 'agent' ? getVisibleMessages(session).at(-1) : undefined
@@ -180,8 +193,8 @@ const Input = ({
   const textareaRef = editorRef ?? localEditorRef
   const composing = useRef(false)
   const keepLineBreak = useRef(false)
-  const textareaWrapperRef = useRef<HTMLDivElement>(null)
-  const mirrorRef = useRef<HTMLDivElement>(null)
+  const composerEditor = useComposerEditor(textareaRef, text, sessionId, importingHistory)
+  const { textareaWrapperRef, mirrorRef } = composerEditor
   /** 附件面板展开状态：点 + 展开拍照/相册/文件，选完或点外部收起 */
   const attachmentPanel = useOptionPanel(t('attachPanelLabel'), {
     side: 'top',
@@ -192,35 +205,34 @@ const Input = ({
   })
   const attachOpen = attachmentPanel.open
 
-  // 输入框高度变化时平滑展开/收起（镜像层测量高度，外层过渡）
-  useLayoutEffect(() => {
-    const mirror = mirrorRef.current
-    const wrapper = textareaWrapperRef.current
-    if (!mirror || !wrapper) {
-      return
+  const checkAttachmentAccess = useCallback(() => {
+    const state = useChatStore.getState()
+    if (filesDisabled || state.importingHistory) {
+      return null
     }
-    const update = () => {
-      wrapper.style.height = `${mirror.offsetHeight}px`
+    const stageLocally = sessionId !== null && canQueueSend(state, sessionId)
+    if (!stageLocally && !agent?.model && !ensureApiKey()) {
+      return null
     }
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(mirror)
-    return () => observer.disconnect()
-  }, [])
+    return { stageLocally }
+  }, [agent?.model, filesDisabled, sessionId])
 
   const acceptFiles = (files: File[]) => {
-    const state = useChatStore.getState()
-    const stageLocally = sessionId !== null && canQueueSend(state, sessionId)
-    if (
-      files.length === 0 ||
-      filesDisabled ||
-      state.importingHistory ||
-      (!stageLocally && !agent?.model && !ensureApiKey())
-    ) {
+    if (files.length === 0) {
       return
     }
-    const error = addDraftFiles(sessionId, files, useSettings.getState().apiKey ?? '',
-      stageLocally ? { selection: agent?.model ?? useProviders.getState().selection, deferUpload: true } : route)
+    const access = checkAttachmentAccess()
+    if (!access) {
+      return
+    }
+    const error = addDraftFiles(
+      sessionId,
+      files,
+      useSettings.getState().apiKey ?? '',
+      access.stageLocally
+        ? { selection: agent?.model ?? useProviders.getState().selection, deferUpload: true }
+        : route
+    )
     if (error) {
       showToast(error)
     }
@@ -271,15 +283,17 @@ const Input = ({
   }
   const retryFile = useCallback(
     (id: string) => {
-      if (
-        !filesDisabled &&
-        !useChatStore.getState().importingHistory &&
-        (agent?.model || ensureApiKey())
-      ) {
-        retryDraftAttachment(sessionId, id, useSettings.getState().apiKey ?? '', deferUpload)
+      const access = checkAttachmentAccess()
+      if (access) {
+        retryDraftAttachment(
+          sessionId,
+          id,
+          useSettings.getState().apiKey ?? '',
+          deferUpload || access.stageLocally
+        )
       }
     },
-    [agent, deferUpload, filesDisabled, sessionId]
+    [checkAttachmentAccess, deferUpload, sessionId]
   )
   const removeFile = useCallback(
     (id: string) => {
@@ -331,7 +345,30 @@ const Input = ({
     !invalidAgent &&
     !(filesDisabled && attachments.length)
   const hasDraft = Boolean(text.trim() || attachments.length)
+  const questionDisabled = importingHistory || busy || voice.active
+  const answerLength = text.trim().length
+  const answerTooLong = answerLength > TASK_ANSWER_LIMIT
+  const writingAnswer = !!decision && (answerEditorId === decision.id || !decision.choices.length)
+  const submitAgentAnswer = (answer: string) =>
+    !!decision && !!decisionReply && sessionId !== null && !questionDisabled &&
+    answerAgentQuestion(sessionId, decisionReply.id, decision.id, answer)
   const send = () => {
+    if (decision) {
+      const answer = getDraft(sessionId).text.trim()
+      if (!answer || answer.length > TASK_ANSWER_LIMIT || questionDisabled) {
+        return
+      }
+      if (submitAgentAnswer(answer)) {
+        setText('')
+        composerEditor.finish()
+        if (isMobile) {
+          textareaRef.current?.blur()
+        }
+      } else {
+        setAnswerErrorId(decision.id)
+      }
+      return
+    }
     if (
       (busy && !queueing) || queue?.working ||
       useChatStore.getState().importingHistory ||
@@ -344,6 +381,7 @@ const Input = ({
     if (invalidAgent || (!queueing && !agent?.model && !ensureApiKey()) || !sendMessage(sessionId)) {
       return
     }
+    composerEditor.finish()
     if (queueing) {
       return
     }
@@ -400,196 +438,287 @@ const Input = ({
     />
   )
   return (
-    <div data-testid="chat-composer" className={styles.wrapper}>
-      {mode === 'agent' && sessionId !== null && <ToolApproval sessionId={sessionId} />}
-      {mode === 'agent' && (
-        <div className={styles.agentDockRow}>
-          <WorkspacePicker
-            sessionId={sessionId}
-            busy={importingHistory || busy}
-            editorRef={textareaRef}
-          />
-          {sessionId !== null && (
-            <AgentProgressDock
+    <div data-testid="chat-composer" className={styles.wrapper} data-editor-expanded={composerEditor.open || undefined}>
+      <div className={styles.composerTools} aria-hidden={composerEditor.open || undefined}>
+        {mode === 'agent' && sessionId !== null && <ToolApproval sessionId={sessionId} />}
+        {mode === 'agent' && (
+          <div className={styles.agentDockRow}>
+            <WorkspacePicker
               sessionId={sessionId}
               busy={importingHistory || busy}
-              streaming={streaming}
               editorRef={textareaRef}
             />
-          )}
-        </div>
-      )}
-      {sessionId !== null && <CompressionSendDock key={sessionId} sessionId={sessionId}
-        editorRef={textareaRef} hasDraft={hasDraft} busy={busy} selection={selection} />}
-      <ComposerToolbar
-        editorRef={textareaRef}
-        sessionId={sessionId}
-        draftImage={attachments.some((item) => item.isImage)}
-        disabled={importingHistory}
-        modelLocked={replyStop || voice.active}
-        planLocked={!!planStatus}
-      />
-      <div className={styles.surface} data-testid="composer-input-surface">
-        <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
-        {(voice.error || voice.status === 'failed') && (
-          <div className={styles.voiceFeedback}>
-            {voice.error && <p role="alert">{t(voice.error.key, voice.error.params)}</p>}
-            {voice.status === 'failed' && (
-              <div className={styles.voiceRecovery}>
-                <Button size="s" onClick={() => void voice.toggle()}>
-                  {t('voiceInputRetry')}
-                </Button>
-                <Button size="s" variant="outlined" onClick={cancelVoice}>{t('voiceInputDiscard')}</Button>
-              </div>
+            {sessionId !== null && (
+              <AgentProgressDock
+                sessionId={sessionId}
+                busy={importingHistory || busy}
+                streaming={streaming}
+                editorRef={textareaRef}
+              />
             )}
           </div>
         )}
-        {(invalidAgent || (filesDisabled && attachments.length > 0)) && (
-          <p className={assistantStyles.hint + ' ' + assistantStyles.toolbarNote} role="status">
-            {t(
-              invalidAgent
-                ? assistantReady
-                  ? 'assistantAgentMissing'
-                  : 'assistantLibraryLoading'
-                : attachmentToolOff
-                  ? 'agentAttachmentToolDisabled'
-                  : 'assistantAttachmentsDisabled'
-            )}
-          </p>
-        )}
-        <div
-          className={styles.inputRow}
-          data-testid="composer-input-row"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
+        {sessionId !== null && <CompressionSendDock key={sessionId} sessionId={sessionId}
+          editorRef={textareaRef} hasDraft={hasDraft} busy={busy} selection={selection} />}
+        {decision && (
+          <AgentQuestionPanel
+            key={decision.id}
+            question={decision}
+            hidden={composerEditor.open}
+            writing={writingAnswer}
+            disabled={questionDisabled}
+            answerError={writingAnswer && answerTooLong
+              ? t('agentQuestionTooLong', { limit: TASK_ANSWER_LIMIT })
+              : writingAnswer && answerErrorId === decision.id
+                ? t('agentQuestionSubmitFailed')
+                : undefined}
+            onWrite={() => {
+              setAnswerEditorId(decision.id)
               textareaRef.current?.focus({ preventScroll: true })
-            }
-          }}
-        >
-          <IconButton
-            size="xl"
-            className={styles.attachTrigger}
-            tone="primary"
-            icon={attachOpen ? <IconCloseOutline16 /> : <IconAddOutline16 />}
-            tooltip={
-              filesDisabled
-                ? t('assistantAttachmentsDisabled')
-                : attachOpen
-                  ? t('close')
-                  : t('attachPanelLabel')
-            }
-            buttonRef={attachmentPanel.anchorRef}
-            {...attachmentPanel.trigger}
-            disabled={importingHistory || filesDisabled}
+            }}
+            onBack={() => {
+              textareaRef.current?.blur()
+              setAnswerEditorId(undefined)
+              setAnswerErrorId(undefined)
+            }}
+            onSubmit={submitAgentAnswer}
           />
-          <div ref={textareaWrapperRef} className={styles.textareaWrapper} data-voice-active={voice.active || undefined}>
-            <textarea
-              ref={textareaRef}
-              className={clsx(styles.textarea, voice.active && styles.textareaHidden)}
-              placeholder={t(
-                planStatus === 'awaiting-review'
-                  ? 'agentPlanFeedbackPlaceholder'
-                  : planStatus === 'awaiting-input'
-                    ? 'agentPlanQuestionPlaceholder'
-                    : 'composerMessage'
-              )}
-              rows={1}
-              enterKeyHint={enterSends ? 'send' : 'enter'}
-              // 移动端不自动聚焦，避免一打开就弹出键盘
-              autoFocus={!isMobile}
-              disabled={importingHistory || voice.active}
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              onCompositionStart={() => (composing.current = true)}
-              onCompositionEnd={() => (composing.current = false)}
-              onMouseDown={(event) => {
-                // 首次点击时手动聚焦，避免 Safari 把整个页面滚到输入框位置。
-                if (
-                  isMobile &&
-                  event.button === 0 &&
-                  document.activeElement !== event.currentTarget
-                ) {
-                  event.preventDefault()
-                  event.currentTarget.focus({ preventScroll: true })
-                }
-              }}
-              onKeyDown={(event) => {
-                keepLineBreak.current =
-                  event.key === 'Enter' &&
-                  (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey)
-                if (
-                  enterSends &&
-                  event.key === 'Enter' &&
-                  !keepLineBreak.current &&
-                  !composing.current &&
-                  !event.nativeEvent.isComposing &&
-                  event.nativeEvent.keyCode !== 229
-                ) {
-                  event.preventDefault()
-                  send()
-                }
-              }}
-              onKeyUp={() => (keepLineBreak.current = false)}
-              onBlur={() => (keepLineBreak.current = false)}
-              onPaste={(event) => {
-                const files = Array.from(event.clipboardData.files)
-                if (files.length > 0) {
-                  event.preventDefault()
-                  acceptFiles(files)
-                }
-              }}
-            />
-            {voice.active && (
-              <div className={styles.voiceInline}>
-                <span className={styles.voiceState} role="status">
-                  {recording ? t('voiceInputRecording') : t(voice.status === 'starting'
-                    ? 'voiceInputStarting'
-                    : voice.limitReached ? 'voiceInputLimitTranscribing' : 'voiceInputTranscribing')}
-                </span>
-                {recording && (
-                  <>
-                    <span className={styles.voiceClock} aria-hidden>{voiceTime}</span>
-                    <div className={styles.voiceWave}><Spectrum getAnalyser={voice.getAnalyser} /></div>
-                    <button type="button" className={styles.voiceDiscard} aria-label={t('voiceInputDiscard')} onClick={cancelVoice}>
-                      <IconCloseOutline16 />
-                    </button>
-                  </>
+        )}
+        <ComposerToolbar
+          editorRef={textareaRef}
+          sessionId={sessionId}
+          draftImage={attachments.some((item) => item.isImage)}
+          disabled={importingHistory}
+          modelLocked={replyStop || voice.active}
+          planLocked={!!planStatus}
+        />
+      </div>
+      <div
+        ref={composerEditor.slotRef}
+        className={styles.surfaceSlot}
+        data-expanded={composerEditor.open || undefined}
+      >
+        <div
+          ref={composerEditor.surfaceRef}
+          className={styles.surface}
+          data-testid="composer-input-surface"
+          role={composerEditor.open ? 'dialog' : undefined}
+          aria-modal={composerEditor.open || undefined}
+          tabIndex={composerEditor.open ? -1 : undefined}
+          aria-label={composerEditor.open ? t('composerExpandedLabel') : undefined}
+        >
+          <div className={styles.surfaceDetails}>
+            <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
+            {(voice.error || voice.status === 'failed') && (
+              <div className={styles.voiceFeedback}>
+                {voice.error && <p role="alert">{t(voice.error.key, voice.error.params)}</p>}
+                {voice.status === 'failed' && (
+                  <div className={styles.voiceRecovery}>
+                    <Button size="s" onClick={() => void voice.toggle()}>
+                      {t('voiceInputRetry')}
+                    </Button>
+                    <Button size="s" variant="outlined" onClick={cancelVoice}>{t('voiceInputDiscard')}</Button>
+                  </div>
                 )}
               </div>
             )}
-            <div ref={mirrorRef} className={styles.mirror} aria-hidden>
-              {!voice.active && text}
-              {'\u200b'}
-            </div>
+            {(invalidAgent || (filesDisabled && attachments.length > 0)) && (
+              <p className={assistantStyles.hint + ' ' + assistantStyles.toolbarNote} role="status">
+                {t(
+                  invalidAgent
+                    ? assistantReady
+                      ? 'assistantAgentMissing'
+                      : 'assistantLibraryLoading'
+                    : attachmentToolOff
+                      ? 'agentAttachmentToolDisabled'
+                      : 'assistantAttachmentsDisabled'
+                )}
+              </p>
+            )}
           </div>
-
-          <div className={styles.right}>
-            {voiceAvailable && !replyStop && voiceControl}
-            {replyStop && sessionId ? (
-              <button
-                type="button"
-                className={styles.sendButton}
-                aria-label={t('chatInputStopButtonTooltip')}
-                onClick={() => {
-                  stopReadAloud()
-                  stopReply(sessionId)
+          <div
+            className={styles.inputRow}
+            data-testid="composer-input-row"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) {
+                textareaRef.current?.focus({ preventScroll: true })
+              }
+            }}
+          >
+            <IconButton
+              size="xl"
+              className={styles.attachTrigger}
+              tone="primary"
+              icon={attachOpen ? <IconCloseOutline16 /> : <IconAddOutline16 />}
+              tooltip={
+                filesDisabled
+                  ? t('assistantAttachmentsDisabled')
+                  : attachOpen
+                    ? t('close')
+                    : t('attachPanelLabel')
+              }
+              buttonRef={attachmentPanel.anchorRef}
+              {...attachmentPanel.trigger}
+              disabled={importingHistory || filesDisabled}
+            />
+            <div ref={textareaWrapperRef} className={styles.textareaWrapper} data-voice-active={voice.active || undefined}>
+              <textarea
+                ref={textareaRef}
+                className={clsx(styles.textarea, voice.active && styles.textareaHidden)}
+                placeholder={t(
+                  planStatus === 'awaiting-review'
+                    ? 'agentPlanFeedbackPlaceholder'
+                    : planStatus === 'awaiting-input' || decisionReply
+                      ? 'agentPlanQuestionPlaceholder'
+                      : 'composerMessage'
+                )}
+                rows={1}
+                enterKeyHint={enterSends ? 'send' : 'enter'}
+                // 移动端不自动聚焦，避免一打开就弹出键盘
+                autoFocus={!isMobile && !decision}
+                disabled={importingHistory || voice.active}
+                value={text}
+                onFocus={() => {
+                  if (decision) {
+                    setAnswerEditorId(decision.id)
+                  }
                 }}
-              >
-                <IconStopFill16 />
-              </button>
-            ) : !voice.active && (!isMobile || hasDraft || !voiceAvailable || queueing) ? (
-              <button
-                type="button"
-                className={styles.sendButton}
-                aria-label={t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')}
-                title={t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')}
-                data-chat-mode-send
-                disabled={!canSend}
-                onClick={send}
-              >
-                <IconSendOutline16 />
-              </button>
-            ) : null}
+                onChange={(event) => {
+                  setText(event.target.value)
+                  if (decision) {
+                    setAnswerEditorId(decision.id)
+                    setAnswerErrorId(undefined)
+                  }
+                }}
+                onCompositionStart={() => (composing.current = true)}
+                onCompositionEnd={() => (composing.current = false)}
+                onMouseDown={(event) => {
+                  // 首次点击时手动聚焦，避免 Safari 把整个页面滚到输入框位置。
+                  if (
+                    isMobile &&
+                    event.button === 0 &&
+                    document.activeElement !== event.currentTarget
+                  ) {
+                    event.preventDefault()
+                    event.currentTarget.focus({ preventScroll: true })
+                  }
+                }}
+                onKeyDown={(event) => {
+                  keepLineBreak.current =
+                    event.key === 'Enter' &&
+                    (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey)
+                  if (
+                    enterSends &&
+                    event.key === 'Enter' &&
+                    !keepLineBreak.current &&
+                    !composing.current &&
+                    !event.nativeEvent.isComposing &&
+                    event.nativeEvent.keyCode !== 229
+                  ) {
+                    event.preventDefault()
+                    send()
+                  }
+                }}
+                onKeyUp={() => (keepLineBreak.current = false)}
+                onBlur={() => (keepLineBreak.current = false)}
+                onPaste={(event) => {
+                  const files = Array.from(event.clipboardData.files)
+                  if (files.length > 0) {
+                    event.preventDefault()
+                    acceptFiles(files)
+                  }
+                }}
+              />
+              {voice.active && (
+                <div className={styles.voiceInline}>
+                  <span className={styles.voiceState} role="status">
+                    {recording ? t('voiceInputRecording') : t(voice.status === 'starting'
+                      ? 'voiceInputStarting'
+                      : voice.limitReached ? 'voiceInputLimitTranscribing' : 'voiceInputTranscribing')}
+                  </span>
+                  {recording && (
+                    <>
+                      <span className={styles.voiceClock} aria-hidden>{voiceTime}</span>
+                      <div className={styles.voiceWave}><Spectrum getAnalyser={voice.getAnalyser} /></div>
+                      <button type="button" className={styles.voiceDiscard} aria-label={t('voiceInputDiscard')} onClick={cancelVoice}>
+                        <IconCloseOutline16 />
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              <div ref={mirrorRef} className={styles.mirror} aria-hidden>
+                {!voice.active && text}
+                {'\u200b'}
+              </div>
+              {composerEditor.open && (
+                <span className={styles.editorScrollbar} ref={composerEditor.scrollbarRef} aria-hidden="true" />
+              )}
+            </div>
+
+            <div className={styles.actionColumn}>
+              {!composerEditor.open && composerEditor.overflow && !voice.active && (
+                <button
+                  type="button"
+                  className={styles.expandButton}
+                  aria-label={t('composerExpand')}
+                  title={t('composerExpand')}
+                  disabled={importingHistory}
+                  onPointerDown={(event) => {
+                    if (event.button === 0 && document.activeElement === textareaRef.current) {
+                      event.preventDefault()
+                    }
+                  }}
+                  onClick={composerEditor.expand}
+                >
+                  <IconExpandOutline16 />
+                </button>
+              )}
+              <div className={styles.right}>
+                {composerEditor.open && (
+                  <button
+                    type="button"
+                    className={styles.expandButton}
+                    aria-label={t('composerCollapse')}
+                    title={t('composerCollapse')}
+                    onPointerDown={(event) => {
+                      if (event.button === 0 && document.activeElement === textareaRef.current) {
+                        event.preventDefault()
+                      }
+                    }}
+                    onClick={composerEditor.collapse}
+                  >
+                    <IconCollapseOutline16 />
+                  </button>
+                )}
+                {voiceAvailable && !replyStop && !composerEditor.open && voiceControl}
+                {replyStop && sessionId ? (
+                  <button
+                    type="button"
+                    className={styles.sendButton}
+                    aria-label={t('chatInputStopButtonTooltip')}
+                    onClick={() => {
+                      stopReadAloud()
+                      stopReply(sessionId)
+                    }}
+                  >
+                    <IconStopFill16 />
+                  </button>
+                ) : !voice.active && (composerEditor.open || !isMobile || hasDraft || !voiceAvailable || queueing) ? (
+                  <button
+                    type="button"
+                    className={styles.sendButton}
+                    aria-label={t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')}
+                    title={t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')}
+                    data-chat-mode-send
+                    disabled={decision ? questionDisabled || !answerLength || answerTooLong : !canSend}
+                    onClick={send}
+                  >
+                    <IconSendOutline16 />
+                  </button>
+                ) : null}
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -626,7 +755,7 @@ const Input = ({
             data-panel-item=""
             onClick={() => {
               attachmentPanel.close(true)
-              if (ensureApiKey()) {
+              if (checkAttachmentAccess()) {
                 void capture()
               }
             }}
@@ -640,7 +769,7 @@ const Input = ({
             data-panel-item=""
             onClick={() => {
               attachmentPanel.close(true)
-              if (ensureApiKey()) {
+              if (checkAttachmentAccess()) {
                 logEvent('upload', 'picker.gallery.started')
                 imageInputRef.current?.click()
               }
@@ -655,7 +784,7 @@ const Input = ({
             data-panel-item=""
             onClick={() => {
               attachmentPanel.close(true)
-              if (ensureApiKey()) {
+              if (checkAttachmentAccess()) {
                 logEvent('upload', 'picker.files.started')
                 fileInputRef.current?.click()
               }
@@ -670,8 +799,10 @@ const Input = ({
         <WebcamDialog
           onClose={() => setWebcamOpen(false)}
           onGallery={() => {
-            logEvent('upload', 'picker.gallery.started')
-            imageInputRef.current?.click()
+            if (checkAttachmentAccess()) {
+              logEvent('upload', 'picker.gallery.started')
+              imageInputRef.current?.click()
+            }
           }}
           onPhoto={(photo) => {
             logEvent('upload', 'picker.camera.completed', { count: 1 })

@@ -28,6 +28,10 @@ export class ServerSentEventDecoder {
 
   constructor(private readonly maxEventChars = 2 * 1024 * 1024) {}
 
+  get hasPendingData() {
+    return this.hasData || Boolean(this.buffer && !this.buffer.startsWith(':'))
+  }
+
   /** 输入一段已解码的文本，返回其中完整的事件 */
   push(text: string): ServerSentEvent[] {
     this.buffer += text
@@ -243,6 +247,11 @@ export async function* readServerSentEvents(
       receivedBytes += chunk.value?.byteLength ?? 0
       yield* decoder.push(textDecoder.decode(chunk.value, { stream: true }))
     }
+  } catch (error) {
+    if (error instanceof StreamReadError && (decoder.hasPendingData || textDecoder.decode())) {
+      onDiscardedData?.()
+    }
+    throw error
   } finally {
     clearIdle()
     signal?.removeEventListener('abort', onAbort)

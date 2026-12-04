@@ -12,9 +12,9 @@ const queued = (page, count) => page.waitForFunction(({ id, count }) => {
   return !queue?.working && (queue?.saved?.items.length ?? 0) === count
 }, { id: sessionId, count })
 
-const prepare = async (page, { pressure = false, holdSummary = true } = {}) => {
+const prepare = async (page, { pressure = false, holdSummary = true, apiKey = 'synthetic-only' } = {}) => {
   await page.locator('#fs-startup').waitFor({ state: 'hidden' })
-  return page.evaluate(async ({ id, pressure, holdSummary }) => {
+  return page.evaluate(async ({ id, pressure, holdSummary, apiKey }) => {
     const a = window.__audit
     const f = a.fixtures
     a.settings.setAutoCompress(false)
@@ -24,7 +24,7 @@ const prepare = async (page, { pressure = false, holdSummary = true } = {}) => {
     for (const model of ['reply-b', 'reply-a']) {
       a.providers.saveProvider({
         ...a.providers.emptyProfile(), name: model, model, url: `https://${model}.invalid/v1`,
-        apiKey: 'synthetic-only', contextWindows: { [model]: pressure ? 8192 : 262144 },
+        apiKey, contextWindows: { [model]: pressure ? 8192 : 262144 },
         modelSettings: { [model]: { stream: false, maxOutputTokens: 512 } },
       }, model === 'reply-a')
     }
@@ -66,7 +66,7 @@ const prepare = async (page, { pressure = false, holdSummary = true } = {}) => {
         usage: { prompt_tokens: 900, completion_tokens: 17 },
       })
     }
-  }, { id: sessionId, pressure, holdSummary })
+  }, { id: sessionId, pressure, holdSummary, apiKey })
 }
 
 const manualCompression = async (page) => {
@@ -84,8 +84,8 @@ const fillAndQueue = async (page, text, count) => {
 }
 
 export const runCompressionQueueCases = async (run) => {
-  await run('compression queue defers originals, supports edits, and sends in order on the pinned model', async (page) => {
-    await prepare(page)
+  await run('compression queue defers originals, supports edits, and sends in order on a keyless pinned model', async (page) => {
+    await prepare(page, { apiKey: '' })
     await page.setViewportSize({ width: 320, height: 645 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await manualCompression(page)

@@ -9,11 +9,13 @@ export const ExpandableContent = ({
   className,
   render,
   streaming = false,
+  messageBody = false,
 }: {
   text: string
   className?: string
   render?: (text: string) => ReactNode
   streaming?: boolean
+  messageBody?: boolean
 }) => {
   const t = useTranslate(),
     [expanded, setExpanded] = useState(streaming)
@@ -24,15 +26,12 @@ export const ExpandableContent = ({
   }, [streaming])
   const long = text.length > 16000,
     collapsed = long && !expanded
+  const content = collapsed ? (
+    <div className={styles.preview}>{text.slice(0, 6000)}…</div>
+  ) : render ? render(text) : text
   return (
     <div className={className}>
-      {collapsed ? (
-        <div className={styles.preview}>{text.slice(0, 6000)}…</div>
-      ) : render ? (
-        render(text)
-      ) : (
-        text
-      )}
+      {messageBody ? <div data-message-share-body="">{content}</div> : content}
       {long ? (
         <button
           type="button"

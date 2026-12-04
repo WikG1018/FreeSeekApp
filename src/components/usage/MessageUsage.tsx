@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   computeReplyUsage,
@@ -9,100 +9,188 @@ import {
   usePricing,
 } from '../../services/usage.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
+import { readReplyTiming } from '../../services/chat/replyTiming.js'
+import { modelLabel } from '../../services/providers.js'
 import { useSettings } from '../../services/settings.js'
 import { IconChevronDownOutline14 } from '../base/icons.js'
 import styles from './MessageUsage.module.css'
 
-const formatNumber = (value: number) => value.toLocaleString()
+const unavailable = '—'
+const compactNumber = (value: number, locale: string) =>
+  value >= 10000 ? (value / 1000).toFixed(1) + 'k' : value.toLocaleString(locale)
 
-/** 收进工具栏的紧凑写法：一万以上用 k，避免一行放不下 */
-const compactNumber = (value: number) =>
-  value >= 10000 ? `${(value / 1000).toFixed(1)}k` : formatNumber(value)
+const formatDuration = (elapsedMs: number, t: ReturnType<typeof useTranslate>) => {
+  const seconds = Math.floor(elapsedMs / 1000)
+  if (seconds < 60) {
+    return t('usageReplySeconds', { seconds: seconds || (elapsedMs / 1000).toFixed(1) })
+  }
+  const minutes = Math.floor(seconds / 60)
+  return minutes >= 60
+    ? t('usageReplyHours', { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
+    : t('usageReplyMinutes', { minutes, seconds: seconds % 60 })
+}
 
-const formatCost = (value: number) =>
-  value === 0 ? '¥0.00' : value >= 0.01 ? `¥${value.toFixed(3)}` : `¥${value.toFixed(4)}`
-
-/**
- * 单条回复的 token 用量与费用：与引用、操作按钮同处一行。
- * 摘要只留「总量 + 费用」，输入/缓存/输出的拆分放在展开后的明细里。
- */
-export const MessageUsage = ({ message }: { message: AssistantMessage }) => {
+export const MessageUsage = ({
+  message,
+  children,
+}: {
+  message: AssistantMessage
+  children: ReactNode
+}) => {
   const t = useTranslate()
   const pricing = usePricing()
-  const [expanded, setExpanded] = useState(false)
   const showUsage = useSettings((state) => state.showUsage)
   const locale = useSettings((state) => state.locale)
-  if (!showUsage || (!message.usage && !message.usageHistory?.length)) {
-    return null
+  const panel = useId()
+  const [expanded, setExpanded] = useState(false)
+  const [opened, setOpened] = useState(false)
+  const timing = readReplyTiming(message.timing)
+  const hasUsage = Boolean(message.usage || message.usageHistory?.length)
+  if (!showUsage || (!hasUsage && !timing)) {
+    return children
   }
+
   const detail = computeReplyUsage(message, pricing.pricing)
   const input = detail.input + detail.cacheRead + detail.cacheWrite
   const total = input + detail.output
-  const rate = formatCacheHitRate(replyCacheCounts(message), locale)
   const priced = hasUsageEstimate(detail)
-  const cost = priced ? formatCost(detail.costCny) : t('usageUnpriced')
+  const cost = priced
+    ? '¥' + detail.costCny.toFixed(5)
+    : hasUsage
+      ? t('usageUnpriced')
+      : unavailable
   const partial =
     priced && detail.unpricedRequests > 0
       ? t('usageMessagePartialCost', { count: detail.unpricedRequests })
       : null
-  const full = t('usageMessageInline', {
-    input: formatNumber(input),
-    output: formatNumber(detail.output),
-    cost,
-  })
+  const cache = replyCacheCounts(message)
+  const rate = formatCacheHitRate(cache, locale)
+  const formatNumber = (value: number) => value.toLocaleString(locale)
+  const duration = timing ? formatDuration(timing.elapsedMs, t) : null
+  const speed = timing?.generation
+    ? ((timing.generation.tokens * 1000) / timing.generation.elapsedMs).toLocaleString(locale, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      })
+    : null
+  const tokens = hasUsage ? compactNumber(total, locale) : null
+  const model = message.responseModel ?? message.model
+  const full = hasUsage
+    ? t('usageMessageInline', {
+        input: formatNumber(input),
+        output: formatNumber(detail.output),
+        cost,
+      })
+    : null
+  const summaryLabel = [t('usageReplyDetails'), duration, tokens && tokens + ' tok', priced && cost]
+    .filter(Boolean)
+    .join(' · ')
+
   return (
     <div className={styles.container}>
-      <button
-        type="button"
-        className={clsx(styles.summary, expanded && styles.summaryOpen)}
-        aria-expanded={expanded}
-        title={[full, t('usageCacheHitRate') + ' ' + rate, partial].filter(Boolean).join(' · ')}
-        onClick={() => setExpanded((value) => !value)}
-      >
-        <span className={styles.summaryText}>
-          {priced
-            ? t('usageMessageCompact', { tokens: compactNumber(total), cost })
-            : `${compactNumber(total)} tok`}
-        </span>
-        <span className={clsx(styles.chevron, expanded && styles.chevronOpen)}>
-          <IconChevronDownOutline14 />
-        </span>
-      </button>
-      {expanded ? (
-        <div className={styles.details}>
-          <div className={styles.cacheRate} title={t('usageCacheRateHelp')}>
-            <span>{t('usageCacheHitRate')}</span>
-            <strong>{rate}</strong>
-          </div>
-          <div className={styles.grid}>
-            <div className={styles.cell}>
-              <span className={styles.cellLabel}>{t('usageCacheHit')}</span>
-              <span className={styles.cellValue}>{formatNumber(detail.cacheRead)}</span>
-            </div>
-            <div className={styles.cell}>
-              <span className={styles.cellLabel}>{t('usageCacheMiss')}</span>
-              <span className={styles.cellValue}>
-                {formatNumber(detail.input + detail.cacheWrite)}
-              </span>
-            </div>
-            <div className={styles.cell}>
-              <span className={styles.cellLabel}>{t('usageOutputTokens')}</span>
-              <span className={styles.cellValue}>{formatNumber(detail.output)}</span>
-            </div>
-            <div className={styles.cell}>
-              <span className={styles.cellLabel}>{t('usageTotalCost')}</span>
-              <span className={styles.cellValue}>{cost}</span>
-            </div>
-          </div>
-          <div className={styles.meta}>
-            {message.responseModel ?? message.model ?? t('usageModelUnknown')}
-            {detail.searches > 0 ? ` · ${t('usageWebSearches')} ${detail.searches}` : ''}
-            {' · '}
-            {new Date(message.createdAt).toLocaleString()}
-            {partial && <div>{partial}</div>}
-          </div>
+      <div className={styles.toolbar}>
+        <button
+          type="button"
+          className={styles.summary}
+          aria-expanded={expanded}
+          aria-controls={panel}
+          aria-label={summaryLabel}
+          title={[duration, full, t('usageCacheHitRate') + ' ' + rate, partial]
+            .filter(Boolean)
+            .join(' · ')}
+          onClick={() => {
+            setOpened(true)
+            setExpanded((value) => !value)
+          }}
+        >
+          {duration && <span className={styles.summaryValue}>{duration}</span>}
+          {tokens && (
+            <span className={styles.summaryValue}>
+              {tokens}
+              <span className={styles.tokenUnit}> tok</span>
+            </span>
+          )}
+          {priced && <span className={styles.summaryValue}>{cost}</span>}
+          <span className={styles.chevron} aria-hidden="true">
+            <IconChevronDownOutline14 />
+          </span>
+        </button>
+        {children}
+      </div>
+      <div id={panel} className={styles.reveal} data-open={expanded} aria-hidden={!expanded}>
+        <div className={styles.clip}>
+          {opened && (
+            <section className={styles.details} aria-label={t('usageReplyDetails')}>
+              <dl className={styles.highlights}>
+                <div>
+                  <dt>{t('usageReplyElapsed')}</dt>
+                  <dd>{duration ?? unavailable}</dd>
+                </div>
+                <div title={t('usageReplySpeedHelp')}>
+                  <dt>{t('usageReplySpeed')}</dt>
+                  <dd className={styles.speed}>
+                    {speed ?? unavailable}
+                    {speed && <small>token/s</small>}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t('usageReplyCost')}</dt>
+                  <dd className={clsx(!priced && hasUsage && styles.unpriced)}>{cost}</dd>
+                </div>
+              </dl>
+              <div className={styles.tokens}>
+                <div className={styles.line}>
+                  <strong>{t('usageReplyTokens')}</strong>
+                  <strong>{hasUsage ? formatNumber(total) : unavailable}</strong>
+                </div>
+                <div className={styles.split}>
+                  <span>
+                    {t('usageReplyInput')} <b>{hasUsage ? formatNumber(input) : unavailable}</b>
+                  </span>
+                  <span>
+                    {t('usageReplyOutput')}{' '}
+                    <b>{hasUsage ? formatNumber(detail.output) : unavailable}</b>
+                  </span>
+                </div>
+              </div>
+              <div className={styles.cache} title={t('usageCacheRateHelp')}>
+                <div className={styles.line}>
+                  <span>{t('usageCacheHitRate')}</span>
+                  <strong>{rate}</strong>
+                </div>
+                {cache && cache.input > 0 && (
+                  <div className={styles.track} aria-hidden="true">
+                    <span style={{ width: Math.min(100, (100 * cache.hit) / cache.input) + '%' }} />
+                  </div>
+                )}
+                <div className={clsx(styles.split, styles.legend)}>
+                  <span>
+                    <i aria-hidden="true" />
+                    {t('usageCacheHit')} <b>{cache ? formatNumber(cache.hit) : unavailable}</b>
+                  </span>
+                  <span>
+                    <i aria-hidden="true" />
+                    {t('usageCacheMiss')}{' '}
+                    <b>
+                      {cache ? formatNumber(Math.max(0, cache.input - cache.hit)) : unavailable}
+                    </b>
+                  </span>
+                </div>
+              </div>
+              <div className={styles.meta}>
+                <strong title={model ?? undefined}>
+                  {model ? modelLabel(model) : t('usageModelUnknown')}
+                </strong>
+                {detail.searches > 0 && (
+                  <span>· {t('usageReplySearches', { count: detail.searches })}</span>
+                )}
+                <time>{new Date(message.createdAt).toLocaleString(locale)}</time>
+                {partial && <span className={styles.partial}>{partial}</span>}
+              </div>
+            </section>
+          )}
         </div>
-      ) : null}
+      </div>
     </div>
   )
 }

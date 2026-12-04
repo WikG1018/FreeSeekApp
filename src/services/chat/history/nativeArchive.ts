@@ -8,6 +8,7 @@ import {
   discardImportedWorkspaces,
   exportWorkspaceBackup,
   getWorkspace,
+  importWorkspaceArchive,
   importWorkspaceSnapshot,
 } from '../../tasks/workspaces.js'
 import { settleReply } from '../reply.js'
@@ -45,6 +46,7 @@ const TASK_VERSION = 6
 const WORKSPACE_VERSION = 7
 const PARTIAL_VERSION = 8
 const CONVERSATION_VERSION = 9
+const STREAMED_WORKSPACE_VERSION = 10
 const MAX_SESSION_PARTS = 1024
 const PART_ITEMS = 512
 const MAX_SPLIT_TOKENS = 8_000_000
@@ -52,7 +54,8 @@ const sessionPath = (id: string) => `freeseek/sessions/${encodeURIComponent(id)}
 const sessionPartPath = (id: string, index: number) =>
   `freeseek/sessions/${encodeURIComponent(id)}/${index}.json`
 const filePath = (id: string) => `freeseek/files/${encodeURIComponent(id)}.bin`
-const workspacePath = (id: string) => `freeseek/workspaces/${encodeURIComponent(id)}.json`
+const workspacePath = (id: string, streamed = false) =>
+  `freeseek/workspaces/${encodeURIComponent(id)}.${streamed ? 'jsonl' : 'json'}`
 const encodeJson = (data: unknown, maxBytes = MAX_JSON_BYTES) => {
   const tokens = assertJsonStructure(data)
   const blob = jsonBlob(data, maxBytes)
@@ -74,6 +77,8 @@ type ManifestEntries = {
   splitSessions?: SplitSession[]
   files: { id: string; size: number; type: string }[]
   workspaces?: string[]
+  streamedWorkspaces?: string[]
+  conversationOnly?: true
   partial?: PartialBackup
 }
 type BackupConfiguration = {
@@ -85,7 +90,6 @@ type BackupConfiguration = {
 type Manifest = ManifestEntries & { configuration?: BackupConfiguration }
 export type NativeBackupSettings = {
   configuration?: BackupConfiguration
-  importedWorkspaces?: string[]
   workspacesBySession?: Map<string, string[]>
 }
 export const isNativeManifest = (value: unknown): boolean =>
@@ -124,15 +128,17 @@ export const readNativeManifest = (value: unknown): Manifest => {
       WORKSPACE_VERSION,
       PARTIAL_VERSION,
       CONVERSATION_VERSION,
+      STREAMED_WORKSPACE_VERSION,
     ].includes(version)
   ) {
     return fail(
-      typeof version === 'number' && version > CONVERSATION_VERSION
+      typeof version === 'number' && version > STREAMED_WORKSPACE_VERSION
         ? 'backupNewerVersion'
         : 'backupInvalidVersion'
     )
   }
-  const conversation = version === CONVERSATION_VERSION
+  const streamed = version === STREAMED_WORKSPACE_VERSION
+  const conversation = version === CONVERSATION_VERSION || (streamed && item.conversationOnly === true)
   const manifest: Manifest = {
     freeseek_backup_version: version,
     sessions: list(item.sessions, id),
@@ -152,11 +158,13 @@ export const readNativeManifest = (value: unknown): Manifest => {
       const file = record(value)
       return { id: id(file.id), size: number(file.size), type: string(file.type) }
     }),
-    ...((version === WORKSPACE_VERSION ||
+    ...((version === WORKSPACE_VERSION || streamed ||
       ((version === PARTIAL_VERSION || conversation) && item.workspaces !== undefined)) && {
       workspaces: list(item.workspaces, id),
     }),
-    ...((version === PARTIAL_VERSION || (conversation && item.partial !== undefined)) && {
+    ...(streamed && { streamedWorkspaces: list(item.streamedWorkspaces, id) }),
+    ...(conversation && { conversationOnly: true as const }),
+    ...((version === PARTIAL_VERSION || ((streamed || conversation) && item.partial !== undefined)) && {
       partial: readPartialBackup(item.partial),
     }),
     ...(!conversation && {
@@ -187,12 +195,17 @@ export const readNativeManifest = (value: unknown): Manifest => {
   )) {
     fail('backupIncomplete')
   }
+  if (streamed && (!manifest.streamedWorkspaces?.length ||
+    manifest.streamedWorkspaces.some((id) => !manifest.workspaces?.includes(id)))) {
+    fail('backupIncomplete')
+  }
   for (const ids of [
     manifest.sessions,
     manifest.files.map((file) => file.id),
     manifest.configuration?.personas.map((persona) => persona.id) ?? [],
     (manifest.splitSessions ?? []).map((entry) => entry.id),
     manifest.workspaces ?? [],
+    manifest.streamedWorkspaces ?? [],
   ]) {
     if (new Set(ids).size !== ids.length) {
       fail('backupIncomplete')
@@ -272,9 +285,14 @@ const packSession = (original: Session) => {
     const settled = ['pending', 'streaming'].includes(message.status)
       ? settleReply(message, 'stopped', Date.now())
       : message
-    return settled.task?.pendingMcp
-      ? { ...settled, task: { ...settled.task, pendingMcp: undefined } }
-      : settled
+    const task = settled.task
+    if (task && (task.pendingMcp || (task.run?.status === 'completed' && task.readCheckpoint))) {
+      return { ...settled, task: {
+        ...task, pendingMcp: undefined,
+        readCheckpoint: task.run?.status === 'completed' ? undefined : task.readCheckpoint,
+      } }
+    }
+    return settled
   })
   // Old clients ignore unknown fields. Keep the legacy summary field absent for a long
   // summary so an old client can restore the original chat without treating a clipped
@@ -328,7 +346,7 @@ export const planNativeArchive = async <Original extends { size: number; type: s
   loadOriginal: (id: string) => Promise<Original | undefined>,
   getPartial?: () => PartialBackup | undefined,
   onSkipped?: (error: unknown) => void,
-  conversationOnly = false
+  { conversationOnly = false, includeWorkspaces = true } = {}
 ): Promise<Array<{ name: string; source: Blob | Original }>> => {
   const entries: ZipEntry[] = []
   const files = new Map<string, Original>()
@@ -357,7 +375,7 @@ export const planNativeArchive = async <Original extends { size: number; type: s
     ) {
       version = Math.max(version, TASK_VERSION)
     }
-    for (const workspaceId of sessionWorkspaceIds(session)) {
+    for (const workspaceId of includeWorkspaces ? sessionWorkspaceIds(session) : []) {
       if (!checkedWorkspaces.has(workspaceId)) {
         checkedWorkspaces.add(workspaceId)
         if (await getWorkspace(workspaceId)) {
@@ -391,12 +409,20 @@ export const planNativeArchive = async <Original extends { size: number; type: s
   if (conversationOnly) {
     version = CONVERSATION_VERSION
   }
+  const streamed = new Set([...workspaces].filter(([, blob]) => blob.type === 'application/x-ndjson').map(([id]) => id))
+  if (streamed.size) {
+    version = STREAMED_WORKSPACE_VERSION
+  }
   const manifest: ManifestEntries & Partial<BackupConfiguration> = {
     freeseek_backup_version: version,
     sessions: ids,
     ...(version >= SPLIT_VERSION ? { splitSessions } : {}),
     files: [...files].map(([id, blob]) => ({ id, size: blob.size, type: blob.type })),
     ...(workspaces.size > 0 && { workspaces: [...workspaces.keys()] }),
+    ...(streamed.size > 0 && {
+      streamedWorkspaces: [...streamed],
+      ...(conversationOnly && { conversationOnly: true as const }),
+    }),
     ...(partial && { partial }),
     ...(!conversationOnly && {
       personas: personas.filter((persona) => !persona.id.startsWith('builtin-')),
@@ -407,7 +433,7 @@ export const planNativeArchive = async <Original extends { size: number; type: s
   }
   return [
     { name: MANIFEST_PATH, source: json(manifest) },
-    ...[...workspaces].map(([id, blob]) => ({ name: workspacePath(id), source: blob })),
+    ...[...workspaces].map(([id, blob]) => ({ name: workspacePath(id, streamed.has(id)), source: blob })),
     ...entries.map(({ name, blob }) => ({ name, source: blob })),
     ...[...files].map(([id, source]) => ({ name: filePath(id), source })),
   ]
@@ -514,7 +540,8 @@ export const importNativeEntries = async (
   const sessions = new Map(manifest.sessions.map((id) => [sessionPath(id), id]))
   const splits = new Map((manifest.splitSessions ?? []).map(({ id, parts }) => [id, parts]))
   const files = new Map(manifest.files.map((file) => [filePath(file.id), file]))
-  const workspaces = new Map((manifest.workspaces ?? []).map((id) => [workspacePath(id), id]))
+  const streamed = new Set(manifest.streamedWorkspaces)
+  const workspaces = new Map((manifest.workspaces ?? []).map((id) => [workspacePath(id, streamed.has(id)), id]))
   const restored = new Map<string, string>()
   const workspacesBySession = new Map<string, string[]>()
   let processed = 1
@@ -526,18 +553,21 @@ export const importNativeEntries = async (
     onProgress?.(++processed, total)
     return value
   }
+  let workspaceImport: string | undefined
   try {
     for await (const entry of entries) {
       const sessionId = sessions.get(entry.path)
       const file = files.get(entry.path)
       const workspaceId = workspaces.get(entry.path)
       if (workspaceId !== undefined) {
-        const value = await read(entry)
-        const workspace = await importWorkspaceSnapshot(
-          value,
-          new AbortController().signal,
-          workspaceId
-        )
+        workspaceImport ??= await db.beginHistoryWorkspaceImport()
+        const signal = new AbortController().signal
+        const workspace = streamed.has(workspaceId)
+          ? await importWorkspaceArchive(entry.stream, entry.size, signal, workspaceId, workspaceImport)
+          : await importWorkspaceSnapshot(await read(entry), signal, workspaceId, workspaceImport)
+        if (streamed.has(workspaceId)) {
+          onProgress?.(++processed, total)
+        }
         restored.set(workspaceId, workspace.id)
         workspaces.delete(entry.path)
       } else if (sessionId !== undefined) {
@@ -552,7 +582,7 @@ export const importNativeEntries = async (
         if (session.id !== sessionId) {
           fail('backupIncomplete')
         }
-        if (manifest.freeseek_backup_version === CONVERSATION_VERSION) {
+        if (manifest.conversationOnly) {
           // Count the same unique original IDs as the exporter, including artifacts and voice samples.
           const referencedFiles = new Set(sessionOriginalIds(session))
           const referencedWorkspaces = sessionWorkspaceIds(session)
@@ -605,7 +635,7 @@ export const importNativeEntries = async (
     }
     return {
       configuration: manifest.configuration,
-      ...(restored.size && { importedWorkspaces: [...restored.values()], workspacesBySession }),
+      ...(restored.size && { workspacesBySession }),
     }
   } catch (error) {
     await discardImportedWorkspaces(restored.values()).catch((failure) =>

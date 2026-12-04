@@ -933,6 +933,38 @@ button.row:active:not(:disabled),
   color: var(--dsw-alias-label-secondary);
 }
 
+.storageDetails {
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--fs-secondary-text);
+}
+
+.storageDetails dl {
+  margin: 0 0 12px;
+}
+
+.storageDetails dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 5px;
+}
+
+.storageDetails dd {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.storageDetails p {
+  margin: 0 0 12px;
+}
+
+.storageDetails button {
+  gap: 6px;
+}
+
 /* 数据管理页：官方 App 导出指引 */
 .pageBody[data-settings-page='data'] > [data-guide] {
   margin-top: 14px;

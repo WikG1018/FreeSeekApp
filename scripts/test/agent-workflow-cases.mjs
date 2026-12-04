@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 
 const capture = async (page, view) => {
   if (process.env.FREESEEK_TASK_PREVIEWS) {
@@ -57,6 +58,495 @@ const configure = async (page, id, agentRunMode) => {
 }
 
 export const runAgentWorkflowCases = async (run) => {
+  await run('a resumed goal records every model request under the connection that performed it', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const id = 'goal-usage'
+      const replyId = 'goal-usage-reply'
+      a.settings.setSearch(false)
+      const [oldProfile, newProfile] = ['before', 'after'].map((name) => a.providers.saveProvider({
+        ...a.providers.emptyProfile(), name, model: 'same-alias', url: 'https://' + name + '.example.test/v1',
+        modelSettings: { 'same-alias': { stream: false } },
+      }, name === 'after'))
+      const price = (miss, out) => ({
+        ...a.usage.DEFAULT_PRICING, offPeakMiss: miss, peakMiss: miss, offPeakOut: out, peakOut: out,
+      })
+      a.usage.savePrice(a.usage.modelPriceKey(oldProfile.id, 'same-alias'), price(2, 4))
+      a.usage.savePrice(a.usage.modelPriceKey(newProfile.id, 'same-alias'), price(7, 8))
+
+      await a.seed([a.fixtures.session({
+        id, mode: 'agent', agentRunMode: 'goal',
+        messages: [
+          a.fixtures.user('request', '请核对交接清单。'),
+          a.fixtures.assistant(replyId, '开始核对。', {
+            model: 'same-alias', connection: { providerId: oldProfile.id },
+            status: 'stopped',
+            usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+            task: {
+              plan: [], steps: [], artifacts: [],
+              run: { id: replyId, mode: 'goal', status: 'paused', reason: 'user', revision: 0,
+                criteria: ['完成核对'], met: [], budgetMinutes: 5, budgetRequests: 12, segmentRequests: 1,
+                totalRequests: 1, startedAt: Date.now() - 1000, elapsedMs: 1000 },
+            },
+          }),
+        ],
+      })])
+      let calls = 0
+      const fetcher = window.fetch
+      window.fetch = async (url, init) => {
+        if (new URL(url).hostname !== 'after.example.test') return fetcher(url, init)
+        calls++
+        return Response.json({
+          model: 'revision-2',
+          choices: [{ message: { content: '已收到本次核对结果。' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10 * calls, completion_tokens: 2 * calls },
+        })
+      }
+      const resumed = a.store.resumeAgentRun(id, replyId, { useCurrentConnection: true })
+      await a.waitIdle()
+      const reply = a.store.useChatStore.getState().sessionCache[id].messages.at(-1)
+      const lines = reply.usageHistory.map(({ providerId, model, requestedModel, usage }) => ({
+        source: providerId === oldProfile.id ? 'before' : providerId === newProfile.id ? 'after' : 'unknown',
+        model, requestedModel, input: usage.input_tokens, output: usage.output_tokens,
+      }))
+      const bill = a.usage.computeReplyUsage(reply)
+      const backup = await a.backup.exportHistory()
+      let archive
+      for await (const entry of a.readArchive(new File([backup.blob], backup.name))) {
+        const blob = await a.readEntry(entry)
+        if (entry.path === 'freeseek/sessions/' + id + '.json') {
+          archive = a.readNativeSession(JSON.parse(await blob.text()))
+        }
+      }
+      return { resumed, calls, lines, input: reply.usage.input_tokens, output: reply.usage.output_tokens,
+        bill, archivedProviders: archive.messages.at(-1).usageHistory.map(({ providerId }) => providerId),
+        expectedProviders: reply.usageHistory.map(({ providerId }) => providerId) }
+    })
+    assert.equal(result.resumed, true)
+    assert.ok(result.calls > 1)
+    assert.deepEqual(result.lines, [
+      { source: 'before', model: 'same-alias', requestedModel: 'same-alias', input: 100, output: 10 },
+      ...Array.from({ length: result.calls }, (_, index) => ({
+        source: 'after', model: 'revision-2', requestedModel: 'same-alias', input: 10 * (index + 1), output: 2 * (index + 1),
+      })),
+    ])
+    const sum = result.calls * (result.calls + 1) / 2
+    assert.equal(result.input, 100 + 10 * sum)
+    assert.equal(result.output, 10 + 2 * sum)
+    assert.equal(result.bill.requests, result.calls + 1)
+    assert.equal(Math.round(result.bill.costCny * 1_000_000), 240 + 86 * sum)
+    assert.deepEqual(result.archivedProviders, result.expectedProviders)
+  })
+
+  await run('local development keeps equal packages and rejects a different archive with the same name', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const { prepareRuntimeInput, projectDigest } = a.deviceRuntime
+      const project = [{ path: 'index.js', text: '// synthetic workspace\n' }]
+      const blob = new Blob(['bytes selected in the UI'])
+      const file = { id: 'chosen', name: 'sample-1.0.0.tgz', size: blob.size }
+      const job = {
+        id: 'dependency-check', tool: 'run_project_script', projectHash: await projectDigest(project),
+        sourceIds: [file.id], args: { path: 'index.js', runtime: 'node', packages: [1],
+          dependencies: [{ name: 'sample', version: '1.0.0' }] },
+      }
+      const pack = (onSources) => prepareRuntimeInput(
+        job, [file], project, async () => blob, new AbortController().signal, false, onSources
+      )
+      window.__differentPackage = true
+      const conflict = await pack().then(() => undefined, (error) => error.message)
+      window.__differentPackage = false
+      let sources
+      const zip = await pack((value) => { sources = value })
+      return { conflict, zip: Array.from(zip), sources }
+    })
+    assert.equal(result.conflict, 'runtime-dependency-conflict')
+    const text = 'bytes selected in the UI'
+    const files = unzipSync(Uint8Array.from(result.zip))
+    const packageNames = Object.keys(files).filter((name) => name.startsWith('packages/'))
+    assert.deepEqual(packageNames, ['packages/sample-1.0.0.tgz'])
+    assert.equal(strFromU8(files[packageNames[0]]), text)
+    assert.deepEqual(result.sources, [{
+      fileId: 'chosen', name: 'sample-1.0.0.tgz', sha256: createHash('sha256').update(text).digest('hex'),
+    }])
+  }, (context) => context.addInitScript(() => {
+    window.CapacitorCustomPlatform = { name: 'android' }
+    window.Capacitor = {
+      convertFileSrc: () => 'data:application/octet-stream,' +
+        encodeURIComponent(window.__differentPackage ? 'different bytes' : 'bytes selected in the UI'),
+      PluginHeaders: [{ name: 'DeviceRuntime', methods: [{ name: 'dependency', rtype: 'promise' }] }],
+      nativePromise: async (_, method) => {
+        if (method === 'dependency') return { name: 'sample-1.0.0.tgz', path: 'fixture', cached: true }
+        return {}
+      },
+    }
+  }))
+
+  await run(
+    'Agent downloads the environment once and resumes the saved script after a temporary conversation read failure',
+    async (page) => {
+      const id = 'install-resume'
+      await configure(page, id, 'task')
+      await page.evaluate((id) => {
+        const a = window.__audit
+        const original = window.fetch
+        let rounds = 0
+        window.fetch = (url, init) => {
+          if (!new URL(url, location.href).pathname.endsWith('/anthropic/v1/messages')) {
+            return original(url, init)
+          }
+          const call =
+            ++rounds === 1
+              ? [
+                  'apply_project_patch',
+                  { patch: '*** Begin Patch\n*** Add File: check.py\n+print(42)\n*** End Patch' },
+                ]
+              : ['run_project_script', { path: 'check.py' }]
+          return Promise.resolve(window.__workflowTools([call], String(rounds)))
+        }
+        a.drafts.setDraftText(id, '运行 check.py 并告诉我结果。')
+        a.store.sendMessage(id)
+      }, id)
+      const dock = page.getByTestId('agent-progress-dock')
+      await dock.getByText('等待安装', { exact: true }).waitFor()
+      const runState = () =>
+        page.evaluate(async (id) => {
+          const saved = await window.__audit.db.loadSession(id)
+          const { run, pendingRuntime } = saved.messages.at(-1).task
+          return {
+            run: run.id,
+            requests: run.totalRequests,
+            job: pendingRuntime?.id,
+            path: pendingRuntime?.args.path,
+          }
+        }, id)
+      const before = await runState()
+      assert.equal(before.path, 'check.py')
+      await dock.click()
+      const prompt = page.getByTestId('agent-runtime-prompt')
+      await prompt.getByText(/check\.py/).waitFor()
+      await capture(page, 'runtime-waiting')
+      await prompt.getByRole('button', { name: '稍后', exact: true }).click()
+      assert.equal(await page.evaluate(() => window.__runtimeSubmissions.length), 0)
+      await dock.click()
+      await prompt.getByRole('button', { name: '安装环境', exact: true }).click()
+      await page.waitForFunction(() => window.__runtimeInstallCalls.length > 0)
+      assert.deepEqual(await page.evaluate(() => window.__runtimeInstallCalls), ['download'])
+      const settings = page.locator('[data-settings-page="agentRuntime"]')
+      await settings.getByRole('progressbar', { name: '下载进度' }).waitFor()
+      assert.equal(await settings.getByRole('button', { name: '下载后安装', exact: true }).isDisabled(), true)
+      await page.evaluate(() => {
+        window.__runtimeDownloadState = 'ready'
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await page.waitForFunction(() => window.__runtimeInstallCalls.includes('install'))
+      assert.deepEqual(await page.evaluate(() => window.__runtimeInstallCalls), ['download', 'install'])
+      await page.reload()
+      await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+      assert.deepEqual(await runState(), before)
+      await page.evaluate((sessionId) => {
+        const original = window.fetch
+        window.fetch = async (url, init) => {
+          if (new URL(url, location.href).pathname.endsWith('/anthropic/v1/messages')) {
+            window.__runtimeResumes++
+            if (!String(init.body).includes('42')) {
+              throw Error('The saved operation result was omitted')
+            }
+            return window.__audit.response('脚本运行成功，输出 42。')
+          }
+          return original(url, init)
+        }
+        const read = IDBObjectStore.prototype.get
+        IDBObjectStore.prototype.get = function (key) {
+          if (this.name === 'sessions' && key === sessionId) {
+            IDBObjectStore.prototype.get = read
+            window.__runtimeSessionReadFailed = true
+            throw new DOMException('Conversation read interrupted', 'UnknownError')
+          }
+          return read.call(this, key)
+        }
+        window.__audit.store.useChatStore.setState({ activeId: null, sessionCache: {} })
+        window.__runtimeInstalled = true
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, id)
+      await page.waitForFunction(() => window.__runtimeSessionReadFailed === true)
+      await page.waitForFunction(() => window.__runtimeResumes === 1, null, { timeout: 7000 })
+      await page.evaluate((sessionId) => window.__audit.store.selectSession(sessionId), id)
+      await page.getByText('脚本运行成功，输出 42。', { exact: true }).waitFor()
+      const after = await runState()
+      assert.equal(after.run, before.run)
+      assert.equal(after.requests, before.requests + 1)
+      assert.equal(after.job, undefined)
+      assert.deepEqual(await page.evaluate(() => window.__runtimeSubmissions), [before.job])
+      assert.equal(await page.evaluate(() => window.__runtimeResumes), 1)
+    },
+    async (context) => {
+      const result = Buffer.from(
+        zipSync({
+          'result.json': strToU8(JSON.stringify({ exitCode: 0, output: '42' })),
+        })
+      ).toString('base64')
+      await context.addInitScript((data) => {
+        const jobs = new Set()
+        window.__runtimeSubmissions = []
+        window.__runtimeResumes = 0
+        window.__runtimeInstalled = false
+        window.__runtimeInstallCalls = []
+        window.__runtimeDownloadState = undefined
+        window.CapacitorCustomPlatform = { name: 'android' }
+        window.Capacitor = {
+          convertFileSrc: () => 'data:application/zip;base64,' + data,
+          PluginHeaders: [
+            {
+              name: 'DeviceRuntime',
+              methods: ['status', 'install', 'download', 'chunk', 'submit', 'job', 'release'].map((name) => ({
+                name,
+                rtype: 'promise',
+              })),
+            },
+          ],
+          nativePromise: async (_plugin, method, { id } = {}) => {
+            if (method === 'download') {
+              window.__runtimeInstallCalls.push(method)
+              window.__runtimeDownloadState = 'downloading'
+            }
+            if (method === 'status' || method === 'download') {
+              return {
+                compatible: true,
+                installed: window.__runtimeInstalled,
+                downloadAvailable: true,
+                downloadId: window.__runtimeDownloadState ? 1 : undefined,
+                downloadState: window.__runtimeDownloadState,
+                availableBytes: 2 * 1024 ** 3,
+                downloadBytes: 115411572,
+                installedBytes: 170223299,
+              }
+            }
+            if (method === 'install') {
+              window.__runtimeInstallCalls.push(method)
+            }
+            if (method === 'submit') {
+              jobs.add(id)
+              window.__runtimeSubmissions.push(id)
+            }
+            if (method === 'job' || method === 'submit') {
+              return jobs.has(id)
+                ? { state: 'done', path: '/synthetic/result.zip' }
+                : { state: 'new' }
+            }
+            return {}
+          },
+        }
+      }, result)
+    }
+  )
+
+  await run(
+    'Android settings follows a paused download and retries installation without downloading again',
+    async (page) => {
+      await page.setViewportSize({ width: 320, height: 700 })
+      await page.evaluate(() => window.__audit.settingsDialog.openSettings('agentRuntime'))
+      const section = page.locator('[data-settings-page="agentRuntime"]')
+      const button = section.getByRole('button', { name: '安装环境', exact: true })
+      await section.getByRole('alert').getByText('暂时读不到安装状态，应用会自动重试。').waitFor()
+      await page.evaluate(() => {
+        window.__runtimeStatusUnavailable = false
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await section.getByText('下载完成后会打开系统安装确认。', { exact: true }).waitFor()
+      assert.equal(await section.getByRole('button', { name: '选择安装包', exact: true }).count(), 0)
+      await button.click()
+      await section.getByText('等待网络', { exact: true }).waitFor()
+      const progress = section.getByRole('progressbar', { name: '下载进度' })
+      assert.equal(await progress.getAttribute('aria-valuenow'), '20')
+      await section.getByText('已下载 20.0 MiB / 100.0 MiB', { exact: true }).waitFor()
+      assert.deepEqual(await page.evaluate(() => window.__runtimeInstallActions), ['download'])
+      await page.evaluate(() => {
+        window.__runtimeInstallPhase = 'downloading'
+        window.__runtimeDownloaded = 48 * 1024 ** 2
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await section.getByText('48%', { exact: true }).waitFor()
+      assert.equal(await progress.getAttribute('aria-valuenow'), '48')
+      await capture(page, 'runtime-download-progress')
+      await page.evaluate(() => {
+        window.__runtimeInstallPhase = 'ready'
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await page.waitForFunction(() => window.__runtimeInstallActions.includes('install'))
+      const alert = section.getByRole('alert')
+      await alert.waitFor()
+      assert.equal(await alert.innerText(), '请先允许 FreeSeek 安装应用，然后再点一次安装。')
+      assert.equal(await progress.getAttribute('aria-valuenow'), '100')
+      await section.getByRole('button', { name: '继续安装', exact: true }).click()
+      await section.getByText('已安装', { exact: true }).waitFor()
+      await section.getByText('现在可以在 Agent 任务中运行 Python 和 Node.js。', { exact: true }).waitFor()
+      assert.deepEqual(await page.evaluate(() => window.__runtimeInstallActions), ['download', 'install', 'install'])
+    },
+    async (context) => {
+      await context.addInitScript(() => {
+        let installed = false
+        window.__runtimeInstallActions = []
+        window.__runtimeInstallPhase = undefined
+        window.__runtimeDownloaded = 20 * 1024 ** 2
+        window.__runtimeStatusUnavailable = true
+        window.CapacitorCustomPlatform = { name: 'android' }
+        window.Capacitor = {
+          PluginHeaders: [{
+            name: 'DeviceRuntime',
+            methods: ['status', 'install', 'download'].map((name) => ({ name, rtype: 'promise' })),
+          }],
+          nativePromise: async (plugin, method) => {
+            if (plugin !== 'DeviceRuntime') return {}
+            if (method === 'status' && window.__runtimeStatusUnavailable) throw Error('Download status unavailable')
+            if (method === 'download') {
+              window.__runtimeInstallActions.push(method)
+              window.__runtimeInstallPhase = 'paused'
+            }
+            if (method === 'status' || method === 'download') {
+              return {
+                compatible: true,
+                installed,
+                downloadAvailable: true,
+                downloadId: window.__runtimeInstallPhase ? 2 : undefined,
+                downloadState: window.__runtimeInstallPhase,
+                downloadWait: window.__runtimeInstallPhase === 'paused' ? 'network' : undefined,
+                downloadBytes: 100 * 1024 ** 2,
+                downloaded: window.__runtimeDownloaded,
+                installedBytes: 162 * 1024 ** 2,
+                availableBytes: 2 ** 30,
+              }
+            }
+            window.__runtimeInstallActions.push(method)
+            if (window.__runtimeInstallActions.length === 2) {
+              throw Object.assign(new Error('Permission denied'), { code: 'runtime-install-permission' })
+            }
+            installed = method === 'install'
+          },
+        }
+      })
+    }
+  )
+  await run(
+    'Office receipt opens the exact source worksheet and cell and returns to the same report',
+    async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.evaluate(async () => {
+        const a = window.__audit,
+          f = a.fixtures
+        const files = []
+        const make = async (id, asset) => {
+          const sha256 = Array.from(
+            new Uint8Array(await crypto.subtle.digest('SHA-256', await asset.blob.arrayBuffer())),
+            (n) => n.toString(16).padStart(2, '0')
+          ).join('')
+          files.push({ id, blob: asset.blob })
+          return {
+            id,
+            name: asset.name,
+            size: asset.blob.size,
+            mimeType: asset.blob.type,
+            isImage: false,
+            serverId: null,
+            sha256,
+          }
+        }
+        const sources = []
+        for (const [i, title, amount, row] of [
+          [1, '清单 A', 8000, 18],
+          [2, '清单 B', 8600, 61],
+        ]) {
+          const rows = Array.from({ length: row }, (_, n) => [
+            String(n).padStart(4, '0'),
+            '设备',
+            '台',
+            1,
+            '',
+            n === row - 1 ? amount : 0,
+          ])
+          sources.push(
+            await make(
+              'source-' + i,
+              a.taskArtifacts.makeTaskFile('xlsx', {
+                file_name: title,
+                sheets: [
+                  { name: '说明', rows: [['附注']] },
+                  { name: '设备表', rows },
+                ],
+              })
+            )
+          )
+        }
+        const report = await make(
+          'report',
+          a.taskArtifacts.makeTaskFile('docx', {
+            file_name: '核对报告',
+            title: '采购清单核对',
+            sections: [{ heading: '核对结论', text: '两份清单的含税金额相差 600 元。' }],
+          })
+        )
+        report.officeReceipt = {
+          version: 1,
+          basis: 'gross',
+          currency: 'CNY',
+          unresolved: 0,
+          differenceCents: 60000,
+          outputs: {
+            docx: report.sha256,
+            xlsx: '1'.repeat(64),
+            pdf: '2'.repeat(64),
+            pptx: '3'.repeat(64),
+          },
+          sources: sources.map((s, i) => ({
+            fileId: s.id,
+            name: s.name,
+            sha256: s.sha256,
+            sheet: '设备表',
+            cell: i ? 'F61' : 'F18',
+            rows: i ? 60 : 17,
+            cents: i ? 860000 : 800000,
+            controlVerified: true,
+          })),
+        }
+        await a.seed(
+          [
+            f.session({
+              id: 'reference-proof',
+              mode: 'agent',
+              title: '采购清单核对',
+              rootMessageId: 'input',
+              messages: [
+                f.user('input', '核对采购清单', {
+                  files: sources,
+                  parentId: null,
+                  selectedChildId: 'answer',
+                }),
+                f.assistant('answer', '两份清单相差 600 元。', {
+                  parentId: 'input',
+                  task: { plan: [], steps: [], artifacts: [report] },
+                }),
+              ],
+            }),
+          ],
+          files
+        )
+      })
+      await page.getByTestId('task-output').filter({ hasText: '核对报告.docx' }).click()
+      const report = page.getByRole('dialog', { name: '预览 核对报告.docx', exact: true })
+      const link = report.getByRole('button', { name: '查看核对依据', exact: true })
+      await link.click()
+      const source = page.getByRole('button', { name: /清单 B\.xlsx.*F61/ })
+      await source.waitFor()
+      await capture(page, 'report-evidence')
+      await source.click()
+      const sheet = page.getByRole('dialog', { name: '预览 清单 B.xlsx', exact: true })
+      await sheet.getByText('设备表 · F61', { exact: true }).waitFor()
+      assert.equal(await sheet.locator('[data-reader-hit="true"]').textContent(), '8600')
+      await capture(page, 'report-source')
+      await sheet.getByRole('button', { name: '返回核对报告', exact: true }).click()
+      await report.waitFor()
+    }
+  )
   await run(
     'Agent history backup restores the linked workspace and revisions without replacing local projects',
     async (page) => {
@@ -201,7 +691,7 @@ export const runAgentWorkflowCases = async (run) => {
       await page.getByTestId('agent-live-step').getByText('正在连接模型', { exact: true }).waitFor()
       await page
         .getByTestId('agent-run-budget')
-        .getByText(/已运行 0 分钟.*0\/12 次请求/)
+        .getByText(/已运行 \d+ 秒.*0\/12 次请求/)
         .waitFor()
       await page.evaluate(() => window.applyLiveAgentFixture(false))
       await page.getByTestId('agent-live-step').getByText('assembly.mjs', { exact: true }).waitFor()
@@ -574,6 +1064,230 @@ export const runAgentWorkflowCases = async (run) => {
   )
 
   await run(
+    'large project backups stream every revision and reject a damaged tail atomically',
+    async (page) => {
+      const result = await page.evaluate(async () => {
+        const { workspaces } = window.__audit
+        const signal = new AbortController().signal
+        const files = (revision) =>
+          Array.from({ length: 16 }, (_, index) => ({
+            path: `src/${index}.txt`,
+            text: String(revision % 10).repeat(240_000),
+          }))
+        let source = await workspaces.createWorkspace('长期工程', files(0))
+        for (let revision = 1; revision <= 11; revision++) {
+          source = await workspaces.replaceWorkspaceFiles(
+            source.id,
+            revision - 1,
+            files(revision),
+            signal
+          )
+        }
+        const backup = await workspaces.exportWorkspaceBackup(source.id)
+        const imported = await workspaces.importWorkspaceBackup(backup, signal)
+        const before = await workspaces.refreshWorkspaces()
+        let rejected = false
+        try {
+          await workspaces.importWorkspaceBackup(backup.slice(0, backup.size - 1), signal)
+        } catch {
+          rejected = true
+        }
+        const after = await workspaces.refreshWorkspaces()
+        const view = await workspaces.readWorkspace(imported.id)
+        const first = await workspaces.getWorkspaceRevision(imported.id, 1)
+        return {
+          bytes: backup.size,
+          format: backup.type,
+          version: view.workspace.revision,
+          files: view.files.length,
+          latest: view.files[0].text[0],
+          oldest: first.changes[0].before[0],
+          independent: imported.id !== source.id,
+          rejected,
+          unchanged: before.length === after.length,
+        }
+      })
+      assert.ok(result.bytes > 64 * 1024 * 1024)
+      assert.deepEqual(
+        { ...result, bytes: 0 },
+        {
+          bytes: 0,
+          format: 'application/x-ndjson',
+          version: 11,
+          files: 16,
+          latest: '1',
+          oldest: '0',
+          independent: true,
+          rejected: true,
+          unchanged: true,
+        }
+      )
+    }
+  )
+
+  await run(
+    'Agent project revision cleanup and deletion require explicit confirmation',
+    async (page) => {
+      await page.setViewportSize({ width: 360, height: 720 })
+      await configure(page, 'project-keep-chat', 'task')
+      const workspaceId = await page.evaluate(async () => {
+        const a = window.__audit
+        const signal = new AbortController().signal
+        let workspace = await a.workspaces.createWorkspace('阶段工程')
+        for (let revision = 1; revision <= 62; revision++) {
+          workspace = await a.workspaces.replaceWorkspaceFiles(
+            workspace.id,
+            revision - 1,
+            [{ path: 'notes.txt', text: '版本 ' + revision }],
+            signal
+          )
+        }
+        await a.store.bindWorkspace('project-keep-chat', workspace.id)
+        return workspace.id
+      })
+      await page.getByTestId('workspace-trigger').click()
+      await page.getByRole('button', { name: '查看工程 阶段工程', exact: true }).click()
+      await page.getByRole('button', { name: '改动', exact: true }).click()
+      const panel = page.getByRole('dialog', { name: '阶段工程', exact: true })
+      await panel.getByRole('button', { name: '清理较早的改动', exact: true }).click()
+      const prompt = page.getByRole('dialog', { name: '清理较早的改动', exact: true })
+      await capture(page, 'workspace-prune-confirmation')
+      await prompt.getByRole('button', { name: '取消', exact: true }).click()
+      assert.ok(
+        await page.evaluate(
+          (id) => window.__audit.workspaces.getWorkspaceRevision(id, 1).then(Boolean),
+          workspaceId
+        )
+      )
+      await panel.getByRole('button', { name: '清理较早的改动', exact: true }).click()
+      await prompt.getByRole('button', { name: '确定', exact: true }).click()
+      await panel.getByText('较早的改动已清理', { exact: true }).waitFor()
+      const state = await page.evaluate(async (id) => {
+        const a = window.__audit
+        const saved = await a.workspaces.importWorkspaceBackup(
+          await a.workspaces.exportWorkspaceBackup(id),
+          new AbortController().signal
+        )
+        return {
+          first: saved.firstRevision,
+          revision: saved.revision,
+          older: !!(await a.workspaces.getWorkspaceRevision(id, 2)),
+        }
+      }, workspaceId)
+      assert.deepEqual(state, { first: 3, revision: 62, older: false })
+      await panel.getByRole('button', { name: '删除工程', exact: true }).click()
+      await page
+        .getByRole('dialog', { name: '删除工程', exact: true })
+        .getByRole('button', { name: '删除', exact: true })
+        .click()
+      await page.getByText('工程已删除', { exact: true }).waitFor()
+      const remaining = await page.evaluate(async (id) => {
+        const a = window.__audit
+        const session = await a.db.loadSession('project-keep-chat')
+        return {
+          chat: session?.id,
+          linked: session?.workspaceId,
+          project: await a.workspaces.getWorkspace(id),
+        }
+      }, workspaceId)
+      assert.deepEqual(remaining, {
+        chat: 'project-keep-chat',
+        linked: undefined,
+        project: undefined,
+      })
+    }
+  )
+
+  await run('closing a chat import at conflict review removes only the unfinished workspace copy', async (page) => {
+    const workspaceId = await page.evaluate(async () => {
+      const a = window.__audit
+      const project = await a.workspaces.createWorkspace('本机原工程', [{ path: 'example.txt', text: '已保存' }])
+      await a.seed([a.fixtures.session({ id: 'workspace-review', mode: 'agent', workspaceId: project.id })])
+      const backup = await a.backup.exportHistory()
+      void a.backup.importHistory(new File([backup.blob], backup.name), undefined, () => {
+        window.__reviewOpen = true
+        return new Promise(() => {})
+      })
+      return project.id
+    })
+    const storedWorkspaces = (page) => page.evaluate(async () => {
+      const opening = indexedDB.open('freeseek-workspaces')
+      const database = await new Promise((resolve, reject) => {
+        opening.onsuccess = () => resolve(opening.result)
+        opening.onerror = () => reject(opening.error)
+      })
+      try {
+        const request = database.transaction('workspaces').objectStore('workspaces').getAll()
+        return await new Promise((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result.map(({ id, pendingHistoryImport }) => ({ id, pending: Boolean(pendingHistoryImport) })))
+          request.onerror = () => reject(request.error)
+        })
+      } finally {
+        database.close()
+      }
+    })
+    await page.waitForFunction(() => window.__reviewOpen)
+    const staged = await storedWorkspaces(page)
+    assert.equal(staged.length, 2)
+    assert(staged.some(({ id, pending }) => id !== workspaceId && pending))
+    const visible = await page.evaluate(async () => (await window.__audit.workspaces.refreshWorkspaces()).map(({ id }) => id))
+    assert.deepEqual(visible, [workspaceId])
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    await page.evaluate(() => window.__audit.db.recoverStaging())
+    assert.deepEqual(await storedWorkspaces(page), [{ id: workspaceId, pending: false }])
+    const retained = await page.evaluate(async () => {
+      const a = window.__audit
+      const session = await a.db.loadSession('workspace-review')
+      return (await a.workspaces.readWorkspace(session.workspaceId)).files
+    })
+    assert.deepEqual(retained, [{ path: 'example.txt', text: '已保存' }])
+  })
+
+  await run('chat ZIPs restore a pruned project and keep the existing workspace', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const signal = new AbortController().signal
+      let project = await a.workspaces.createWorkspace('备份中的工程')
+      for (let revision = 1; revision <= 61; revision++) {
+        project = await a.workspaces.replaceWorkspaceFiles(
+          project.id,
+          revision - 1,
+          [{ path: 'example.txt', text: String(revision) }],
+          signal
+        )
+      }
+      await a.workspaces.pruneWorkspaceRevisions(project.id, project.revision)
+      await a.seed([
+        a.fixtures.session({ id: 'workspace-zip', mode: 'agent', workspaceId: project.id }),
+      ])
+      const backup = await a.backup.exportHistory()
+      const file = new File([backup.blob], backup.name)
+      const entries = a.readArchive(file)
+      const manifest = JSON.parse(await (await a.readEntry((await entries.next()).value)).text())
+      await entries.return()
+      await a.backup.importHistory(file, undefined, async () => new Set(['workspace-zip']))
+      const restored = await a.db.loadSession('workspace-zip')
+      const history = await a.workspaces.workspaceRevisions(restored.workspaceId, 61)
+      return {
+        format: manifest.freeseek_backup_version,
+        embedded: manifest.streamedWorkspaces.includes(project.id),
+        separate:
+          project.id !== restored.workspaceId && !!(await a.workspaces.getWorkspace(project.id)),
+        history: [history.length, history.at(-1).revision, history[0].revision],
+        files: (await a.workspaces.readWorkspace(restored.workspaceId)).files,
+      }
+    })
+    assert.deepEqual(result, {
+      format: 10,
+      embedded: true,
+      separate: true,
+      history: [60, 2, 61],
+      files: [{ path: 'example.txt', text: '61' }],
+    })
+  })
+
+  await run(
     'Agent uses a selected skill, approves an MCP call and records child review',
     async (page) => {
       await configure(page, 'extension-workflow', 'task')
@@ -767,9 +1481,9 @@ export const runAgentWorkflowCases = async (run) => {
         const saved = (await a.db.loadSession(id)).messages.at(-1)
         const model = saved.task.artifacts.find(({ name }) => name.endsWith('.glb'))
         const blob = model && (await a.store.loadBackupFile(model.id))
-        const bytes = blob && await blob.arrayBuffer()
+        const bytes = blob && (await blob.arrayBuffer())
         const view = bytes && new DataView(bytes)
-        const digest = bytes && await crypto.subtle.digest('SHA-256', bytes)
+        const digest = bytes && (await crypto.subtle.digest('SHA-256', bytes))
         return {
           state: saved.task.run.status,
           test: saved.task.steps.find((step) => step.kind === 'script'),
@@ -778,9 +1492,11 @@ export const runAgentWorkflowCases = async (run) => {
           artifacts: saved.task.artifacts.map(({ name }) => name),
           magic: view?.getUint32(0, true),
           gltfVersion: view?.getUint32(4, true),
-          modelHash: digest && Array.from(new Uint8Array(digest), (byte) =>
-            byte.toString(16).padStart(2, '0')
-          ).join(''),
+          modelHash:
+            digest &&
+            Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
+              ''
+            ),
         }
       })
       assert.equal(result.state, 'completed', JSON.stringify(result))
@@ -798,7 +1514,12 @@ export const runAgentWorkflowCases = async (run) => {
       await page.getByRole('button', { name: '保存原件', exact: true }).click()
       const model = await originalModel
       assert.equal(model.suggestedFilename(), '外机模型.glb')
-      assert.equal(createHash('sha256').update(await readFile(await model.path())).digest('hex'), result.modelHash)
+      assert.equal(
+        createHash('sha256')
+          .update(await readFile(await model.path()))
+          .digest('hex'),
+        result.modelHash
+      )
       if (process.env.FREESEEK_TASK_PREVIEWS) {
         await mkdir('tmp/regression/task', { recursive: true })
         await model.saveAs('tmp/regression/task/外机模型.glb')
@@ -1146,13 +1867,186 @@ export const runAgentWorkflowCases = async (run) => {
         }
       })
       assert.ok(Object.values(result.settings).every((enabled) => enabled === false))
-      assert.deepEqual(result.tools, ['update_task_plan'])
+      assert.deepEqual(result.tools, ['update_task_plan', 'ask_task_question'])
       assert.deepEqual(result.artifacts, [])
       assert.equal(result.toolMask, 0)
       await page.getByTestId('agent-progress-dock').click()
       await page.getByTestId('agent-run-summary').waitFor()
     }
   )
+
+  await run(
+    'Agent pauses for a real choice and resumes the same task exactly once',
+    async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await configure(page, 'agent-tax-question', 'task')
+      await page.evaluate(async () => {
+        const a = window.__audit,
+          original = window.fetch
+        window.__decisionRequests = []
+        window.fetch = async (url, init) => {
+          if (!new URL(url).pathname.endsWith('/anthropic/v1/messages')) return original(url, init)
+          window.__decisionRequests.push(JSON.parse(init.body))
+          if (window.__decisionRequests.length === 1)
+            return window.__workflowTools(
+              [
+                [
+                  'ask_task_question',
+                  { question: '按哪种金额比较？', choices: ['含税金额', '未税金额'] },
+                ],
+              ],
+              1
+            )
+          return a.response('已按含税金额继续核对。')
+        }
+        a.drafts.setDraftText('agent-tax-question', '对比两份采购清单')
+        a.store.sendMessage('agent-tax-question')
+        await a.waitIdle()
+      })
+      const question = page.getByTestId('agent-task-question')
+      await question.getByText('按哪种金额比较？').waitFor()
+      await question.getByText('单选', { exact: true }).waitFor()
+      const submit = question.getByRole('button', { name: '提交回答' })
+      assert.ok(await submit.isDisabled())
+      for (const width of [320, 390, 430]) {
+        await page.setViewportSize({ width, height: 844 })
+        const box = await question.boundingBox()
+        const composer = await page.getByTestId('composer-input-surface').boundingBox()
+        assert.ok(box && composer && box.x >= 0 && box.x + box.width <= width)
+        assert.ok(Math.abs(box.x - composer.x) < 1 && Math.abs(box.width - composer.width) < 1)
+        assert.ok(box.y + box.height <= composer.y)
+      }
+      const runId = await page.evaluate(
+        async () =>
+          (await window.__audit.db.loadSession('agent-tax-question')).messages.at(-1).task.run.id
+      )
+      const gross = question.getByRole('radio', { name: '含税金额', exact: true })
+      const net = question.getByRole('radio', { name: '未税金额', exact: true })
+      await net.check()
+      await gross.check()
+      assert.ok(!(await net.isChecked()))
+      assert.equal(await page.evaluate(() => window.__decisionRequests.length), 1)
+      await page.setViewportSize({ width: 390, height: 844 })
+      await capture(page, 'question-single')
+      await submit.click()
+      await page.getByText('已按含税金额继续核对。', { exact: true }).waitFor()
+      const received = await page.evaluate(async () => {
+        const a = window.__audit
+        await a.waitIdle()
+        const msgs = (await a.db.loadSession('agent-tax-question')).messages
+        return {
+          count: window.__decisionRequests.length,
+          body: window.__decisionRequests[1],
+          run: msgs.at(-1).task.run,
+          length: msgs.length,
+        }
+      })
+      assert.equal(received.length, 2)
+      assert.equal(received.run.id, runId)
+      assert.equal(received.run.answers[0].answer, '含税金额')
+      assert.equal(received.count, 2)
+      assert.ok(JSON.stringify(received.body).includes('含税金额'))
+    }
+  )
+  await run('Agent question supports multiple checked choices and typed answers', async (page) => {
+    const id = 'agent-multiple-question'
+    const choices = [
+      '缺少税率的项目先单独列出，其他项目按含税金额比较',
+      '分别比较含税金额和未税金额，在报告中标出不能换算的项目',
+      '按原始表格标注的金额比较，保留每一行的计算口径',
+      '把受影响的项目和对应页签写进报告，方便后续检查',
+      '另存一份两张清单的差异明细，保留原始行号',
+    ]
+    await page.setViewportSize({ width: 320, height: 640 })
+    await configure(page, id, 'task')
+    await page.evaluate(async ({ id, choices }) => {
+      const a = window.__audit, original = window.fetch
+      a.settings.setThemePreference('dark')
+      window.__decisionRequests = []
+      window.fetch = async (url, init) => {
+        if (!new URL(url).pathname.endsWith('/anthropic/v1/messages')) return original(url, init)
+        const count = window.__decisionRequests.push(JSON.parse(init.body))
+        if (count <= 2) {
+          return window.__workflowTools([['ask_task_question', count === 1
+            ? { question: '有几行缺少税率，需要在报告中做哪些处理？', choices, multiple: true }
+            : { question: '报告用什么名称？', choices: [] }]], count)
+        }
+        return a.response('清单核对完成。')
+      }
+      a.drafts.setDraftText(id, '对比两份采购清单，整理一份报告。')
+      a.store.sendMessage(id)
+      await a.waitIdle()
+    }, { id, choices })
+    const question = page.getByTestId('agent-task-question')
+    await question.getByText('可多选', { exact: true }).waitFor()
+    await page.evaluate(() => window.__audit.settings.setLocale('en-US'))
+    await question.getByText('Choose one or more', { exact: true }).waitFor()
+    await question.getByRole('button', { name: 'Submit answer' }).waitFor()
+    await page.evaluate(() => window.__audit.settings.setLocale('zh-CN'))
+    const options = question.getByRole('checkbox')
+    const submit = question.getByRole('button', { name: '提交回答' })
+    const scroll = question.getByTestId('agent-question-scroll')
+    assert.equal(await options.count(), choices.length)
+    assert.ok(await scroll.evaluate((node) => node.scrollHeight > node.clientHeight))
+    await options.first().check()
+    await options.nth(1).check()
+    await capture(page, 'question-multiple')
+    await options.nth(1).uncheck()
+    assert.ok(!(await options.nth(1).isChecked()))
+    await options.last().check()
+    assert.ok(await options.first().isChecked())
+    assert.ok(await options.last().isChecked())
+    const title = await question.getByText('有几行缺少税率，需要在报告中做哪些处理？').boundingBox()
+    const scrollBox = await scroll.boundingBox()
+    assert.ok(title && scrollBox && title.y >= 0 && title.y + title.height <= scrollBox.y)
+    await question.getByRole('button', { name: '自己填写' }).click()
+    const editor = page.getByPlaceholder('回复 Agent 的问题')
+    assert.ok(await editor.evaluate((node) => node === document.activeElement))
+    await page.setViewportSize({ width: 320, height: 356 })
+    await editor.fill('稍后补充')
+    await page.waitForFunction(() => {
+      const editor = document.querySelector('[data-testid="chat-composer"] textarea')
+      const question = document.querySelector('[data-testid="agent-task-question"][data-writing]')
+      return editor && question && question.getBoundingClientRect().top >= 0 &&
+        editor.getBoundingClientRect().bottom <= (window.visualViewport?.height ?? innerHeight) + 1
+    })
+    await capture(page, 'question-writing')
+    await question.getByRole('button', { name: '回到选项' }).click()
+    await page.setViewportSize({ width: 390, height: 844 })
+    assert.ok(await options.first().isChecked())
+    assert.ok(await options.last().isChecked())
+    assert.equal(await page.evaluate(() => window.__decisionRequests.length), 1)
+    const pending = await page.evaluate(async (id) =>
+      (await window.__audit.db.loadSession(id)).messages.at(-1).task.run.pendingQuestion, id)
+    assert.equal(pending.multiple, true)
+    await submit.click()
+    await question.getByText('报告用什么名称？', { exact: true }).waitFor()
+    assert.equal(await editor.inputValue(), '稍后补充')
+    const answer = await page.evaluate(async (id) => {
+      const a = window.__audit
+      await a.waitIdle()
+      return (await a.db.loadSession(id)).messages.at(-1).task.run.answers[0].answer
+    }, id)
+    assert.equal(answer, '- ' + choices[0] + '\n- ' + choices.at(-1))
+    await editor.fill('采购差异汇总')
+    await page.getByTestId('chat-composer').getByRole('button', { name: '发送', exact: true }).click()
+    await page.getByText('清单核对完成。', { exact: true }).waitFor()
+    const finalAnswers = await page.evaluate(async (id) => {
+      const a = window.__audit
+      await a.waitIdle()
+      const requests = window.__decisionRequests
+      return {
+        count: requests.length,
+        choicePrompt: JSON.stringify(requests[1]),
+        typedPrompt: JSON.stringify(requests[2]),
+        answers: (await a.db.loadSession(id)).messages.at(-1).task.run.answers,
+      }
+    }, id)
+    assert.equal(finalAnswers.count, 3)
+    assert.ok(finalAnswers.choicePrompt.includes(choices[0]) && finalAnswers.choicePrompt.includes(choices.at(-1)))
+    assert.equal(finalAnswers.answers[1].answer, '采购差异汇总')
+    assert.ok(finalAnswers.typedPrompt.includes('采购差异汇总'))
+  })
 
   await run(
     'agent plan asks, takes conversational feedback and executes only the approved revision',

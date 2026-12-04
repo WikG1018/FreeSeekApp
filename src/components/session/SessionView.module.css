@@ -138,6 +138,10 @@
   background: transparent;
 }
 
+.view[data-composer-expanded] .dock {
+  z-index: 32;
+}
+
 .dockInner {
   width: 100%;
   max-width: calc(var(--message-list-max-width) - 48px);

@@ -138,7 +138,7 @@ export const WorkspacePicker = ({
   const reportProgress = (done: number, total: number) => setProgress({ done, total })
   const importFile = (file: File) =>
     load(async (signal) => {
-      if (/\.json$/i.test(file.name)) {
+      if (/\.jsonl?$/i.test(file.name)) {
         return importWorkspaceBackup(file, signal)
       }
       const files = await openProjectArchive(file, signal, workspaceLimits, reportProgress)
@@ -152,7 +152,7 @@ export const WorkspacePicker = ({
         type="file"
         hidden
         data-testid="workspace-file-import"
-        accept=".zip,.json"
+        accept=".zip,.json,.jsonl"
         onChange={(event) => {
           const file = event.currentTarget.files?.[0]
           event.currentTarget.value = ''
@@ -373,7 +373,15 @@ export const WorkspacePicker = ({
       )}
       {open && (
         <Suspense fallback={null}>
-          <WorkspacePage key={open.id} workspace={open} close={() => setPage(undefined)} />
+          <WorkspacePage key={open.id} workspace={open} close={() => setPage(undefined)} onDelete={() => {
+            setPage(undefined)
+            if (open.id === linked) {
+              void bindWorkspace(sessionId, undefined).then((saved) =>
+                setNotice(saved ? 'projectWorkspaceRemoved' : 'projectMissing'))
+            } else {
+              setNotice('projectWorkspaceRemoved')
+            }
+          }} />
         </Suspense>
       )}
     </div>

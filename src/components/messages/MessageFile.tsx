@@ -1,15 +1,19 @@
 import clsx from 'clsx'
-import { useEffect, useState } from 'react'
+import { Capacitor } from '@capacitor/core'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useUploads } from '../../services/attachments.js'
 import { loadFile } from '../../services/chat/db.js'
 import type { FileAttachment } from '../../services/chat/types.js'
+import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
+import { saveBackup } from '../../services/saveBackup.js'
 import { taskFileKind } from '../../services/tasks/artifacts.js'
-import type { SessionArtifact } from '../../services/tasks/sessionArtifacts.js'
+import { openTaskOriginal, type SessionArtifact } from '../../services/tasks/sessionArtifacts.js'
 import { ArtifactPreview } from '../session/SessionArtifacts.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
+import { showToast } from '../base/toastState.js'
 import { FileCard } from '../files/FileCard.js'
 import { releaseMessageFileUrl, showImageViewer } from './imageViewerState.js'
 import styles from './MessageFile.module.css'
@@ -79,6 +83,7 @@ export const MessageFile = ({
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const [document, setDocument] = useState<SessionArtifact>()
+  const opening = useRef(false)
   const upload = useUploadState(file)
   const uploading = upload?.status === 'uploading'
   const failed = upload?.status === 'error'
@@ -86,6 +91,42 @@ export const MessageFile = ({
   const errorText = failed ? t(upload.error.key, upload.error.params) : undefined
 
   const retry = retryable ? onRetry : null
+  const openFile = async () => {
+    const kind = taskFileKind(file.name)
+    if (kind && ['docx', 'xlsx', 'pptx', 'pdf', 'txt', 'md', 'csv', 'json'].includes(kind)) {
+      setDocument({ ...file, createdAt })
+      return
+    }
+    if (Capacitor.getPlatform() !== 'android' && !isWindowsDesktop()) {
+      if (url) {
+        window.open(url, '_blank', 'noopener,noreferrer')
+      }
+      return
+    }
+    if (opening.current) {
+      return
+    }
+    opening.current = true
+    try {
+      const blob = await loadFile(file.id)
+      if (!blob) {
+        showToast({ key: 'taskFileMissing' })
+        return
+      }
+      const opened = await openTaskOriginal(file.name, blob).catch((error) => {
+        logEvent('storage', 'attachment.open-failed', { fileId: file.id, ...diagnosticError(error) }, 'warn')
+        return false
+      })
+      if (!opened && (await saveBackup(file.name, blob, 'chat'))) {
+        showToast({ key: 'taskOutputSaved' })
+      }
+    } catch (error) {
+      logEvent('storage', 'attachment.open-or-save-failed', { fileId: file.id, ...diagnosticError(error) }, 'warn')
+      showToast({ key: 'taskOutputSaveFailed' })
+    } finally {
+      opening.current = false
+    }
+  }
 
   if (file.isImage && url !== null) {
     const preview = url ? (
@@ -196,18 +237,7 @@ export const MessageFile = ({
         status={uploading ? 'uploading' : failed ? 'error' : 'done'}
         error={errorText}
         onRetry={retry ?? undefined}
-        onOpen={
-          url && !upload
-            ? () => {
-                const kind = taskFileKind(file.name)
-                if (kind && ['docx', 'xlsx', 'pptx', 'pdf'].includes(kind)) {
-                  setDocument({ ...file, createdAt })
-                } else {
-                  window.open(url, '_blank', 'noreferrer')
-                }
-              }
-            : undefined
-        }
+        onOpen={url && !upload ? () => void openFile() : undefined}
         progress={upload?.status === 'uploading' ? upload.progress : undefined}
         processing={upload?.status === 'uploading' && upload.processing}
       />

@@ -395,3 +395,72 @@
   gap: 8px;
   padding: 8px 12px 12px;
 }
+.runtimeInstall {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 15px;
+  border-top: 1px solid var(--fs-line);
+}
+.runtimeInstall small {
+  display: block;
+  margin-top: 3px;
+  color: var(--fs-secondary-text);
+  font-variant-numeric: tabular-nums;
+}
+.runtimeDownload {
+  padding: 12px 15px;
+  border-top: 1px solid var(--fs-line);
+}
+.runtimeDownloadHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+}
+.runtimeDownloadHeading strong {
+  color: var(--fs-accent-text);
+  font-variant-numeric: tabular-nums;
+}
+.runtimeDownloadTrack {
+  height: 5px;
+  margin: 8px 0 6px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--fs-accent-wash);
+}
+.runtimeDownloadFill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--fs-accent-fill);
+  transition: width 240ms var(--fs-ease-out);
+}
+.runtimeDownloadFill[data-indeterminate] {
+  width: 30%;
+  animation: runtimeDownloadTravel 1.4s var(--fs-ease-in-out) infinite alternate;
+}
+.runtimeDownloadAmount {
+  display: block;
+  color: var(--fs-secondary-text);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes runtimeDownloadTravel {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(233.33%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .runtimeDownloadFill {
+    transition: none;
+  }
+  .runtimeDownloadFill[data-indeterminate] {
+    animation: none;
+  }
+}

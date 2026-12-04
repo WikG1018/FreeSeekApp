@@ -61,6 +61,48 @@ export const runAndroidStabilityCases = async ({ run, behavior }) => {
       await choose('相册')
       assert.equal(await (await picker).element().getAttribute('capture'), null)
       assert.equal(await page.evaluate(() => window.nativeCameraCalls.take), 3)
+
+      const sessionId = await page.evaluate(async () => {
+        const a = window.__audit
+        const model = a.providers.useProviders.getState().selection
+        const agent = await a.assistantLibrary.saveAgent({
+          name: '附件 Agent',
+          prompt: 'Read files for this task.',
+          model,
+          attachments: true,
+          search: false,
+          memory: 'off',
+        })
+        a.providers.selectModel({ providerId: 'deepseek', model: 'deepseek-flash' })
+        a.settings.setApiKey(null)
+        const session = a.fixtures.session({ agent, mode: 'agent' })
+        await a.seed([session])
+        return session.id
+      })
+      await choose('拍照')
+      await page.waitForFunction(
+        (id) => window.__audit.drafts.getDraft(id).attachments.length === 1,
+        sessionId
+      )
+      const photo = Buffer.from(
+        await page.evaluate(async () => Array.from(new Uint8Array(await window.cameraFixture.arrayBuffer())))
+      )
+      const gallery = page.waitForEvent('filechooser')
+      await choose('相册')
+      await (await gallery).setFiles({ name: 'gallery.jpg', mimeType: 'image/jpeg', buffer: photo })
+      const filePicker = page.waitForEvent('filechooser')
+      await choose('文件')
+      await (await filePicker).setFiles({
+        name: 'test.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('fixture'),
+      })
+      await page.waitForFunction(
+        (id) => window.__audit.drafts.getDraft(id).attachments.length === 3,
+        sessionId
+      )
+      assert.equal(await page.evaluate(() => window.nativeCameraCalls.take), 4)
+      assert.equal(await page.locator('[data-settings-page="account"]').count(), 0)
     },
     async (context) => {
       await context.addInitScript(() => {
@@ -101,6 +143,71 @@ export const runAndroidStabilityCases = async ({ run, behavior }) => {
         }
       })
     }
+  )
+  await run(
+    'Android chat opens attachments in a reader and saves the original if no reader opens',
+    async (page) => {
+      await page.evaluate(async () => {
+        const a = window.__audit
+        const originals = [
+          { id: 'readable-attachment', name: '修改记录.patch', mimeType: 'text/x-diff' },
+          { id: 'unreadable-attachment', name: '音频样本.wav', mimeType: 'audio/wav' },
+        ].map((file) => {
+          const blob = new Blob([file.id], { type: file.mimeType })
+          return { file: { ...file, size: blob.size, isImage: false, serverId: null }, blob }
+        })
+        await a.seed(
+          [a.fixtures.session({ messages: [a.fixtures.user('user', '查看原件', {
+            files: originals.map(({ file }) => file),
+          })] })],
+          originals.map(({ file, blob }) => ({ id: file.id, blob }))
+        )
+      })
+      const click = (name) => page.locator(`[title="${name}"][class*="clickable"]`).click()
+      await click('修改记录.patch')
+      await page.waitForFunction(() => window.attachmentHandoffs.opened.length === 1)
+      assert.deepEqual(await page.evaluate(() => window.attachmentHandoffs.saves), [])
+      await click('音频样本.wav')
+      await page.getByText('已发起保存', { exact: true }).waitFor()
+      await page.getByText('查看原件', { exact: true }).waitFor()
+      assert.deepEqual(await page.evaluate(() => window.attachmentHandoffs), {
+        opened: ['修改记录.patch'],
+        saves: ['音频样本.wav'],
+        savedBytes: 'unreadable-attachment',
+      })
+    },
+    (context) => context.addInitScript(() => {
+      window.CapacitorCustomPlatform = { name: 'android' }
+      window.attachmentHandoffs = { opened: [], saves: [], savedBytes: '' }
+      const handoffs = window.attachmentHandoffs
+      let openedName
+      window.Capacitor = {
+        PluginHeaders: ['DiagnosticShare', 'Backup'].map((name) => ({
+          name,
+          methods: ['create', 'write', 'finish', 'cancel'].map((name) => ({ name, rtype: 'promise' })),
+        })),
+        nativePromise: async (plugin, method, args) => {
+          if (method === 'create') {
+            if (plugin === 'DiagnosticShare') {
+              if (!args.open) throw new Error('Expected document open')
+              openedName = args.fileName
+            } else {
+              handoffs.saves.push(args.fileName)
+            }
+            return { id: plugin }
+          }
+          if (plugin === 'DiagnosticShare' && method === 'finish') {
+            if (openedName.endsWith('.wav')) throw new Error('No document viewer')
+            handoffs.opened.push(openedName)
+            return { launched: true }
+          }
+          if (plugin === 'Backup' && method === 'write') {
+            handoffs.savedBytes += atob(args.data)
+          }
+          return {}
+        },
+      }
+    })
   )
   await run(
     'chat image preview closes on tap or Android Back and the reply survives switching chats',
@@ -741,8 +848,12 @@ export const runAndroidStabilityCases = async ({ run, behavior }) => {
         a.drafts.setDraftText('old', 'Recover this text after restart')
         a.drafts.flushDraftTexts()
         const fetch = window.fetch
-        window.fetch = (url, init) =>
-          String(url).endsWith('/messages') ? Promise.resolve(a.response()) : fetch(url, init)
+        let requests = 0
+        window.fetch = (url, init) => {
+          if (!String(url).endsWith('/messages')) return fetch(url, init)
+          requests++
+          return Promise.resolve(a.response())
+        }
         const put = IDBObjectStore.prototype.put
         IDBObjectStore.prototype.put = function (value, ...args) {
           if (this.name === 'sessions') {
@@ -752,12 +863,15 @@ export const runAndroidStabilityCases = async ({ run, behavior }) => {
         }
         a.store.sendMessage('old')
         await a.waitIdle()
+        const duplicate = a.store.sendMessage('old')
         return {
           canInstall: await a.store.saveChatsBeforeRestart(),
           draft: a.drafts.getDraft('old').text,
+          duplicate,
+          requests,
         }
       })
-      assert.deepEqual(result, { canInstall: false, draft: 'Recover this text after restart' })
+      assert.deepEqual(result, { canInstall: false, draft: 'Recover this text after restart', duplicate: false, requests: 1 })
       await page.reload()
       await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
       const reopened = await page.evaluate(async () => {

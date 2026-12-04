@@ -40,6 +40,7 @@ export const pageTitles: Record<SettingsPageId, TranslationKey> = {
   agents: 'assistantAgents',
   agentDetails: 'assistantAgentDetails',
   agentTools: 'assistantAgentGlobalTools',
+  agentRuntime: 'agentRuntimeTitle',
   agentExtensions: 'projectExtensions',
   agentEdit: 'assistantAgentEdit',
   appearance: 'settingsAppearanceLanguage',

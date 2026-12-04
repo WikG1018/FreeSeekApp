@@ -31,8 +31,21 @@ export const applyProjectPatch = {
 export const runProject = {
   name: 'run_project_script',
   description:
-    'Run a saved .js or .mjs file in the device’s isolated JavaScript runtime. Supports relative JS imports, console.log and console.assert. No shell, external packages, network or device files. Use this to check the program and fix failures before delivery.',
-  parameters: recordSchema({ path: string }, ['path']),
+    'Run a saved project entry. Plain JavaScript uses the small built-in runtime. On Android use runtime python or node for a real interpreter. Use file for a selected attached script, tests for unittest or node:test, and packages for selected offline .whl or .tgz dependencies.',
+  parameters: recordSchema(
+    {
+      path: string,
+      file: integer,
+      runtime: { type: 'string', enum: ['javascript', 'python', 'node'] },
+      tests: { type: 'boolean' },
+      packages: { type: 'array', maxItems: 12, items: integer },
+      dependencies: { type:'array', maxItems:24, description:'Exact npm or Python wheel releases required by this task. List the pinned transitive dependencies too. The app fetches only public registries and reuses integrity-checked cached packages offline.', items:recordSchema({
+        name:string, version:string, integrity:string
+      },['name','version']) },
+      outputs: { type: 'array', maxItems: 8, items: string, description: 'Relative paths of files the program will produce for the user. The app saves only the files you name.' },
+    },
+    []
+  ),
 }
 export const exportProject = {
   name: 'export_project',
@@ -102,5 +115,7 @@ export const callMcpTool = {
   parameters: recordSchema({ name: string, arguments: { type: 'object' } }, ['name', 'arguments']),
 }
 export const foregroundTools = new Set(
-  [...projectTools, createModel, runTaskReview, callMcpTool].map(({ name }) => name)
+  [...projectTools, createModel, runTaskReview, callMcpTool]
+    .map(({ name }) => name)
+    .concat('create_office_report')
 )

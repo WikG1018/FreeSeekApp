@@ -1,6 +1,13 @@
-name: Android 10-17 compatibility
+name: Android compatibility
 on:
   workflow_dispatch:
+  push:
+    branches: [master, main, codex/ci-v3.1.29]
+    paths:
+      - 'android/app/src/**'
+      - 'android/app/build.gradle'
+      - 'android/variables.gradle'
+      - '.github/workflows/android-compat.yml'
 permissions:
   contents: read
 jobs:
@@ -8,21 +15,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
         with:
           distribution: temurin
           java-version: '21'
       - run: pnpm install --frozen-lockfile && pnpm build && pnpm test:compat && pnpm exec cap sync android
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug assembleDebugAndroidTest --console=plain
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: compatibility-apks
           path: |
@@ -37,6 +44,8 @@ jobs:
       max-parallel: 4
       matrix:
         include:
+          - { api: 24, image: '24', tag: google_apis }
+          - { api: 25, image: '25', tag: google_apis }
           - { api: 29, image: '29', tag: google_apis }
           - { api: 30, image: '30', tag: google_apis }
           - { api: 31, image: '31', tag: google_apis }
@@ -47,11 +56,11 @@ jobs:
           - { api: 36, image: '36', tag: google_apis }
           - { api: 37, image: '37.0', tag: google_apis_ps16k }
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: compatibility-apks
           path: apks
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
         with:
           distribution: temurin
           java-version: '21'
@@ -68,9 +77,19 @@ jobs:
           export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+          if [ "${{ matrix.api }}" -eq 33 ]; then
+            # The emulator enforces a 6 GB data partition on Android 7 and later.
+            # This runner installs prebuilt APKs and does not compile native code.
+            installed=$(sdkmanager --list_installed)
+            mapfile -t unused_ndk < <(printf '%s\n' "$installed" | awk '$1 ~ /^ndk;[0-9.]+$/ {print $1}')
+            if ((${#unused_ndk[@]})); then
+              sdkmanager --uninstall "${unused_ndk[@]}"
+            fi
+          fi
           yes | sdkmanager "$IMAGE" emulator > sdk-install.log 2>&1
           echo no | avdmanager create avd -n freeseek-test -k "$IMAGE" --path "$ANDROID_AVD_HOME/freeseek-test.avd" --force
           test -s "$ANDROID_AVD_HOME/freeseek-test.ini"
+          df -h "$ANDROID_AVD_HOME"
           "$ANDROID_HOME/emulator/emulator" -avd freeseek-test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
           timeout 120 adb wait-for-device
           for i in $(seq 1 90); do
@@ -81,11 +100,26 @@ jobs:
           adb shell input keyevent 82
           adb install -r apks/debug/app-debug.apk
           adb install -r apks/androidTest/debug/app-debug-androidTest.apk
-          adb shell am instrument -w -e class app.freeseek.chat.AndroidCompatibilityTest,app.freeseek.chat.AndroidProviderTest app.freeseek.chat.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
-          grep -q 'OK (3 tests)' instrumentation.txt
-          adb shell dumpsys webviewupdate > webview.txt
-          adb shell getconf PAGESIZE > page-size.txt
-      - uses: actions/upload-artifact@v4
+          runner=app.freeseek.chat.test/androidx.test.runner.AndroidJUnitRunner
+          adb shell am instrument -w "$runner" | tee instrumentation.txt
+          if ! grep -Eq '^OK \([1-9][0-9]* tests?\)' instrumentation.txt ||
+            grep -Eq 'FAILURES|INSTRUMENTATION_(FAILED|ABORTED)|shortMsg=' instrumentation.txt; then
+            adb logcat -b crash -d -t 200 > crash.log 2>&1 || true
+            exit 1
+          fi
+          if [ "${{ matrix.api }}" -le 29 ]; then
+            for mode in prepared unprepared; do
+              nonce="${mode}${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+              adb shell am instrument -w -e class app.freeseek.chat.HistoryVaultProcessTest -e vaultPhase "stage-$mode" -e vaultNonce "$nonce" "$runner" > "vault-$mode.log" || true
+              grep -q 'Process crashed' "vault-$mode.log"
+              adb shell am instrument -w -e class app.freeseek.chat.HistoryVaultProcessTest -e vaultPhase "recover-$mode" -e vaultNonce "$nonce" "$runner" | tee -a "vault-$mode.log"
+              grep -Eq '^OK \(1 test\)' "vault-$mode.log"
+            done
+          fi
+          # AndroidCompatibilityTest checks the same data through the native diagnostics bridge.
+          adb shell dumpsys webviewupdate > webview.txt 2>&1 || true
+          adb shell getconf PAGESIZE > page-size.txt 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: android-${{ matrix.api }}-results
@@ -94,4 +128,6 @@ jobs:
             webview.txt
             page-size.txt
             emulator.log
+            crash.log
             sdk-install.log
+            vault-*.log

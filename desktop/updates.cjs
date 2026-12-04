@@ -208,6 +208,7 @@ const requestAsset = (address, range, signal) =>
         request.followRedirect()
       } else {
         reject(new Error('Windows update redirect refused'))
+        request.abort()
       }
     })
     request.on('response', (incoming) => {

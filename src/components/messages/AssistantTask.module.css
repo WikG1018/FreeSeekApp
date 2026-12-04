@@ -642,3 +642,15 @@
     transition: none;
   }
 }
+.runtimePrompt {
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.runtimePrompt p {
+  color: var(--fs-secondary-text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.runtimePrompt > div {
+  justify-content: flex-end;
+}

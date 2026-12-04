@@ -84,7 +84,9 @@ public class CustomHttpPlugin extends Plugin {
                 HttpURLConnection connection = (HttpURLConnection) url.openConnection();
                 transfer.connection = connection;
                 connection.setRequestMethod(method); connection.setInstanceFollowRedirects(false);
-                connection.setConnectTimeout(20000); connection.setReadTimeout(120000);
+                connection.setConnectTimeout(20000);
+                connection.setReadTimeout(Boolean.TRUE.equals(call.getBoolean("waitForJson", false))
+                    ? 300000 : 120000);
                 connection.setUseCaches(false); connection.setRequestProperty("Accept-Encoding", "identity");
                 JSObject headers = call.getObject("headers", new JSObject());
                 for (Iterator<String> keys = headers.keys(); keys.hasNext();) {
@@ -110,6 +112,8 @@ public class CustomHttpPlugin extends Plugin {
                 result.put("contentType", connection.getContentType() == null ? "" : connection.getContentType());
                 String mcp = connection.getHeaderField("Mcp-Session-Id");
                 if (mcp != null && mcp.matches("[!-~]{1,256}")) result.put("mcpSessionId", mcp);
+                String retryAfter = connection.getHeaderField("Retry-After");
+                if (retryAfter != null && retryAfter.matches("[ -~]{1,96}")) result.put("retryAfter", retryAfter);
                 call.resolve(result); started = true;
                 JSObject meta = new JSObject().put("status", status).put("method", method).put("requestId", requestId);
                 DiagnosticsLog.record(getContext(), "api", "custom.response", meta);

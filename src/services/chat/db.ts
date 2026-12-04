@@ -96,8 +96,9 @@ type CompressionRecord = {
     charges?: CompressionCharge[]
   }
 }
+type WorkspaceImportReceipt = { id: string; keep: string[] }
 type HistoryState = boolean | StartupPagePreference |
-  { activeChat: string | null } | { vaultCommit: string } | CompressionRecord |
+  { activeChat: string | null } | { vaultCommit: string } | { workspaceImport: WorkspaceImportReceipt } | CompressionRecord |
   { pendingSend: PendingSendRecord } | { pendingOriginal: Blob }
 
 interface ChatDB extends DBSchema {
@@ -125,6 +126,7 @@ const ACTIVE_HISTORY_KEY = 'useStagingStores'
 const COMMITTED_HISTORY_KEY = 'committedUseStagingStores'
 const CONFIRMED_EMPTY_KEY = 'confirmedEmpty'
 const INCOMPLETE_STAGING_KEY = 'incompleteStaging'
+const WORKSPACE_IMPORT_KEY = 'historyWorkspaceImport'
 const INCOMPLETE_FILE_REFERENCES_KEY = 'incompleteFileReferences'
 const compressionKey = (id: string) => 'compression:' + id
 const compressionKeys = () => IDBKeyRange.bound('compression:', 'compression;', false, true)
@@ -565,7 +567,8 @@ const historyTransaction = async <Mode extends 'readonly' | 'readwrite'>(mode: M
   ])
   const selectorPresent = typeof selector === 'boolean'
   const committedSelectorPresent = typeof committed === 'boolean'
-  const useStagingStores = (selectorPresent ? selector : committed) === true
+  // The commit marker changes atomically with the chat index and stored records.
+  const useStagingStores = (committedSelectorPresent ? committed : selector) === true
   return {
     tx,
     state,
@@ -691,6 +694,7 @@ const inspectHistoryIndex = async (view: HistoryView, { tolerant = false } = {})
     matches(await view.stagingSessions.getAllKeys(), alternateCount)
   return {
     stored,
+    ids,
     indexCount,
     activeCount,
     alternateCount,
@@ -707,15 +711,25 @@ const canRestoreOtherBank = (
 ) =>
   !index.interruptedImport &&
   !index.confirmedEmpty &&
-  ((index.alternate && (!view.selectionConfirmed || index.activeCount === 0)) ||
-    (view.selectionConflict && index.activeCount === 0 && index.alternateCount > 0))
+  index.alternate &&
+  index.activeCount === 0 &&
+  (!view.committedSelectorPresent || view.selectionConfirmed)
 
 const historySelectionUnresolved = (
   view: HistoryView,
   index: Awaited<ReturnType<typeof inspectHistoryIndex>>
 ) =>
-  !view.selectionConfirmed &&
-  (view.selectionConflict || (index.alternateCount > 0 && !index.interruptedImport))
+  !view.committedSelectorPresent &&
+  index.alternateCount > 0 &&
+  (index.activeCount > 0 || !index.interruptedImport)
+
+// An already open window can still try to save or delete after storage metadata is lost.
+const requireWritableHistorySelection = async (view: WritableHistoryView) => {
+  if (!view.committedSelectorPresent &&
+    historySelectionUnresolved(view, await inspectHistoryIndex(view))) {
+    throw new HistoryMissingError('selection-uncertain')
+  }
+}
 
 type HistoryLoadOptions = {
   previousSelection?: boolean
@@ -856,6 +870,24 @@ export const loadSessionSummaries = async (
   return reconstructHistoryIndex(options, index.indexCount)
 }
 
+/** Keep indexed but unreadable ids in the export plan so the archive reports them explicitly. */
+export const historyExportIds = async () => {
+  const view = await historyTransaction('readonly')
+  try {
+    const index = await inspectHistoryIndex(view)
+    await view.tx.done
+    if (historySelectionUnresolved(view, index) || canRestoreOtherBank(view, index)) {
+      throw new BackupError('sessionListLoadFailed')
+    }
+    if (!index.activeCount && !index.indexCount) {
+      await checkEmptyHistory(view, index, {})
+    }
+    return new Set([...index.ids, ...index.stored.filter(validSummary).map(({ id }) => id)])
+  } catch {
+    throw new BackupError('sessionListLoadFailed')
+  }
+}
+
 /** Rebuild the list from conversation records and keep metadata for unreadable rows. */
 const rebuildHistorySummaries = async (
   view: WritableHistoryView,
@@ -901,7 +933,10 @@ const reconstructHistoryIndex = async (
       await checkEmptyHistory(history, latest, options)
       return []
     }
-    if (!switched && latest.current) {
+    if (!switched && historySelectionUnresolved(history, latest)) {
+      throw new HistoryMissingError('selection-uncertain')
+    }
+    if (!switched && latest.current && !history.selectionConflict) {
       if (latest.activeCount > 0 && !history.selectionConfirmed) {
         await confirmHistorySelection(history)
       }
@@ -927,9 +962,6 @@ const reconstructHistoryIndex = async (
     }
     const source = switched ? history.stagingSessions : history.sessions
     const count = switched ? latest.alternateCount : latest.activeCount
-    if (!switched && historySelectionUnresolved(history, latest)) {
-      throw new HistoryMissingError('selection-uncertain')
-    }
     rebuilt = await rebuildHistorySummaries(history, source, count, latest.stored)
     if (switched || !history.selectionConfirmed) {
       await confirmHistorySelection(
@@ -1004,7 +1036,7 @@ export const repairHistoryStateAndIndex = async (): Promise<HistoryRepair> => {
     }
     if (
       !switched &&
-      (!sessionCount || (!index.current && historySelectionUnresolved(view, index)))
+      (!sessionCount || historySelectionUnresolved(view, index))
     ) {
       throw new HistoryMissingError(
         historySelectionUnresolved(view, index) ? 'selection-uncertain' : 'unreadable'
@@ -1316,6 +1348,7 @@ export const saveSession = async (
   await Promise.all([
     (async () => {
       try {
+        await requireWritableHistorySelection(history)
         const [existing, saved] = await Promise.all([
           history.sessions.getKey(session.id),
           history.summaries.get(session.id),
@@ -1574,12 +1607,14 @@ export const deleteSession = async (sessionId: string): Promise<void> => {
   return deleteSessionRecord(sessionId)
 }
 const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): Promise<void> => {
-  const { sessions, files, summaries, state, tx } = await historyTransaction('readwrite', true)
+  const history = await historyTransaction('readwrite', true)
+  const { sessions, files, summaries, state, tx } = history
   const removed: string[] = []
   let sessionCount: number | undefined
   await Promise.all([
     (async () => {
       try {
+        await requireWritableHistorySelection(history)
         const summary = await summaries.get(sessionId)
         const incomplete = await state.get(INCOMPLETE_FILE_REFERENCES_KEY)
         await sessions.delete(sessionId)
@@ -1712,16 +1747,23 @@ const diskKeys = async (files: {
 /** 清空导入暂存：开始导入前清除上次中断（如关闭页面）遗留的数据，导入失败后清除本次写入。 */
 export const clearStaging = async ({
   onlyInterrupted = false,
-}: { onlyInterrupted?: boolean } = {}): Promise<void> => {
+  discardLegacyStaging = false,
+}: { onlyInterrupted?: boolean; discardLegacyStaging?: boolean } = {}): Promise<void> => {
   const view = await historyTransaction('readwrite')
   const { files, stagingSessions, stagingFiles, state, tx } = view
+  if (view.selectionConflict) {
+    await tx.done
+    return
+  }
   if (onlyInterrupted) {
-    if (!(await state.get(INCOMPLETE_STAGING_KEY))) {
+    const interrupted = await state.get(INCOMPLETE_STAGING_KEY)
+    if (!interrupted && !discardLegacyStaging) {
       await tx.done
       return
     }
     const index = await inspectHistoryIndex(view)
-    if (!view.selectionConfirmed || !index.current) {
+    if (!view.selectionConfirmed || !index.current ||
+      (!interrupted && !index.activeCount && !index.confirmedEmpty)) {
       await tx.done
       return
     }
@@ -1775,15 +1817,46 @@ export const withHistoryReplacement = async <T>(work: () => Promise<T>): Promise
   }
 }
 
-/** Only reclaim an interrupted import whose staging store was marked before writing. */
+const workspaceImportReceipt = (value?: HistoryState) =>
+  value && typeof value === 'object' && 'workspaceImport' in value ? value.workspaceImport : undefined
+
+export const beginHistoryWorkspaceImport = async () => {
+  const id = createId()
+  const { state, tx } = await historyTransaction('readwrite', true)
+  await Promise.all([state.add({ workspaceImport: { id, keep: [] } }, WORKSPACE_IMPORT_KEY), tx.done])
+  return id
+}
+
+export const reconcileHistoryWorkspaces = async () => {
+  const read = await historyTransaction('readonly')
+  const [value] = await Promise.all([read.state.get(WORKSPACE_IMPORT_KEY), read.tx.done])
+  const receipt = workspaceImportReceipt(value)
+  if (!receipt) {
+    return
+  }
+  const { finishHistoryWorkspaceImport } = await import('../tasks/workspaces.js')
+  await finishHistoryWorkspaceImport(receipt.id, new Set(receipt.keep))
+  const { state, tx } = await historyTransaction('readwrite')
+  if (workspaceImportReceipt(await state.get(WORKSPACE_IMPORT_KEY))?.id === receipt.id) {
+    await state.delete(WORKSPACE_IMPORT_KEY)
+  }
+  await tx.done
+}
+
+/** Only reclaim interrupted work under the same lock that creates it. */
 export const recoverStaging = async () => {
   const { state, tx } = await historyTransaction('readonly')
-  const [interrupted] = await Promise.all([state.get(INCOMPLETE_STAGING_KEY), tx.done])
-  if (!interrupted) {
+  const [interrupted, projects] = await Promise.all([
+    state.get(INCOMPLETE_STAGING_KEY), state.get(WORKSPACE_IMPORT_KEY), tx.done,
+  ])
+  if (!interrupted && !projects) {
     return
   }
   try {
-    await withHistoryReplacement(() => clearStaging({ onlyInterrupted: true }))
+    await withHistoryReplacement(async () => {
+      await reconcileHistoryWorkspaces()
+      await clearStaging({ onlyInterrupted: true })
+    })
   } catch (error) {
     if (
       !(error instanceof BackupError) ||
@@ -1906,8 +1979,9 @@ export type HistoryImportPreview = {
   usingStagingStores: boolean
 }
 
-export const prepareHistoryMerge = async () => {
-  await clearStaging({ onlyInterrupted: true })
+export const prepareHistoryMerge = async (discardLegacyStaging = false) => {
+  await reconcileHistoryWorkspaces()
+  await clearStaging({ onlyInterrupted: true, discardLegacyStaging })
   const history = await historyTransaction('readwrite')
   const { files, sessions, summaries, stagingSessions, stagingFiles, tx } = history
   const [staged, stagedFiles, keys, fileCount, current, count] = await Promise.all([
@@ -1919,7 +1993,12 @@ export const prepareHistoryMerge = async () => {
     sessions.count(),
   ])
   if (staged || stagedFiles) {
-    throw new BackupError('backupUnresolvedHistory')
+    const index = await inspectHistoryIndex(history)
+    throw new BackupError(
+      history.selectionConfirmed && index.current && (index.activeCount || index.confirmedEmpty)
+        ? 'backupLegacyStaging'
+        : 'backupUnresolvedHistory'
+    )
   }
   if (keys.length !== fileCount || (count > 0 && current.length !== count)) {
     throw new BackupError('backupMergeChanged')
@@ -1975,20 +2054,29 @@ const sameConversationVersion = (
 export const commitHistoryMerge = async (
   preview: HistoryImportPreview,
   useBackup: ReadonlySet<string>,
-  repairs?: ReadonlyMap<string, string | null>
+  repairs?: ReadonlyMap<string, string | null>,
+  workspacesBySession?: ReadonlyMap<string, readonly string[]>
 ) => {
+  let result
   if (historyVaultAvailable() && !repairs) {
     const vault = await import('./historyVault.js')
     const keep = new Set(preview.conflicts.filter(({ local }) => !useBackup.has(local.id)).map(({ local }) => local.id))
-    return vault.protectStagedChange('merge', keep, (receipt) => commitMergedRecords(preview, useBackup, receipt))
+    result = await vault.protectStagedChange('merge', keep, (receipt) =>
+      commitMergedRecords(preview, useBackup, receipt, repairs, workspacesBySession))
+  } else {
+    result = await commitMergedRecords(preview, useBackup, undefined, repairs, workspacesBySession)
   }
-  return commitMergedRecords(preview, useBackup, undefined, repairs)
+  if (workspacesBySession) {
+    await reconcileHistoryWorkspaces().catch(reportStorageError('finish imported projects'))
+  }
+  return result
 }
 const commitMergedRecords = async (
   preview: HistoryImportPreview,
   useBackup: ReadonlySet<string>,
   receipt?: VaultReceipt,
-  repairs?: ReadonlyMap<string, string | null>
+  repairs?: ReadonlyMap<string, string | null>,
+  workspacesBySession?: ReadonlyMap<string, readonly string[]>
 ) => {
   const history = await historyTransaction('readwrite', true)
   const { tx, sessions, files, summaries, stagingSessions, stagingFiles, state } = history
@@ -2118,6 +2206,14 @@ const commitMergedRecords = async (
     }
     if (receipt) {
       await state.put({ vaultCommit: receipt.id }, VAULT_COMMIT_KEY)
+    }
+    if (workspacesBySession) {
+      const projects = workspaceImportReceipt(await state.get(WORKSPACE_IMPORT_KEY))
+      if (!projects) {
+        throw new BackupError('backupIncomplete')
+      }
+      const keep = [...new Set(imported.flatMap(({ id }) => workspacesBySession.get(id) ?? []))]
+      await state.put({ workspaceImport: { id: projects.id, keep } }, WORKSPACE_IMPORT_KEY)
     }
     await Promise.all([state.delete(INCOMPLETE_STAGING_KEY), tx.done])
   } catch (error) {

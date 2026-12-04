@@ -311,6 +311,23 @@ button:disabled .modelGlyph {
 button:disabled .modelReason {
   white-space: normal;
 }
+.wrapper[data-editor-expanded] {
+  z-index: 32;
+}
+
+.wrapper[data-editor-expanded] .composerTools {
+  pointer-events: none;
+}
+
+.surfaceSlot {
+  position: relative;
+  z-index: 1;
+}
+
+.surfaceSlot[data-expanded] {
+  height: var(--editor-compact-height);
+}
+
 .surface {
   display: flex;
   flex-direction: column;
@@ -326,6 +343,12 @@ button:disabled .modelReason {
 .surface:focus-within {
   border-color: var(--fs-accent-line);
 }
+.surfaceDetails {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
 .inputRow {
   display: flex;
   align-items: flex-end;
@@ -336,6 +359,7 @@ button:disabled .modelReason {
   cursor: text;
 }
 .inputRow .attachTrigger,
+.inputRow .expandButton,
 .right button {
   width: 44px;
   height: 44px;
@@ -349,10 +373,158 @@ button:disabled .modelReason {
   background: var(--fs-accent-wash);
   color: var(--fs-accent-text);
 }
+.actionColumn {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  align-self: stretch;
+}
+
 .right {
   display: flex;
   align-items: center;
   flex-shrink: 0;
+  margin-top: auto;
+}
+
+.expandButton {
+  display: grid;
+  position: relative;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  padding: 0;
+  color: var(--fs-accent-text);
+  cursor: pointer;
+}
+
+.expandButton::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  bottom: 5px;
+  left: 5px;
+  background: var(--fs-accent-wash);
+  border: 1px solid var(--fs-accent-line);
+  border-radius: inherit;
+  transition: transform var(--fs-duration-fast) var(--fs-ease-out);
+}
+
+.expandButton svg {
+  position: relative;
+  width: 17px;
+  height: 17px;
+}
+
+.expandButton:active::before {
+  transform: scale(.93);
+}
+
+.expandButton:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: -2px;
+}
+
+.expandButton:disabled {
+  opacity: .5;
+}
+
+.surfaceSlot[data-expanded] .surface {
+  --editor-full-height: calc(var(--editor-room) - var(--fs-safe-top) - 8px);
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--editor-full-height);
+  max-height: var(--editor-full-height);
+  box-shadow: none;
+}
+
+.surfaceSlot[data-expanded] .inputRow {
+  display: grid;
+  grid-template: minmax(0, 1fr) 44px / 44px minmax(0, 1fr) auto;
+  min-height: 0;
+  align-items: center;
+}
+
+.surfaceSlot[data-expanded] .inputRow::after {
+  content: '';
+  grid-row: 2;
+  grid-column: 1 / -1;
+  align-self: start;
+  height: 1px;
+  background: var(--fs-line);
+  pointer-events: none;
+}
+
+.surfaceSlot[data-expanded] .textareaWrapper {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  align-self: stretch;
+  height: auto !important;
+  min-height: 0;
+  margin: 0;
+  transition: none;
+}
+
+.surfaceSlot[data-expanded] .textarea {
+  padding: 10px 14px 7px;
+  scrollbar-width: none;
+}
+
+.surfaceSlot[data-expanded] .textarea::-webkit-scrollbar {
+  display: none;
+}
+
+.editorScrollbar {
+  position: absolute;
+  top: 10px;
+  right: 5px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--fs-line);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.editorScrollbar[data-visible] {
+  opacity: 1;
+}
+
+.editorScrollbar::after {
+  content: '';
+  position: absolute;
+  width: 100%;
+  height: var(--editor-thumb-size);
+  transform: translateY(var(--editor-thumb-offset));
+  border-radius: inherit;
+  background: var(--fs-accent-text);
+  opacity: .5;
+}
+
+.surfaceSlot[data-expanded] .mirror {
+  display: none;
+}
+
+.surfaceSlot[data-expanded] .attachTrigger {
+  grid-row: 2;
+  grid-column: 1;
+}
+
+.surfaceSlot[data-expanded] .actionColumn {
+  grid-row: 2;
+  grid-column: 3;
+  justify-content: center;
+}
+
+.surfaceSlot[data-expanded] .right {
+  margin-top: 0;
 }
 .textareaWrapper {
   position: relative;
@@ -527,6 +699,7 @@ button:disabled .modelReason {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .expandButton::before,
   .textareaWrapper,
   .toolFace,
   .effortChevron svg,

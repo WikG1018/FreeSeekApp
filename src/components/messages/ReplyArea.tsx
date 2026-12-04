@@ -1,5 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
+import { httpLink } from '../../utils/openExternal.js'
 import { memo, useEffect, useId, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,
@@ -451,7 +452,7 @@ const PageLink = ({ page, failedTip }: { page: PageItem; failedTip?: string }) =
         <span className={styles.pageText}>{page.title}</span>
       </Tooltip>
     ) : (
-      <a className={styles.pageText} href={page.url} target="_blank" rel="noreferrer">
+      <a className={styles.pageText} href={httpLink(page.url)} target="_blank" rel="noopener noreferrer">
         {page.title}
       </a>
     )}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import { loadSession, reportStorageError } from '../../services/chat/db.js'
 import { useChatStore } from '../../services/chat/store.js'
@@ -8,6 +8,8 @@ import type { Message, Session, SessionSummary } from '../../services/chat/types
 
 export const SEARCH_PREVIEW_SIZE = 2
 export const SEARCH_PAGE_SIZE = 12
+const MAX_CACHED_CHARS = 4 * 1024 * 1024
+const MAX_CACHED_SESSIONS = 120
 
 export type MessageMatch = {
   messageId: string
@@ -29,31 +31,33 @@ type Scan = {
   complete: boolean
   failed: boolean
 }
+type SearchRow = Pick<Message, 'id' | 'role' | 'createdAt'> & { paragraphs: string[] }
+type SearchCacheEntry = { stamp: string; rows: SearchRow[]; chars: number }
 
 const makeMatcher = (keyword: string) =>
   new RegExp(keyword.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&'), 'iu')
 
-const findText = (message: Message, matcher: RegExp) => {
-  if (message.role === 'user') {
-    const match = matcher.exec(message.content)
-    return match && { content: message.content, match }
-  }
-  if (message.stopReason === 'refusal') {
-    return null
-  }
-  for (const block of message.blocks) {
-    if (block.type === 'text' && !block.isTemplate && matcher.test(block.text)) {
-      const content = stripRoleMarkers(block.text)
-      const match = matcher.exec(content)
-      if (match) {
-        return { content, match }
-      }
+const searchableRows = (session: Session): SearchRow[] =>
+  getVisibleMessages(session).flatMap((message) => {
+    const { role, id, createdAt } = message
+    const paragraphs = role === 'user' ? [message.content] : message.stopReason === 'refusal'
+      ? []
+      : message.blocks.flatMap((block) => block.type === 'text' && !block.isTemplate
+        ? [stripRoleMarkers(block.text)] : [])
+    return paragraphs.length ? [{ id, role, createdAt, paragraphs }] : []
+  })
+
+const findText = (message: SearchRow, matcher: RegExp) => {
+  for (const content of message.paragraphs) {
+    const match = matcher.exec(content)
+    if (match) {
+      return { content, match }
     }
   }
   return null
 }
 
-const matchExcerpt = (message: Message, content: string, match: RegExpExecArray): MessageMatch => {
+const matchExcerpt = (message: SearchRow, content: string, match: RegExpExecArray): MessageMatch => {
   const start = Math.max(0, match.index - 12)
   const matchEnd = match.index + match[0].length
   const end = Math.min(content.length, matchEnd + 56)
@@ -77,7 +81,7 @@ const readSessionForSearch = (id: string) => {
 const yieldToInput = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 const findMatches = async (
-  session: Session,
+  rows: SearchRow[],
   matcher: RegExp,
   signal: AbortSignal,
   offset: number,
@@ -87,12 +91,11 @@ const findMatches = async (
   if (signal.aborted) {
     return { total: 0, items: [] }
   }
-  const visible = getVisibleMessages(session)
   const items: MessageMatch[] = []
   let total = 0
   let yieldAfter = performance.now() + 8
-  for (let index = visible.length - 1; index >= 0 && !signal.aborted; index--) {
-    const message = visible[index]
+  for (let index = rows.length - 1; index >= 0 && !signal.aborted; index--) {
+    const message = rows[index]
     const result = findText(message, matcher)
     if (result) {
       if (total >= offset && items.length < limit) {
@@ -118,19 +121,63 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string) => {
   const ready = useChatStore((state) => state.ready)
   const branchRevision = useChatStore((state) => state.historyBranchRevision)
   const streaming = useChatStore((state) => state.streaming)
+  const cache = useRef(new Map<string, SearchCacheEntry>())
+  const previousStreaming = useRef(streaming)
+  const completedScan = useRef<Scan>()
   const matcher = useMemo(() => (query ? makeMatcher(query) : null), [query])
   // Sorting, pinning and filling missing type metadata do not change the messages.
   const sourceKey = useMemo(
     () => (matcher ? JSON.stringify(sessions.map(({ id, updatedAt }) => [id, updatedAt])) : ''),
     [sessions, matcher]
   )
-  const searchIds = useMemo(
-    () => (sourceKey ? (JSON.parse(sourceKey) as [string, number][]).map(([id]) => id) : []),
+  const searches = useMemo(
+    () => (sourceKey ? new Map(JSON.parse(sourceKey) as [string, number][]) : new Map<string, number>()),
     [sourceKey]
   )
+  const readRows = useCallback(async (id: string, signal: AbortSignal) => {
+    const entries = cache.current
+    const stamp = JSON.stringify([searches.get(id), branchRevision])
+    const saved = entries.get(id)
+    entries.delete(id)
+    const active = Boolean(useChatStore.getState().streaming[id])
+    if (saved?.stamp === stamp && !active) {
+      entries.set(id, saved)
+      return saved.rows
+    }
+    const session = await readSessionForSearch(id)
+    signal.throwIfAborted()
+    if (!session) {
+      throw Error('Search session could not be read')
+    }
+    const rows = searchableRows(session)
+    const chars = rows.reduce((sum, { paragraphs }) =>
+      sum + 50 + paragraphs.reduce((length, text) => length + text.length, 0), 0)
+    if (!active && !useChatStore.getState().streaming[id] && chars <= MAX_CACHED_CHARS) {
+      entries.set(id, { stamp, rows, chars })
+      let capacity = [...entries.values()].reduce((sum, entry) => sum + entry.chars, 0)
+      for (const [key, entry] of entries) {
+        if (entries.size <= MAX_CACHED_SESSIONS && capacity <= MAX_CACHED_CHARS) {
+          break
+        }
+        entries.delete(key)
+        capacity -= entry.chars
+      }
+    }
+    return rows
+  }, [branchRevision, searches])
 
   useEffect(() => {
-    if (!matcher || replacing || !ready || searchIds.length === 0) {
+    if (replacing) {
+      cache.current.clear()
+    }
+    if (replacing || streaming !== previousStreaming.current) {
+      completedScan.current = undefined
+    }
+    for (const id of [...Object.keys(previousStreaming.current), ...Object.keys(streaming)]) {
+      cache.current.delete(id)
+    }
+    previousStreaming.current = streaming
+    if (!matcher || replacing || !ready || searches.size === 0) {
       setScan(null)
       return
     }
@@ -140,24 +187,34 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string) => {
     let changed = false
     let matchedMessages = 0
     const matches = new Map<string, SessionMatches>()
+    const previous = completedScan.current
+    const candidates =
+      previous && previous.sourceKey === sourceKey && previous.branchRevision === branchRevision &&
+      query.length > previous.query.length && query.startsWith(previous.query)
+        ? [...previous.matches.keys()]
+        : [...searches.keys()]
     const report = reportStorageError('search conversation')
     const publish = (complete: boolean) => {
       if (!signal.aborted) {
-        setScan({ sourceKey, branchRevision, query, matches: new Map(matches), failed, complete })
+        const snapshot = { sourceKey, branchRevision, query, matches: new Map(matches), failed, complete }
+        setScan(snapshot)
+        if (complete && !failed && !Object.keys(streaming).length) {
+          completedScan.current = snapshot
+        }
         changed = false
       }
     }
     const search = async () => {
-      const finish = beginDiagnosticOperation('search', 'history', { sessionCount: searchIds.length })
+      const finish = beginDiagnosticOperation('search', 'history', { sessionCount: candidates.length })
       // Read one session at a time and keep only the two previews per session.
-      for (let index = 0; index < searchIds.length && !signal.aborted; index++) {
-        const id = searchIds[index]
+      let index = 0
+      for (const id of candidates) {
+        if (signal.aborted) {
+          break
+        }
         try {
-          const session = await readSessionForSearch(id)
-          if (!session) {
-            throw Error('Search session could not be read')
-          }
-          const group = await findMatches(session, matcher, signal, 0, SEARCH_PREVIEW_SIZE, true)
+          const rows = await readRows(id, signal)
+          const group = await findMatches(rows, matcher, signal, 0, SEARCH_PREVIEW_SIZE, true)
           if (group.total && !signal.aborted) {
             matches.set(id, group)
             matchedMessages += group.total
@@ -175,6 +232,7 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string) => {
         if (index % 24 === 23) {
           await yieldToInput()
         }
+        index++
       }
       publish(true)
       finish(signal.aborted ? 'cancelled' : failed ? 'failed' : 'completed', {
@@ -187,18 +245,15 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string) => {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [matcher, ready, replacing, searchIds, sourceKey, branchRevision, query, streaming, attempt])
+  }, [matcher, ready, replacing, searches, sourceKey, branchRevision, query, streaming, attempt, readRows])
 
   const readPage: ReadMatchPage = useCallback(async (id, offset, signal) => {
     if (!matcher || signal.aborted || replacing) {
       return []
     }
-    const session = await readSessionForSearch(id)
-    if (!session) {
-      throw Error('Search session could not be read')
-    }
-    return (await findMatches(session, matcher, signal, offset, SEARCH_PAGE_SIZE, false)).items
-  }, [matcher, replacing])
+    const rows = await readRows(id, signal)
+    return (await findMatches(rows, matcher, signal, offset, SEARCH_PAGE_SIZE, false)).items
+  }, [matcher, replacing, readRows])
 
   const current = scan?.query === query && scan.sourceKey === sourceKey &&
     scan.branchRevision === branchRevision && !replacing ? scan : null

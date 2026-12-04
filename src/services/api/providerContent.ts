@@ -5,7 +5,7 @@ import type { ProviderModelParameters } from '../providers.js'
 import type { MessageParam } from './types.js'
 import { loadFile } from '../chat/db.js'
 import { readArchive, readEntry, skipEntry } from '../chat/history/zipReader.js'
-import { normalizeImageFile } from '../image.js'
+import { normalizeImageFile, UnsupportedImageError } from '../image.js'
 import { abortReason } from '../../utils/abort.js'
 
 export type ProviderPart =
@@ -124,20 +124,32 @@ export const isLocalOfficeText = (file: FileAttachment) =>
   !file.isImage &&
   (file.mimeType.startsWith('text/') || textExtension.test(file.name) || /\.docx$/i.test(file.name))
 
+export const isPdfAttachment = (file: FileAttachment) =>
+  !file.isImage && (file.mimeType === 'application/pdf' || /\.pdf$/i.test(file.name))
+
+const DOCUMENT_TEXT_RETRY_BYTES = 4 * 1024 * 1024
+
 export const documentTextFallback = async (
   file: FileAttachment,
   blob: Blob,
   signal: AbortSignal,
   plainOnly = true
 ): Promise<string | undefined> => {
-  if (file.isImage || blob.size > 4 * 1024 * 1024) {
+  if (file.isImage) {
     return undefined
   }
-  const raw = /\.docx$/i.test(file.name)
-    ? await docxText(blob, signal, plainOnly)
-    : file.mimeType.startsWith('text/') || textExtension.test(file.name)
-      ? await blob.text()
-      : undefined
+  let raw: string | undefined
+  if (isPdfAttachment(file)) {
+    const { readPDFForChat } = await import('../tasks/documentPreview.js')
+    const pages = await readPDFForChat(blob, signal, false, DOCUMENT_TEXT_RETRY_BYTES)
+    raw = pages?.map((part) => part.type === 'text' ? part.text : '').join('\n\n')
+  } else if (blob.size <= DOCUMENT_TEXT_RETRY_BYTES) {
+    raw = /\.docx$/i.test(file.name)
+      ? await docxText(blob, signal, plainOnly)
+      : file.mimeType.startsWith('text/') || textExtension.test(file.name)
+        ? await blob.text()
+        : undefined
+  }
   signal.throwIfAborted()
   if (!raw?.trim() || raw.includes('\0') || raw.includes('\uFFFD')) {
     return undefined
@@ -166,36 +178,21 @@ export const prepareProviderMessages = async (
   conversation: ProviderConversation,
   signal: AbortSignal,
   getOriginal: (id: string) => Promise<Blob | undefined> = loadFile,
-  onMissingHistory?: (count: number) => void
+  onSkippedHistory?: (files: FileAttachment[]) => void
 ): Promise<ProviderMessage[]> => {
   let inlineBytes = 0
   const cache = new Map<string, { part: ProviderPart; bytes: number }>()
-  const missingHistory = new Set<string>()
-  const include = (part: ProviderPart, bytes: number) => {
-    // The original is read once, but every reference is serialized in the request body.
-    inlineBytes += bytes
-    if (inlineBytes > 24 * 1024 * 1024) {
-      throw new ApiError('protocol', { key: 'providerFileTooLarge' })
-    }
-    return part
-  }
-  const attachment = async (file: FileAttachment, historical: boolean) => {
+  const skippedHistory = new Map<string, { file: FileAttachment; missing: boolean }>()
+  const prepare = async (file: FileAttachment) => {
     signal.throwIfAborted()
     const cached = cache.get(file.id)
     if (cached) {
-      return include(cached.part, cached.bytes)
-    }
-    if (historical && missingHistory.has(file.id)) {
-      return undefined
+      return cached
     }
     const blob = await getOriginal(file.id)
     signal.throwIfAborted()
     if (!blob) {
-      if (!historical) {
-        throw new ApiError('protocol', { key: 'providerCurrentOriginalMissing' })
-      }
-      missingHistory.add(file.id)
-      return undefined
+      throw new ApiError('protocol', { key: 'providerCurrentOriginalMissing' })
     }
     if (blob.size > 16 * 1024 * 1024) {
       throw new ApiError('protocol', { key: 'providerFileTooLarge' })
@@ -242,28 +239,52 @@ export const prepareProviderMessages = async (
       part = { type: 'text', text: `\n[${file.name}]\n${text}\n` }
     }
     const bytes = part.type === 'text' ? new Blob([part.text]).size : part.data.length
-    cache.set(file.id, { part, bytes })
-    return include(part, bytes)
+    const result = { part, bytes }
+    cache.set(file.id, result)
+    return result
   }
   const user = async (message: UserMessage, historical: boolean): Promise<ProviderMessage> => {
     const content: ProviderPart[] = []
-    let hasUnavailableFile = false
     for (const file of message.files) {
-      const part = await attachment(file, historical)
-      if (part) {
-        content.push(part)
-      } else {
-        hasUnavailableFile = true
+      if (historical && skippedHistory.has(file.id)) {
+        continue
       }
+      let prepared: Awaited<ReturnType<typeof prepare>>
+      try {
+        prepared = await prepare(file)
+      } catch (error) {
+        signal.throwIfAborted()
+        const reason = error instanceof ApiError ? error.localMessage?.key : undefined
+        const missing = reason === 'providerCurrentOriginalMissing'
+        if (!historical || !(missing || error instanceof UnsupportedImageError ||
+          reason === 'providerVisionDisabled' || reason === 'providerPdfDisabled' ||
+          reason === 'providerFileUnsupported' || reason === 'providerFileTooLarge')) {
+          throw error
+        }
+        skippedHistory.set(file.id, { file, missing })
+        continue
+      }
+      const { part, bytes } = prepared
+      // Each reference takes space in the request even though conversion is cached.
+      if (inlineBytes + bytes > 24 * 1024 * 1024) {
+        throw new ApiError('protocol', { key: 'providerFileTooLarge' })
+      }
+      inlineBytes += bytes
+      content.push(part)
     }
-    if (hasUnavailableFile) {
+    if (historical && message.files.some(({ id }) => skippedHistory.get(id)?.missing)) {
       content.push({ type: 'text', text: '[Earlier attachment unavailable on this device.]' })
+    }
+    if (historical && message.files.some(({ id }) => skippedHistory.get(id)?.missing === false)) {
+      content.push({ type: 'text', text: '[Earlier attachment not included because of the current model or request limits.]' })
     }
     if (message.content) {
       content.push({ type: 'text', text: message.content })
     }
     return { role: 'user', content }
   }
+  // Reserve space for the current question and enforce its attachment checks first.
+  const questionMessage = await user(conversation.question, false)
   const result: ProviderMessage[] = []
   for (const [question, reply] of [
     ...getContextRounds(conversation.inherited?.messages ?? []),
@@ -274,7 +295,7 @@ export const prepareProviderMessages = async (
       content: [{ type: 'text', text: getReplyText(reply) }],
     })
   }
-  result.push(await user(conversation.question, false))
+  result.push(questionMessage)
   if (conversation.prefix && getReplyText(conversation.prefix).trim()) {
     result.push(
       { role: 'assistant', content: [{ type: 'text', text: getReplyText(conversation.prefix) }] },
@@ -290,8 +311,8 @@ export const prepareProviderMessages = async (
     )
   }
   signal.throwIfAborted()
-  if (missingHistory.size > 0) {
-    onMissingHistory?.(missingHistory.size)
+  if (skippedHistory.size > 0) {
+    onSkippedHistory?.([...skippedHistory.values()].map(({ file }) => file))
   }
   return result
 }

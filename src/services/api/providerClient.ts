@@ -1,13 +1,14 @@
-import { agentProbePrompt, agentProbeSystem, verifyAgentTools } from './toolProbe.js'
 import { describeKnownApiError } from './knownErrors.js'
-import { ApiError } from './errorTypes.js'
+import { ApiError, retryAfterDelay } from './errorTypes.js'
+import { isRetryableApiError } from './errors.js'
 import {
   ChatStreamProgress,
   StreamIdleTimeoutError,
   StreamReadError,
   readServerSentEvents,
 } from './sse.js'
-import { isAndroidProviderResponse, providerFetch } from './providerTransport.js'
+import { PROVIDER_JSON_TIMEOUT_MS, isAndroidProviderResponse, providerFetch } from './providerTransport.js'
+import { isWindowsDesktop } from './windowsTransport.js'
 import {
   streamWithProviderSearch,
   streamWithTaskTools,
@@ -30,7 +31,7 @@ import { isOfficialMiMoV26, isOpenCodeGoUrl, OPEN_CODE_GO_PATH } from '../provid
 import { applyReasoning, customReasoning, type ReasoningChoice } from '../reasoning.js'
 import type { ProviderMessage, ProviderPart } from './providerContent.js'
 import type { MessageStreamEvent, MessageUsage, StopReason } from './types.js'
-import { createProviderUsageReader } from './providerUsage.js'
+import { createProviderUsageReader, providerResponseModel } from './providerUsage.js'
 import {
   beginDiagnosticOperation,
   logEvent,
@@ -76,7 +77,7 @@ export const providerEndpoint = (
     path = OPEN_CODE_GO_PATH + (operation === 'models' ? '/v1' : goProtocolPath[profile.protocol])
   } else if (isMiMoTokenPlanAnthropicBase(profile, url)) {
     path = operation === 'models' ? '/v1' : '/anthropic/v1'
-  } else if (!path) {
+  } else if (!path && profile.preset?.id !== 'deepseek') {
     path = profile.protocol === 'gemini' ? '/v1beta' : '/v1'
   }
   if (operation === 'models') {
@@ -106,6 +107,7 @@ type RequestContext = {
   sessionId?: string
   operationId?: string
   requestLocalNetwork?: boolean
+  waitForJson?: boolean
 }
 const browserGoSessions = new Map<string, string>()
 const goSessionHeader = async (profile: ProviderProfile, sessionId?: string) => {
@@ -169,9 +171,26 @@ const goHttpErrors: Partial<Record<number, TranslationKey>> = {
   402: 'providerOpenCodeGoQuota',
   403: 'providerOpenCodeGoForbidden',
 }
-const remoteLimit = (data: Json) => {
-  const detail = record(data.error ?? record(data.response).error ?? data)
-  return describeKnownApiError(text(detail.message), text(detail.code || detail.type))
+const describeRemoteFailure = (data: Json) => {
+  const wrapped = data.error ?? record(data.response).error ?? data
+  const detail = record(wrapped)
+  // Classify bounded remote data, rather than storing arbitrary text echoed by a gateway.
+  return describeKnownApiError(text(detail.message ?? wrapped), text(detail.code || detail.type))
+}
+const desktopTransportMessage = (code: string): TranslationKey => {
+  if (/^ERR_(?:INTERNET_DISCONNECTED|NETWORK_ACCESS_DENIED)$/.test(code)) {
+    return 'providerNetworkOffline'
+  }
+  if (/^ERR_(?:NAME_NOT_RESOLVED|DNS_)/.test(code)) {
+    return 'providerNetworkDns'
+  }
+  if (/^ERR_(?:CERT_|SSL_|TLS_|ALPN_)/.test(code)) {
+    return 'providerNetworkTls'
+  }
+  if (/^ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)$/.test(code)) {
+    return 'streamIdleTimeout'
+  }
+  return 'providerNetworkError'
 }
 export const readApiJson = async (
   response: Response,
@@ -248,7 +267,7 @@ export const fetchProviderResponse = async (
   url: string,
   body: unknown | undefined,
   signal: AbortSignal,
-  { requestId = createId(), sessionId, operationId, requestLocalNetwork = true }: RequestContext = {}
+  { requestId = createId(), sessionId, operationId, requestLocalNetwork = true, waitForJson = false }: RequestContext = {}
 ) => {
   const started = performance.now()
   const serialized = body === undefined ? undefined : JSON.stringify(body)
@@ -272,7 +291,7 @@ export const fetchProviderResponse = async (
   const timer = setTimeout(() => {
     timedOut = true
     controller.abort()
-  }, 120000)
+  }, waitForJson ? PROVIDER_JSON_TIMEOUT_MS : 120_000)
   logEvent('api', 'provider.request', {
     requestId,
     operationId,
@@ -286,9 +305,13 @@ export const fetchProviderResponse = async (
       url,
       {
         method: body === undefined ? 'GET' : 'POST',
-        headers: await headersFor(profile, go, body !== undefined, sessionId),
+        headers: {
+          ...await headersFor(profile, go, body !== undefined, sessionId),
+          ...(isWindowsDesktop() && { 'x-freeseek-request-id': requestId }),
+        },
         body: serialized,
         signal: controller.signal,
+        waitForJson,
       },
       requestId,
       requestLocalNetwork
@@ -303,20 +326,26 @@ export const fetchProviderResponse = async (
       elapsedMs: Math.round(performance.now() - started),
     })
     if (!response.ok) {
-      const known =
-        response.status === 400 || response.status === 413 || response.status === 422
-          ? remoteLimit(await readApiJson(response, controller.signal, 32768).catch(() => ({})))
-          : undefined
+      const code = isWindowsDesktop() && response.status === 502 &&
+        response.headers.get('x-freeseek-transport-error')
+      if (code) {
+        void response.body?.cancel().catch(() => {})
+        throw new ApiError('network', { key: desktopTransportMessage(code) })
+      }
+      const known = response.status >= 400 && response.status < 500
+        ? describeRemoteFailure(await readApiJson(response, controller.signal, 32768, {
+          idleMs: 4000, maxMs: 5000,
+        }).catch(() => ({})))
+        : undefined
       void response.body?.cancel().catch(() => {})
       signal.throwIfAborted()
       const goError = go ? goHttpErrors[response.status] : undefined
       throw new ApiError(
         'http',
-        known ??
-          (goError
-            ? { key: goError }
-            : { key: 'providerHttpError', params: { status: response.status } }),
-        response.status
+        goError ? { key: goError } : known ?? { key: 'providerHttpError', params: { status: response.status } },
+        response.status,
+        undefined,
+        retryAfterDelay(response.headers.get('retry-after'))
       )
     }
     return {
@@ -470,7 +499,6 @@ export const fetchProviderCatalog = async (
     throw error
   }
 }
-
 export const fetchProviderModels = async (input: ProviderProfile, signal: AbortSignal) =>
   (await fetchProviderCatalog(input, signal)).map(({ id }) => id)
 
@@ -834,20 +862,22 @@ async function* streamProviderRound(
   } = {}
 ): AsyncGenerator<MessageStreamEvent, ReturnType<SearchTurnCollector['finish']>> {
   const url = providerEndpoint(profile, 'chat', model, profile.stream)
+  const request = { requestId, sessionId, operationId, waitForJson: !profile.stream }
   let activeRequestId = requestId
-  const { response, dispose } = await fetchProviderResponse(profile, url, body, signal, { requestId, sessionId, operationId })
+  const { response, dispose } = await fetchProviderResponse(profile, url, body, signal, request)
     .catch(async (error: unknown) => {
-      if (!retryInitialRequest || signal.aborted || !(error instanceof ApiError) || !(
+      if (!retryInitialRequest || signal.aborted || !(error instanceof ApiError) ||
+        !isRetryableApiError(error) || !(
         [502, 503, 504].includes(error.status ?? 0) || error.localMessage?.key === 'providerNetworkError'
-      )) {
+      ) || (error.retryAfterMs ?? 0) > 5000) {
         throw error
       }
       activeRequestId = createId()
       logEvent('api', 'provider.initial-request-retry', {
         requestId, retryRequestId: activeRequestId, operationId, sessionId, ...diagnosticError(error),
       }, 'warn')
-      await abortableDelay(650, signal)
-      return fetchProviderResponse(profile, url, body, signal, { requestId: activeRequestId, sessionId, operationId })
+      await abortableDelay(Math.max(650, error.retryAfterMs ?? 0), signal)
+      return fetchProviderResponse(profile, url, body, signal, { ...request, requestId: activeRequestId })
     })
   let completed = false,
     emitted = false,
@@ -860,10 +890,16 @@ async function* streamProviderRound(
   let knownStop = false
   let terminalSeen = false
   let discardedData = false
+  let reportedModel: string | undefined
+  let terminalUsage = false
   const eventStream = response.headers.get('Content-Type')?.toLowerCase().includes('text/event-stream')
   const readUsage = createProviderUsageReader(profile.protocol)
   const rememberUsage = (raw: unknown) => {
-    usage = readUsage(raw) ?? usage
+    const next = readUsage(raw)
+    if (next) {
+      usage = next
+      terminalUsage ||= completed || knownStop
+    }
   }
   const setReason = (value: unknown) => {
     if (value == null || value === '' || reason === 'refusal') {
@@ -929,8 +965,9 @@ async function* streamProviderRound(
   const consume = function* (data: Json, streaming: boolean): Generator<MessageStreamEvent> {
     if (data.error || data.type === 'error' || data.type === 'response.failed') {
       rememberUsage(record(data.response).usage ?? data.usage ?? data.usageMetadata)
-      throw new ApiError('stream', remoteLimit(data) ?? { key: 'providerRemoteError' })
+      throw new ApiError('stream', describeRemoteFailure(data) ?? { key: 'providerRemoteError' })
     }
+    reportedModel = providerResponseModel(profile.protocol, data) ?? reportedModel
     collector?.read(data)
     if (profile.protocol === 'openai') {
       const choice = record(Array.isArray(data.choices) ? data.choices[0] : undefined),
@@ -1004,7 +1041,7 @@ async function* streamProviderRound(
         }
         rememberUsage(result.usage)
         if (result.status === 'failed' || result.error) {
-          throw new ApiError('stream', remoteLimit(result) ?? { key: 'providerRemoteError' })
+          throw new ApiError('stream', describeRemoteFailure(result) ?? { key: 'providerRemoteError' })
         }
         setReason(record(result.incomplete_details).reason)
         const status = text(result.status)
@@ -1108,39 +1145,51 @@ async function* streamProviderRound(
       }
       // For native responses, the Android socket owns the idle timeout while WebView is suspended.
       const idleMs = isAndroidProviderResponse(response) ? null : undefined
-      for await (const event of readServerSentEvents(
-        response.body,
-        signal,
-        idleMs,
-        undefined,
-        progress,
-        () => { discardedData = true }
-      )) {
-        if (event.event !== 'error' && event.data.trim() === '[DONE]') {
-          terminalSeen = true
-          completed ||= profile.protocol === 'openai'
-          break
-        }
-        let data: Json
-        try {
-          data = record(JSON.parse(event.data))
-        } catch {
-          if (event.event === 'error') {
-            throw new ApiError('stream', describeKnownApiError(event.data) ?? { key: 'providerRemoteError' })
+      try {
+        for await (const event of readServerSentEvents(
+          response.body,
+          signal,
+          idleMs,
+          undefined,
+          progress,
+          () => { discardedData = true }
+        )) {
+          if (event.event !== 'error' && event.data.trim() === '[DONE]') {
+            terminalSeen = true
+            completed ||= profile.protocol === 'openai'
+            break
           }
-          throw new ApiError('protocol', { key: 'providerInvalidResponse' })
+          let data: Json
+          try {
+            data = record(JSON.parse(event.data))
+          } catch {
+            if (event.event === 'error') {
+              throw new ApiError('stream', describeKnownApiError(event.data) ?? { key: 'providerRemoteError' })
+            }
+            throw new ApiError('protocol', { key: 'providerInvalidResponse' })
+          }
+          if (event.event === 'error') {
+            data.type = 'error'
+          }
+          yield* consume(data, true)
+          if (
+            (profile.protocol === 'anthropic' && data.type === 'message_stop') ||
+            (profile.protocol === 'responses' && responseEnded(data.type))
+          ) {
+            terminalSeen = true
+            break
+          }
         }
-        if (event.event === 'error') {
-          data.type = 'error'
+      } catch (error) {
+        if (!(error instanceof StreamReadError && !signal.aborted && !requireComplete &&
+          completed && knownStop && terminalUsage && !stopFailure && !discardedData &&
+          !receivedToolInput && emittedText && reason === 'end_turn' &&
+          (!(error.cause instanceof ApiError) || error.cause.kind === 'network'))) {
+          throw error
         }
-        yield* consume(data, true)
-        if (
-          (profile.protocol === 'anthropic' && data.type === 'message_stop') ||
-          (profile.protocol === 'responses' && responseEnded(data.type))
-        ) {
-          terminalSeen = true
-          break
-        }
+        logEvent('api', 'provider.tail-disconnected-after-completion', {
+          requestId: activeRequestId, operationId, receivedBytes: error.receivedBytes,
+        }, 'warn')
       }
     } else {
       yield* consume(await readApiJson(response, signal), false)
@@ -1171,6 +1220,7 @@ async function* streamProviderRound(
       type: 'message_delta',
       delta: { stop_reason: turn ? 'tool_use' : reason, stop_sequence: null },
       ...(usage ? { usage } : {}),
+      ...(reportedModel ? { model: reportedModel } : {}),
     }
     if (turn) {
       return turn
@@ -1179,7 +1229,7 @@ async function* streamProviderRound(
     return undefined
   } catch (error) {
     if (usage) {
-      yield { type: 'message_usage', usage }
+      yield { type: 'message_usage', usage, ...(reportedModel ? { model: reportedModel } : {}) }
     }
     if ((reason as StopReason) === 'refusal') {
       signal.throwIfAborted()
@@ -1261,27 +1311,4 @@ export const testProviderModel = async (
     finish(signal.aborted ? 'cancelled' : 'failed', diagnosticError(error))
     throw error
   }
-}
-
-/** Verify the configured model without exposing conversation data. */
-export const testProviderTools = async (profile: ProviderProfile, signal: AbortSignal) => {
-  const configuration = validateProfile(profile)
-  const capability = customReasoning(configuration, configuration.model)
-  return verifyAgentTools(
-    configuration,
-    (task) =>
-      streamProviderMessage(
-        configuration,
-        configuration.model,
-        [{ role: 'user', content: [{ type: 'text', text: agentProbePrompt }] }],
-        agentProbeSystem,
-        signal,
-        capability && { adapter: capability.adapter, level: capability.defaultLevel },
-        {
-          task,
-          maxOutputTokens: Math.min(providerOutputBudget(configuration, configuration.model), 1024),
-        }
-      ),
-    signal
-  )
 }
