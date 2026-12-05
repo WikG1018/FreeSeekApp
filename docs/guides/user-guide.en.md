@@ -84,7 +84,9 @@ Agent is experimental on Android and the web. Turn on the option to choose a mod
 | Plan | Research and draft steps. Review the plan, request changes, or confirm execution. |
 | Goal | Work toward completion criteria. View progress and pause or resume the run. |
 
-Open the status control above the composer to inspect steps and tool use. Find outputs by turn in **Results** in the header, then preview, save, or share an original. Configure network, file, calculation, and project tools in Agent settings. Tool calling depends on the model. Browser restrictions affect web tools and background work. Windows can open Agent history and artifacts restored from backups. Use **Chat preferences → Background and notifications** on Android to enable completion notices. Background work depends on system policy and notification permissions.
+Open the plan above the composer to see its steps. File reads and tool activity appear in the reply for that turn. Find outputs by turn in **Results** in the header, then preview, save, or share an original. Android 10 and later can open HTML files in the app. On earlier Android versions, save the file and open it in a browser. Automatic animation checks require Android 9 or later.
+
+Configure network, file, calculation, and project tools in Agent settings. Tool calling depends on the model. Browser restrictions affect web tools and background work. Windows can open Agent history and artifacts restored from backups. Use **Chat preferences → Background and notifications** on Android to enable completion notices. Background work depends on system policy and notification permissions.
 
 ## Backup, import, and restore
 
