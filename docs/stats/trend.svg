@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="140" viewBox="0 0 640 140" role="img" aria-label="下载量趋势">
   <rect width="640" height="140" fill="#f6f8fc" rx="12"/>
   
-  <polyline fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="0.0,127.9 40.0,115.4 80.0,106.9 120.0,99.2 160.0,91.9 200.0,85.8 240.0,81.7 280.0,76.2 320.0,70.0 360.0,62.3 400.0,53.0 440.0,46.5 480.0,33.2 520.0,25.9 560.0,19.8 600.0,15.9 640.0,12.0"/>
-  <polyline fill="url(#g)" stroke="none" points="0,140 0.0,127.9 40.0,115.4 80.0,106.9 120.0,99.2 160.0,91.9 200.0,85.8 240.0,81.7 280.0,76.2 320.0,70.0 360.0,62.3 400.0,53.0 440.0,46.5 480.0,33.2 520.0,25.9 560.0,19.8 600.0,15.9 640.0,12.0 640,140"/>
+  <polyline fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="0.0,127.9 37.6,115.8 75.3,107.6 112.9,100.2 150.6,93.1 188.2,87.3 225.9,83.3 263.5,78.0 301.2,71.9 338.8,64.5 376.5,55.5 414.1,49.2 451.8,36.4 489.4,29.4 527.1,23.4 564.7,19.6 602.4,15.9 640.0,12.0"/>
+  <polyline fill="url(#g)" stroke="none" points="0,140 0.0,127.9 37.6,115.8 75.3,107.6 112.9,100.2 150.6,93.1 188.2,87.3 225.9,83.3 263.5,78.0 301.2,71.9 338.8,64.5 376.5,55.5 414.1,49.2 451.8,36.4 489.4,29.4 527.1,23.4 564.7,19.6 602.4,15.9 640.0,12.0 640,140"/>
   <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2563eb" stop-opacity="0.22"/><stop offset="1" stop-color="#2563eb" stop-opacity="0"/></linearGradient></defs>
-  <text x="12" y="132" font-family="system-ui, sans-serif" font-size="11" fill="#6b7280">峰值 5811 · 最新 5811</text>
+  <text x="12" y="132" font-family="system-ui, sans-serif" font-size="11" fill="#6b7280">峰值 6014 · 最新 6014</text>
 </svg>
