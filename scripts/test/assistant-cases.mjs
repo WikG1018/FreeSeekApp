@@ -1,6 +1,80 @@
 import assert from 'node:assert/strict'
 
 export const runAssistantCases = async (run) => {
+  await run('resuming an older Agent task uses the current memory permission', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      a.settings.setApiKey('synthetic-key')
+      a.settings.setSearch(false)
+      await a.assistantLibrary.setAutomaticMemory(true)
+      const agent = await a.assistantLibrary.saveAgent({
+        name: '工程审阅', prompt: '请检查工程报告。', model: null, search: false, attachments: true, memory: 'private',
+      })
+      const note = '测试偏好：报告首行写工程编号。'
+      await a.assistantLibrary.saveMemory({ text: note, agentId: agent.id, pinned: true })
+      const id = 'old-agent-task'
+      const replyId = 'old-agent-reply'
+      await a.seed([a.fixtures.session({
+        id, mode: 'agent', agentRunMode: 'task', agent: { id: agent.id, revision: agent.revision },
+        messages: [
+          a.fixtures.user('question', '请审阅工程报告。'),
+          a.fixtures.assistant(replyId, '已检查第一部分。', {
+            connection: { providerId: 'deepseek' },
+            systemPrompt: agent.prompt,
+            agent: { id: agent.id, name: agent.name, search: false, attachments: true, memory: 'private' },
+            status: 'stopped',
+            task: {
+              steps: [], plan: [], artifacts: [],
+              run: { id: replyId, mode: 'task', status: 'paused', reason: 'user', revision: 0, criteria: [], met: [],
+                budgetMinutes: 5, budgetRequests: 12, segmentRequests: 1, totalRequests: 1, startedAt: Date.now() - 700, elapsedMs: 700 },
+            },
+          }),
+        ],
+      })])
+      const before = await a.assistantMemory.memoryForRequest({
+        sessionId: id, agentId: agent.id, connection: { kind: 'deepseek', model: 'deepseek-flash', apiKey: 'synthetic-key' },
+        query: '审核项目报告', availableTokens: 800, paused: () => false,
+        nativeWeb: false, skippedConnections: new Set(), signal: new AbortController().signal,
+      })
+      await a.assistantLibrary.saveAgent({ ...agent, memory: 'off' }, agent)
+      const requests = []
+      const fetcher = window.fetch
+      window.fetch = async (url, init) => {
+        if (new URL(url).pathname.endsWith('/anthropic/v1/messages')) {
+          requests.push(init.body)
+          return a.response('合成任务结束。')
+        }
+        return fetcher(url, init)
+      }
+      const resumed = a.store.resumeAgentRun(id, replyId)
+      await a.waitIdle()
+      return { resumed, before: before.text.includes(note), sent: requests.length,
+        included: requests.some((body) => body.includes(note)),
+        status: a.store.useChatStore.getState().sessionCache[id].messages.at(-1).status }
+    })
+    assert.deepEqual(result, { resumed: true, before: true, sent: 1, included: false, status: 'done' })
+  })
+
+  await run('memory excludes existing notes containing the current extension credential', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const marker = 'SyntheticLocalFixture-432'
+      await a.assistantLibrary.setAutomaticMemory(true)
+      await a.assistantLibrary.saveMemory({ text: '测试标记 ' + marker, pinned: true })
+      a.agentExtensions.saveAgentExtensions({
+        mcp: { key: marker, endpoint: 'https://extension.example.test', tools: [], enabled: [] },
+      })
+      const saved = await a.assistantLibrary.saveMemory({ text: '另一个测试标记 ' + marker, pinned: true }).catch(() => null)
+      const recalled = await a.assistantMemory.memoryForRequest({
+        sessionId: 'test-chat', connection: { kind: 'deepseek', model: 'deepseek-flash', apiKey: 'synthetic-key' },
+        query: '测试标记', availableTokens: 800, paused: () => false, nativeWeb: false,
+        skippedConnections: new Set(), signal: new AbortController().signal,
+      })
+      return { detected: a.assistantLibrary.containsCredential(marker), saved: Boolean(saved), recalled: recalled.text.includes(marker) }
+    })
+    assert.deepEqual(result, { detected: true, saved: false, recalled: false })
+  })
+
   await run('automatic memory captures a durable second sentence in a long turn and excludes quoted and temporary instructions', async (page) => {
     const result = await page.evaluate(async () => {
       const a = window.__audit
@@ -112,6 +186,20 @@ export const runAssistantCases = async (run) => {
       assert.equal(saved.maintenance.requests, 1)
       assert.equal(saved.maintenance.input, 18)
       assert.equal(saved.maintenance.output, 9)
+      const recorded = await page.evaluate(async () => {
+        const a = window.__audit
+        const session = await a.db.loadSession('automatic-evidence')
+        const stats = await a.usage.collectUsage()
+        const models = await a.usage.collectModelUsage()
+        return {
+          recorded: session.compressionUsage.filter(({ source }) => source === 'memory').length,
+          total: stats.total.memoryRequests,
+          chat: stats.sessions.find(({ id }) => id === session.id).memoryRequests,
+          provider: models.flatMap(({ days, providerId }) =>
+            days.filter(({ memoryRequests }) => memoryRequests > 0).map(() => providerId)),
+        }
+      })
+      assert.deepEqual(recorded, { recorded: 1, total: 1, chat: 1, provider: ['deepseek'] })
       await page.evaluate(async () => {
         const a = window.__audit
         a.providers.saveProvider(
@@ -881,6 +969,99 @@ export const runAssistantCases = async (run) => {
     }
   )
 
+  await run('assistant memory protects short fragments from independent search and pausing restores search', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const provider = a.providers.saveProvider(
+        {
+          ...a.providers.emptyProfile(),
+          name: '模拟模型',
+          protocol: 'openai',
+          url: 'https://memory-search.example.test/v1',
+          apiKey: 'fixture-model-key',
+          model: 'fixture-model',
+        },
+        true
+      )
+      a.settings.saveThirdPartySearch({
+        enabled: true,
+        keySource: 'separate',
+        apiKey: 'fixture-search-key',
+      })
+      a.settings.setThirdPartySearchOn(true)
+      const privateFragment = '12025550123'
+      const note = '合成项目的联络号码是 ' + privateFragment
+      await a.assistantLibrary.saveMemory({ text: note, pinned: true })
+      await a.assistantLibrary.setMemoryEnabled(true)
+      await a.assistantLibrary.allowMemory({
+        connection: provider.id + ':' + provider.revision,
+        name: provider.name,
+      })
+      const sessions = [
+        a.fixtures.session({ id: 'memory-search-on' }),
+        a.fixtures.session({ id: 'memory-search-paused', memoryPaused: true }),
+      ]
+      await a.seed(sessions)
+      const searchQueries = []
+      const modelTurns = []
+      const fetchBefore = window.fetch
+      window.fetch = async (url, init) => {
+        const endpoint = new URL(url)
+        if (endpoint.pathname.endsWith('/v1/tools/search')) {
+          searchQueries.push(JSON.parse(init.body).query)
+          return Response.json({ results: [{ title: '测试结果', url: 'https://example.test/public' }] })
+        }
+        if (endpoint.hostname !== 'memory-search.example.test') return fetchBefore(url, init)
+        const body = JSON.parse(init.body)
+        const recalled = JSON.stringify(body.messages[0]).includes(note)
+        const offersSearch = Boolean(
+          body.tools?.some((tool) => tool.function?.name === 'freeseek_web_search')
+        )
+        const hasSearchResult = body.messages.some((message) => message.role === 'tool')
+        if (!hasSearchResult) modelTurns.push({ recalled, offersSearch })
+        const calls = offersSearch && !hasSearchResult
+        const delta = calls
+          ? {
+              tool_calls: [{
+                index: 0,
+                id: 'fixture-search-call',
+                type: 'function',
+                function: {
+                  name: 'freeseek_web_search',
+                  arguments: JSON.stringify({
+                    query: recalled ? privateFragment : '公开验收清单',
+                    count: 1,
+                  }),
+                },
+              }],
+            }
+          : { content: '已回答。' }
+        const event = { choices: [{ delta, finish_reason: calls ? 'tool_calls' : 'stop' }] }
+        return new Response('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n', {
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }
+      const replies = []
+      for (const session of sessions) {
+        a.drafts.setDraftText(session.id, '查询项目的公开验收信息。')
+        const sent = a.store.sendMessage(session.id)
+        await a.waitIdle()
+        const reply = a.store.useChatStore.getState().sessionCache[session.id].messages.at(-1)
+        replies.push({
+          sent,
+          status: reply?.status,
+          searches: reply?.usage?.standalone_search_requests ?? 0,
+        })
+      }
+      return { modelTurns, searchQueries, replies }
+    })
+    assert.deepEqual(result, {
+      modelTurns: [{ recalled: true, offersSearch: false }, { recalled: false, offersSearch: true }],
+      searchQueries: ['公开验收清单'],
+      replies: [{ sent: true, status: 'done', searches: 0 }, { sent: true, status: 'done', searches: 1 }],
+    })
+  })
+
   await run(
     'assistant memory yields to a rejected context budget and keeps history retry metadata clean',
     async (page) => {
@@ -1187,11 +1368,6 @@ export const runAssistantCases = async (run) => {
           grants: restored.grants.length,
           unrelated: memory.selectMemories(restored.memories, '今天吃什么？', undefined, 800)
             .length,
-          safeQuery: !memory.searchUsesPrivateMemory('公开验收清单', restored.memories),
-          privateQuery: memory.searchUsesPrivateMemory(
-            '项目清单的清洁验收使用甲号规范',
-            restored.memories
-          ),
         }
       })
       assert.deepEqual(result, {
@@ -1201,8 +1377,6 @@ export const runAssistantCases = async (run) => {
         restored: 1,
         grants: 0,
         unrelated: 0,
-        safeQuery: true,
-        privateQuery: true,
       })
     }
   )

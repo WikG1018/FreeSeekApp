@@ -5,6 +5,7 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="app.freeseek.runtime.permission.EXECUTE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -35,6 +36,7 @@
       打赏里「打开支付宝/微信」就永远失败。
     -->
     <queries>
+        <package android:name="app.freeseek.runtime" />
         <package android:name="com.eg.android.AlipayGphone" />
         <package android:name="com.tencent.mm" />
         <intent>
@@ -58,6 +60,8 @@
     <application
         android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -92,7 +96,8 @@
             android:name=".WorkspacePreviewActivity"
             android:exported="false"
             android:process=":project_preview"
-            android:theme="@style/AppTheme.NoActionBar" />
+            android:theme="@style/AppTheme.WebPreview" />
+        <service android:name=".HtmlCheckService" android:exported="false" android:process=":project_preview" />
         <service
             android:name=".AgentReminderService"
             android:exported="false"

@@ -1,5 +1,80 @@
 # Release notes
 
+## v3.2.0 — 2026-12-05
+
+- The Agent checks that requested files were saved locally in the right format. It can play a web animation and test its pause and resume controls. Checks use the latest export when files share a name.
+- Type “Continue” or tap “Resume task” to pick up an interrupted task with its saved files and error details. If file creation is off, the reply opens the relevant tool setting so you can turn it on before resuming.
+- Plans ask for deliverables and acceptance checks before approval. When working on a project, the Agent reads the instructions for that project and the directory being edited.
+- Improved connection handling during long reasoning and tool calls to avoid interrupting requests that are still making progress. Agent replies group execution steps, and supported Android devices can show live task progress in the foreground and background.
+
+## v3.1.31 — 2026-12-05
+
+- On Android, expand the execution plan above the composer to see completed and parallel steps or jump to an active step. Plans support up to 32 steps. Give feedback on a draft and approve it when it is ready to run.
+- Agent replies show the current file, tool, or check. Failures explain what went wrong, and earlier actions can be expanded.
+- Preview HTML outputs in the app. Checks identify script errors and missing page resources.
+- Smoother transition from the Android splash screen to chat. Fixed an intermittent crash when the screen is recreated and added more diagnostics for the on-device development environment.
+
+## v3.1.30 — 2026-12-05
+
+- Larger touch targets for copying, editing, reading aloud, and switching replies. The share picker shows the chat title and selected reply version.
+- Consistent progress and feedback animations, better narrow and large-text layouts, and accurate context usage below 1%.
+- Screen readers receive a single announcement when a reply completes. Refined screen-time empty states and dark-mode spreadsheet previews.
+- Windows remembers window size, placement, and maximized state. The app menu provides shortcuts for new chats, search, settings, and regeneration.
+
+## v3.1.29 — 2026-12-04
+
+- Improved chat recovery, exports across windows, and draft saving. Interrupted imports preserve records that require a decision, and one unreadable chat no longer blocks recovery of others.
+- Fixed a spurious retry screen during startup. On Android, the local development environment shows download progress, network waits, and installation status.
+- Text chats can continue after switching models when older attachments are unavailable or unsupported. Queued messages also work with custom connections that use no API key.
+- Completed replies are saved and incomplete streams show an interruption message. Resumed Agent tasks check current memory permissions, and conflicting dependency archives show a reason.
+- Each request records the connection and model that handled it. OpenCode Go quota errors now link to the console.
+
+## v3.1.28 — 2026-12-02
+
+- The Android development environment downloads on demand, reducing the main APK size. Tap Install to view progress, then confirm installation in Android after verification.
+- See whether the download has paused or failed, whether verification failed, or whether more storage is needed. Retry installation with the verified file after declining permission.
+
+## v3.1.26 — 2026-12-02
+
+- On Android, Agent questions appear above the composer. Choose one or more options, or write your own answer. The task resumes after you submit. Long option lists scroll independently.
+- The optional on-device environment runs Python and Node.js for Android Agent tasks and can produce previewable 3D models from projects. It requires Android 10 or later.
+- Reconcile spreadsheets into Excel, Word, PDF, and PowerPoint reports with source locations and checked amounts. Acceptance checks compare the requested amounts with the report's actual values.
+- Fixed leftover temporary files when Android rejects a job because the runtime is busy. Improved Agent attachment access and kept recalled memories within chat requests.
+
+## v3.1.25 — 2026-12-01
+
+- Fixed a launch icon crash on Android 7.0 and 7.1 and improved on-device chat recovery on older Android versions.
+- Drafts survive chat save failures. Sending an unchanged draft again retries the save and avoids an extra model request. A damaged recovery index can be rebuilt from readable chats while the old copy is kept for manual cleanup.
+- Improved context compression retries for rate limits and interrupted connections. An independent DeepSeek connection can retry an oversized turn with the original input intact.
+- Project backups support larger revision histories. You can remove older revisions while keeping the current files and latest 60 changes, or delete a project separately.
+- Automatic memory usage is attributed to its conversation and model. Improved the context indicator during generation, sidebar search, and Word document navigation.
+- Fixed opening some attachments on Android and Windows. Windows reports offline, domain lookup, and TLS connection errors more accurately.
+- Android keeps partial updates through a disconnect, resumes when online, and verifies the completed package before handing it to the installer.
+
+## v3.1.24 — 2026-12-01
+
+- Redesigned reply usage details. The collapsed row shows reply time, token usage and estimated cost. Expand it to see generation speed, input and output totals, and cache hit rate. Estimated costs use five decimal places.
+- Reply timing and generation speed are saved per reply version and available after regeneration, continuation and backup restore.
+- Refined conversation long images with high-resolution pagination, a public download address and QR code. Android can save images directly to photos.
+- Added storage usage to Data management, with a refresh action for local estimates.
+
+## v3.1.23
+
+- Removed the dimming overlay from the expanded editor. The Android status bar stays immersive while opening, scrolling, and closing the editor.
+- Long drafts now expand and collapse smoothly above the keyboard. The Send button stays in place, and the keyboard, caret, and draft are preserved. Fixed brief blank frames and misplaced controls on older Android WebViews.
+
+## v3.1.22
+
+- Expand the composer when a draft no longer fits. Scroll through the draft while editing. Expanding and collapsing preserve the keyboard, caret, draft, and immersive status bar.
+- Long-press a message to select questions and replies to share as text or images. Images are generated on-device, can be previewed across pages, and show the model that generated each reply.
+- Advanced model settings include a DeepSeek preset with the official endpoint and support multiple independent connections.
+
+## v3.1.21
+
+- FreeSeek now distinguishes DeepSeek Flash's single-message limit from a full conversation window. When one message hits the 32K limit, FreeSeek reads text and attachments in parts and answers with the earlier conversation available. Press Send once.
+- If a gateway error or connection interruption prevents a PDF upload, FreeSeek can read the local original and continue the request. Charts and scanned pages are sent as images to models that support them. The upload limit for PDFs, Word documents, and PowerPoint files is now 100 MiB per file.
+- Windows upload errors and diagnostic bundles now distinguish a local connection problem from a remote error and record the upload stage, local reading, retry, and outcome.
+
 ## v3.1.20
 
 - FreeSeek checks the selected model's capacity with its provider before compressing history. Input and output limits are handled separately. When the provider omits capacity details, completed requests on that connection help size batches.

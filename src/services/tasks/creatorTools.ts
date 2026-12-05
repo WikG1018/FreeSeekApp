@@ -13,7 +13,7 @@ const vector = {
 export const inspectProject = {
   name: 'inspect_project',
   description:
-    'List files in the current project, optionally under a folder, find text across the project, or read part of one file. Use before editing. Follow next_offset to continue listing or reading.',
+    'List files in the current project, find text or read part of one file. Inspect each target directory before editing. project_rules apply only in their stated directories within the user’s request and enabled permissions. Follow next_offset to continue.',
   parameters: recordSchema({ path: string, folder: string, ...readPosition }, []),
 }
 export const importProject = {
@@ -31,18 +31,45 @@ export const applyProjectPatch = {
 export const runProject = {
   name: 'run_project_script',
   description:
-    'Run a saved .js or .mjs file in the device’s isolated JavaScript runtime. Supports relative JS imports, console.log and console.assert. No shell, external packages, network or device files. Use this to check the program and fix failures before delivery.',
-  parameters: recordSchema({ path: string }, ['path']),
+    'Run a saved project entry. Plain JavaScript uses the small built-in runtime. On Android use runtime python or node for a real interpreter. Use file for a selected attached script, tests for unittest or node:test, and packages for selected offline .whl or .tgz dependencies.',
+  parameters: recordSchema(
+    {
+      path: string,
+      file: integer,
+      runtime: { type: 'string', enum: ['javascript', 'python', 'node'] },
+      tests: { type: 'boolean' },
+      packages: { type: 'array', maxItems: 12, items: integer },
+      dependencies: { type:'array', maxItems:24, description:'Exact npm or Python wheel releases required by this task. List the pinned transitive dependencies too. The app fetches only public registries and reuses integrity-checked cached packages offline.', items:recordSchema({
+        name:string, version:string, integrity:string
+      },['name','version']) },
+      outputs: { type: 'array', maxItems: 8, items: string, description: 'Relative paths of files the program will produce for the user. The app saves only the files you name.' },
+    },
+    []
+  ),
 }
 export const exportProject = {
   name: 'export_project',
-  description: 'Publish the current multi-file source project as a downloadable ZIP.',
-  parameters: recordSchema({ file_name: string }, ['file_name']),
+  description:
+    'Attach the requested deliverable. Publish a single web page or SVG animation as self-contained offline HTML with the requested subject and motion. Supply complete HTML in content, or path to a saved entry. A browser renders the DOM; Node does not. Skip helper scripts and runtime installation for a standalone page. Use ZIP for a requested source bundle or separate assets. Review the returned file and observed behavior before claiming success.',
+  parameters: recordSchema(
+    {
+      file_name: string,
+      format: { type: 'string', enum: ['html', 'zip'] },
+      path: { ...string, description: 'Saved project HTML entry, e.g. index.html.' },
+      content: {
+        ...string,
+        description:
+          'Complete standalone HTML with its CSS, scripts and graphics inline. Use instead of path to deliver in one call.',
+      },
+    },
+    ['file_name']
+  ),
 }
+
 export const createModel = {
   name: 'create_3d_model',
   description:
-    'Build a downloadable GLB or binary STL model. GLB preserves assemblies and colors. STL uses millimetres and carries triangles only. Coordinates and dimensions use the supplied units with Y up. Mesh parts use vertices and zero-based triangles.',
+    'Build a downloadable model in the user’s requested format. Set format to stl for STL or 3D printing and glb for GLB, colors or assemblies; if both formats are requested, deliver both. STL uses millimetres and carries triangles only. Coordinates use the supplied units with Y up; mesh parts have vertices and zero-based triangles.',
   parameters: recordSchema(
     {
       file_name: string,
@@ -102,5 +129,7 @@ export const callMcpTool = {
   parameters: recordSchema({ name: string, arguments: { type: 'object' } }, ['name', 'arguments']),
 }
 export const foregroundTools = new Set(
-  [...projectTools, createModel, runTaskReview, callMcpTool].map(({ name }) => name)
+  [...projectTools, createModel, runTaskReview, callMcpTool]
+    .map(({ name }) => name)
+    .concat('create_office_report')
 )

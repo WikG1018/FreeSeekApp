@@ -31,6 +31,9 @@ export const agentToolMask = (policy: AgentToolPolicy) =>
   ordered.reduce((mask, name, index) => mask + (policy[name] ? 1 << index : 0), 0)
 
 export const agentToolAllowed = (policy: AgentToolPolicy, name: string) => {
+  if (name === 'create_office_report') {
+    return policy.output && policy.table && policy.attachment
+  }
   if (name === createModel.name) {
     return policy.model3d && policy.output
   }

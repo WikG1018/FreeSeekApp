@@ -70,7 +70,7 @@ button.previewTrigger:not(:disabled) {
 
 .retryOverlay {
   background-color: rgba(0, 0, 0, 0.4);
-  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+  transition: background-color var(--fs-duration-base) var(--fs-ease-out);
 
   button:hover > & {
     background-color: rgba(0, 0, 0, 0.5);

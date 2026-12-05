@@ -45,6 +45,8 @@ export const useVoiceInput = (owner: string | null, onText: (text: string) => vo
   const audio = useRef<Blob | null>(null)
   const capture = useRef<AbortController | null>(null)
   const request = useRef<AbortController | null>(null)
+  const backgrounded = useRef(false)
+  const finishRef = useRef<(interrupted?: boolean) => Promise<void>>()
   const onTextRef = useRef(onText)
   const currentOwner = useRef(owner)
   onTextRef.current = onText
@@ -142,8 +144,8 @@ export const useVoiceInput = (owner: string | null, onText: (text: string) => vo
       }
       audio.current = captured
       logEvent('speech', 'recording.completed', { bytes: captured.size, interrupted })
-      if (interrupted) {
-        setError({ key: 'voiceInputDisconnected' })
+      if (interrupted || backgrounded.current) {
+        setError({ key: backgrounded.current ? 'voiceInputBackgroundSaved' : 'voiceInputDisconnected' })
         change('failed')
       } else {
         await submit()
@@ -158,6 +160,7 @@ export const useVoiceInput = (owner: string | null, onText: (text: string) => vo
       logEvent('speech', 'recording.stop-failed', diagnosticError(failure), 'error')
     }
   }
+  finishRef.current = finish
 
   const pauseTranscription = useCallback(() => {
     if (audio.current) {
@@ -185,6 +188,7 @@ export const useVoiceInput = (owner: string | null, onText: (text: string) => vo
       return
     }
     stopReadAloud()
+    backgrounded.current = false
     setError(null)
     setPermissionBlocked(false)
     setLimitReached(false)
@@ -258,10 +262,18 @@ export const useVoiceInput = (owner: string | null, onText: (text: string) => vo
         return
       }
       if (phase.current === 'transcribing') {
-        pauseTranscription()
+        backgrounded.current = true
+        if (audio.current) {
+          pauseTranscription()
+          setError({ key: 'voiceInputBackgroundSaved' })
+        }
       }
-      if (phase.current === 'recording' || phase.current === 'starting') {
+      if (phase.current === 'recording') {
+        backgrounded.current = true
+        void finishRef.current?.(true)
+      } else if (phase.current === 'starting') {
         cancel()
+        setError({ key: 'voiceInputBackgroundInterrupted' })
       }
     }
     document.addEventListener('visibilitychange', onHidden)

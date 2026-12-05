@@ -22,10 +22,10 @@ Set-Location android
 
 开发时将同一签名构建的主应用和开发环境装到测试设备。构建正式包时使用对应的 `assembleRelease` 任务。
 
-开发环境由 FreeSeek 的 Android 按需安装流程下载。下载验证通过后由 Android 确认安装。版本、校验摘要和对应源码见[运行环境下载目录](https://wikg1018.github.io/FreeSeekApp/downloads/android-runtime/v1/)。
+签名版主应用仅包含开发环境的版本和校验信息。用户可在「记忆与 Agent → 工具设置 → 编程与建模 → 本机开发环境」点「安装环境」，也可从需要该环境的 Agent 任务开始下载。下载验证通过后由 Android 确认安装。版本校验信息、运行环境和对应源码可从[运行环境下载目录](https://wikg1018.github.io/FreeSeekApp/downloads/android-runtime/v1/)取得。
 
 ## 验收
 
-用 `runtime/android/verify_apk.py` 检查 ELF，包括 Chaquopy 内嵌归档中的动态库。Android SDK 的 `zipalign -c -P 16 4` 检查 APK 内文件的对齐。
+用 `runtime/android/verify_apk.py` 检查 ELF，包括 Chaquopy 内嵌归档中的动态库。Android SDK 的 `zipalign -c -P 16 4` 检查 APK 内文件的对齐。用 `scripts/test/android-device-runtime.mjs` 向专用模拟器的调试 WebView 提交合成任务。
 
-`guest-lock.json` 记录 Alpine 软件包的校验值、许可证与对应源码。部署 APK 时提供第三方声明和对应源码，并核对 `android/runtime/build/distribution/release/agent-runtime-release.json` 中生成的大小、SHA-256 和 APK 签名。运行环境版本与其下载路径和校验信息保持对应。
+`guest-lock.json` 记录 Alpine 软件包的校验值、许可证与对应源码。部署 APK 时，随包提供第三方声明及各许可证要求的对应源码。对照 `android/runtime/build/distribution/release/agent-runtime-release.json` 中生成的体积和 SHA-256，验证签名，并在主应用对应版本的 `android/app/src/release/assets/agent-runtime-release.json` 固定包信息和签名指纹。运行环境版本与其下载路径和校验信息保持对应。

@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url')
 const channel = 'freeseek:file:copy-task-output'
 const validName = (name) =>
   typeof name === 'string' &&
-  /^[^\p{Cc}<>:"/\\|?*]{1,81}\.(xlsx|docx|pdf|pptx|md|csv|json|txt|zip|glb|stl|patch)$/iu.test(name) &&
+  /^[^\p{Cc}<>:"/\\|?*]{1,81}\.(xlsx|docx|pdf|pptx|md|csv|json|txt|html|zip|glb|stl|patch)$/iu.test(name) &&
   !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name)
 
 const clearExpired = async (root) => {

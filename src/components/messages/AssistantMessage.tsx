@@ -1,8 +1,8 @@
 import { useTranslate } from '../../i18n/index.js'
 import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
 import clsx from 'clsx'
-import { memo, useRef, useState } from 'react'
-import { IconBranchOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
+import { memo, useRef, useState, type MouseEvent } from 'react'
+import { IconBranchOutline16, IconEllipsisOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
 import { contextReplyWasRejected, describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { canBranchFromReply } from '../../services/chat/forkConversation.js'
@@ -31,15 +31,15 @@ import { roleVoiceActive } from '../../services/speech/roleVoiceBridge.js'
 import { RoleSpeechControls, RoleSpeechDetails } from './RoleSpeechControls.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
-import { ReplyActivity } from './ReplyActivity.js'
 import { openContextSummary } from './ContextSummaryDialog.js'
 import { useReplyView } from './useReplyView.js'
 import {
   AgentOutputs,
-  AgentPlanPrompt,
-  AgentProgressButton,
+  AgentRuntimePrompt,
   AgentRunRecovery,
+  hasRunRecovery,
 } from './AssistantTask.js'
+import { AgentPlanDraft, AgentExecutionPlan, hasExecutionPlan } from './AgentExecutionPlan.js'
 import { MessageUsage } from '../usage/MessageUsage.js'
 import {
   BranchSwitcher,
@@ -54,24 +54,26 @@ export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
   message,
   round,
+  revealTrace,
   isLast,
   streaming,
   busy,
   versions,
   onSelectVersion,
-  onPlanReply,
   onBranchReply,
+  onMessageActions,
 }: {
   sessionId: string
   message: AssistantMessageType
   round?: number
+  revealTrace?: boolean
   isLast: boolean
   streaming: boolean
   busy: boolean
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
-  onPlanReply: () => void
   onBranchReply: (messageId: string) => void
+  onMessageActions?: (event: MouseEvent<HTMLElement>) => void
 }) {
   const t = useTranslate()
   const sessionAgent = useChatStore((state) => state.sessionCache[sessionId]?.mode === 'agent')
@@ -116,8 +118,42 @@ export const AssistantMessage = memo(function AssistantMessage({
   const copyText = responseText || message.task?.run?.question || notice?.text
   const compressing = useChatStore((s) => (streaming ? s.compressing[sessionId] : undefined))
   const summaryEntry = `${message.id}-summary`
+  const current = isLast && !isWindowsDesktop()
+  const task = message.task
+  const run = task?.run
+  const localError = message.error?.localMessage?.key
+  const timeoutNotice = localError === 'streamProgressTimeout' || localError === 'streamIdleTimeout'
+  const quickRecovery = !!(
+    task &&
+    current &&
+    !busy &&
+    !streaming &&
+    (!notice || timeoutNotice) &&
+    hasRunRecovery(task)
+  )
+  const renderedAnswer = answer ? (
+    <ExpandableContent
+      text={answer.markdown}
+      messageBody
+      streaming={streaming}
+      render={(content) => (
+        <Markdown
+          className="ds-assistant-message-main-content"
+          content={content}
+          loading={streaming}
+          cacheKey={message.id}
+          disableLink={false}
+          sources={view.sources}
+        />
+      )}
+    />
+  ) : null
   return (
-    <div ref={root} className={clsx(styles.message, fresh && styles.fresh)} data-message-id={message.id}>
+    <div
+      ref={root}
+      className={clsx(styles.message, fresh && styles.fresh)}
+      data-message-id={message.id}
+    >
       {!refused &&
         (agentMode ? (
           <div data-testid="assistant-task">
@@ -126,85 +162,69 @@ export const AssistantMessage = memo(function AssistantMessage({
               view={view}
               streaming={streaming}
               hasResponse={!!responseText}
-              agentMode
+              agent={{ sessionId, current, busy, quickRecovery }}
+              revealTrace={revealTrace}
               activityPaused={!!compressing}
-            />
+            >
+              {renderedAnswer}
+              {task && (
+                <AgentOutputs
+                  task={task}
+                  sessionId={sessionId}
+                  createdAt={message.createdAt}
+                  round={round}
+                />
+              )}
+            </ReplyArea>
           </div>
         ) : (
-          <ReplyArea
-            message={message}
-            view={view}
-            streaming={streaming}
-            hasResponse={!!responseText}
-            activityPaused={!!compressing}
-            voiceControl={hasRoleSpeech ? (
-              <RoleSpeechControls messageId={message.id} streaming={streaming} onStart={startRoleSpeech} />
-            ) : undefined}
-            voiceDetails={roleSpeaking ? <RoleSpeechDetails messageId={message.id} root={root} /> : undefined}
-          />
-        ))}
-      {answer ? (
-        <ExpandableContent
-          text={answer.markdown}
-          streaming={streaming}
-          render={(content) => (
-            <Markdown
-              className="ds-assistant-message-main-content"
-              content={content}
-              loading={streaming}
-              cacheKey={message.id}
-              disableLink={false}
-              sources={view.sources}
+          <>
+            <ReplyArea
+              message={message}
+              view={view}
+              streaming={streaming}
+              hasResponse={!!responseText}
+              activityPaused={!!compressing}
+              voiceControl={
+                hasRoleSpeech ? (
+                  <RoleSpeechControls
+                    messageId={message.id}
+                    streaming={streaming}
+                    onStart={startRoleSpeech}
+                  />
+                ) : undefined
+              }
+              voiceDetails={
+                roleSpeaking ? <RoleSpeechDetails messageId={message.id} root={root} /> : undefined
+              }
             />
-          )}
-        />
-      ) : null}
+            {renderedAnswer}
+          </>
+        ))}
       {outputExhausted && (
         <div className={clsx(styles.notice, styles.outputNotice)} role="status">
           <IconWarningOutline16 />
           <div>{t(thinkingOnly ? 'replyThinkingOutputExhausted' : 'replyOutputExhausted')}</div>
         </div>
       )}
-      {!refused && agentMode && streaming && !compressing && (
-        <ReplyActivity message={message} view={view} transcriptTail />
+      {!refused && !current && task && (
+        hasExecutionPlan(task) ? <AgentExecutionPlan task={task} />
+          : run?.status === 'awaiting-review' && task.plan.length > 0
+            ? <AgentPlanDraft task={task} sessionId={sessionId} replyId={message.id} /> : null
       )}
-      {!refused && !streaming && message.task && (
-        <AgentPlanPrompt
-          task={message.task}
+      {!refused && !current && run?.question && <p>{run.question}</p>}
+      {!refused && current && !busy && run?.reason === 'waiting-runtime' && task?.pendingRuntime && (
+        <AgentRuntimePrompt job={task.pendingRuntime} sessionId={sessionId} replyId={message.id} />
+      )}
+      {!refused && quickRecovery && task && (
+        <AgentRunRecovery
+          task={task}
           sessionId={sessionId}
           replyId={message.id}
-          current={isLast && !busy && !isWindowsDesktop()}
-          onReply={onPlanReply}
+          notice={timeoutNotice && notice ? notice.text : undefined}
         />
       )}
-      {!refused && (!isLast || isWindowsDesktop()) && message.task && (
-        <AgentProgressButton
-          task={message.task}
-          sessionId={sessionId}
-          replyId={message.id}
-          current={false}
-          busy={busy}
-          streaming={false}
-        />
-      )}
-      {!refused && message.task && (
-        <AgentOutputs
-          task={message.task}
-          sessionId={sessionId}
-          createdAt={message.createdAt}
-          round={round}
-        />
-      )}
-      {!refused &&
-        !streaming &&
-        !busy &&
-        isLast &&
-        !isWindowsDesktop() &&
-        message.task &&
-        !notice && (
-          <AgentRunRecovery task={message.task} sessionId={sessionId} replyId={message.id} />
-        )}
-      {notice?.presentation === 'response' ? (
+      {quickRecovery && timeoutNotice ? null : notice?.presentation === 'response' ? (
         <Markdown
           className="ds-assistant-message-main-content"
           content={notice.text}
@@ -229,12 +249,21 @@ export const AssistantMessage = memo(function AssistantMessage({
                 <button
                   type="button"
                   className={styles.noticeAction}
-                  onClick={() => openSettings('account')}
+                  onClick={() => openSettings(message.connection && message.connection.providerId !== 'deepseek'
+                    ? 'providers' : 'account')}
                 >
                   {t('changeApiKey')}
                 </button>
               </>
             ) : null}
+            {notice.action === 'openCodeConsole' && (
+              <>
+                {' '}
+                <a className={styles.noticeAction} href="https://opencode.ai/console" target="_blank" rel="noreferrer">
+                  {t('providerOpenCodeConsole')}
+                </a>
+              </>
+            )}
             {notice.action === 'topUp' ? (
               <>
                 {' '}
@@ -305,7 +334,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 )}
               </div>
             )}
-            {(rejectedContext || compressionRefused) && (
+            {notice.action && (rejectedContext || compressionRefused) && (
               <div className={styles.compressionEstimate}>
                 {t(compressionRefused ? 'compressionRefusalKeepHint' : 'compressionRecentHint')}
               </div>
@@ -324,53 +353,72 @@ export const AssistantMessage = memo(function AssistantMessage({
       ) : null}
       {!streaming ? (
         <div className={styles.footer}>
-          <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
-          {!refused && view.searchResults.length > 0 ? (
-            <button
-              type="button"
-              className={clsx(styles.chip, panelEntry === summaryEntry && styles.chipActive)}
-              onClick={() => toggleSearchPanel(summaryEntry, view.searchResults)}
-            >
-              <SiteThumbnails sources={view.searchResults} />
-              <span className={styles.chipLabel}>
-                {t(
-                  view.searchResults.length === 1
-                    ? 'messageSearchSummary'
-                    : 'messageSearchSummaries',
-                  { count: view.searchResults.length }
-                )}
-              </span>
-            </button>
-          ) : null}
-          <MessageUsage message={message} />
-          <div
-            className={clsx(styles.actions, (isLast || playback !== 'idle') && styles.alwaysShow)}
+          <MessageUsage
+            message={message}
+            leading={
+              <>
+                <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+                {!refused && view.searchResults.length > 0 ? (
+                  <button
+                    type="button"
+                    className={clsx(styles.chip, panelEntry === summaryEntry && styles.chipActive)}
+                    onClick={() => toggleSearchPanel(summaryEntry, view.searchResults)}
+                  >
+                    <SiteThumbnails sources={view.searchResults} />
+                    <span className={styles.chipLabel}>
+                      {t(
+                        view.searchResults.length === 1
+                          ? 'messageSearchSummary'
+                          : 'messageSearchSummaries',
+                        { count: view.searchResults.length }
+                      )}
+                    </span>
+                  </button>
+                ) : null}
+              </>
+            }
           >
-            {playback === 'loading' && !roleSpeaking ? (
-              <span className={styles.speakingRole} role="status">
-                {t('ttsPreparing')}
-              </span>
-            ) : null}
-            {copyText ? <CopyButton text={copyText} /> : null}
-            {responseText && !refused && !hasRoleSpeech ? (
-              <ReadAloudButton message={message} text={responseText} sessionId={sessionId} />
-            ) : null}
-            {canBranchFromReply(message) && (
+            <div
+              className={clsx(styles.actions, (isLast || playback !== 'idle') && styles.alwaysShow)}
+            >
+              {playback === 'loading' && !roleSpeaking ? (
+                <span className={styles.speakingRole} role="status">
+                  {t('ttsPreparing')}
+                </span>
+              ) : null}
+              {copyText ? <CopyButton text={copyText} /> : null}
+              {responseText && !refused && !hasRoleSpeech ? (
+                <ReadAloudButton message={message} text={responseText} sessionId={sessionId} />
+              ) : null}
+              {canBranchFromReply(message) && (
+                <IconButton
+                  hitArea="layout"
+                  icon={<IconBranchOutline16 />}
+                  tooltip={t('branchFromReply')}
+                  tooltipPlacement="bottom"
+                  onClick={() => onBranchReply(message.id)}
+                />
+              )}
               <IconButton
-                icon={<IconBranchOutline16 />}
-                tooltip={t('branchFromReply')}
+                hitArea="layout"
+                icon={<IconRefreshOutline16 />}
+                tooltip={t('regenerate')}
                 tooltipPlacement="bottom"
-                onClick={() => onBranchReply(message.id)}
+                disabled={busy || refused}
+                onClick={() => void regenerateReply(sessionId, message.id)}
               />
-            )}
-            <IconButton
-              icon={<IconRefreshOutline16 />}
-              tooltip={t('regenerate')}
-              tooltipPlacement="bottom"
-              disabled={busy || refused}
-              onClick={() => void regenerateReply(sessionId, message.id)}
-            />
-          </div>
+              {answer && onMessageActions && (
+                <IconButton
+                  hitArea="layout"
+                  icon={<IconEllipsisOutline16 />}
+                  tooltip={t('messageActions')}
+                  tooltipPlacement="bottom"
+                  aria-haspopup="dialog"
+                  onClick={onMessageActions}
+                />
+              )}
+            </div>
+          </MessageUsage>
           {isLast && !message.task?.run && canContinueReply(message) ? (
             <Button
               variant="outlined"

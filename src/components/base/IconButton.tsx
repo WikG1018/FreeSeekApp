@@ -23,9 +23,9 @@ export const IconButton = ({
   tone?: 'tertiary' | 'primary'
   tooltip?: string
   tooltipPlacement?: TooltipPlacement
-  /** 视觉尺寸不变，把可点区域撑到 44px（小图标按钮放在窄栏里时用） */
   buttonRef?: Ref<HTMLButtonElement>
-  hitArea?: boolean
+  /** layout 为触屏上的相邻按钮分配独立热区。true 用于有留白的单个按钮。 */
+  hitArea?: boolean | 'layout'
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'title'>) => {
   const button = (
     <button
@@ -35,7 +35,7 @@ export const IconButton = ({
         styles.button,
         styles[size],
         styles[tone],
-        hitArea && styles.hitArea,
+        hitArea === 'layout' ? styles.layoutHitArea : hitArea && styles.hitArea,
         className
       )}
       aria-label={tooltip}

@@ -17,22 +17,27 @@ export const restoreDialogFocus = (previous: HTMLElement | null) => {
 }
 
 /** 全屏设置的焦点进入、Tab 循环和关闭后的焦点恢复。 */
-export const useDialogFocus = (ref: RefObject<HTMLElement>, isTop: () => boolean = () => true) => {
+export const useDialogFocus = (
+  ref: RefObject<HTMLElement>,
+  isTop: () => boolean = () => true,
+  open = true,
+) => {
   const isTopRef = useRef(isTop)
   isTopRef.current = isTop
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const root = ref.current
-    if (!root) {
+    if (!root || !open) {
       return
     }
     const focusables = () =>
       [...root.querySelectorAll<HTMLElement>(SELECTOR)].filter(
         (element) => element.getClientRects().length > 0
       )
-    ;(root.querySelector<HTMLElement>('[data-dialog-initial]') ?? focusables()[0] ?? root).focus({
-      preventScroll: true,
-    })
+    if (!root.contains(previous)) {
+      const initial = root.querySelector<HTMLElement>('[data-dialog-initial]') ?? focusables()[0] ?? root
+      initial.focus({ preventScroll: true })
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Tab' || !isTopRef.current()) {
         return
@@ -59,5 +64,5 @@ export const useDialogFocus = (ref: RefObject<HTMLElement>, isTop: () => boolean
       document.removeEventListener('keydown', onKeyDown)
       restoreDialogFocus(previous)
     }
-  }, [ref])
+  }, [open, ref])
 }

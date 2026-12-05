@@ -1,0 +1,106 @@
+import { Capacitor } from '@capacitor/core'
+import { useEffect, useState } from 'react'
+import { useTranslate } from '../../i18n/index.js'
+import { formatSize } from '../../services/attachments.js'
+import { NativeDiagnostics } from '../../services/diagnostics/native.js'
+import { Button } from '../base/Button.js'
+import { IconDataOutline16, IconRefreshOutline16 } from '../base/icons.js'
+import { SettingsDisclosure } from './SettingsDisclosure.js'
+import { Section } from './SettingsRows.js'
+import styles from './Settings.module.css'
+
+type Usage = { total: number; app: number; data: number; cache: number } | { total: number }
+
+const validBytes = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+const readUsage = async (): Promise<Usage | null> => {
+  if (Capacitor.getPlatform() === 'android') {
+    const stats = await NativeDiagnostics.storageUsage().catch(() => undefined)
+    if (stats && [stats.appBytes, stats.dataBytes, stats.cacheBytes].every(validBytes)) {
+      const cache = Math.min(stats.cacheBytes, stats.dataBytes)
+      return {
+        total: stats.appBytes + stats.dataBytes,
+        app: stats.appBytes,
+        data: stats.dataBytes - cache,
+        cache,
+      }
+    }
+  }
+  const estimate = await navigator.storage?.estimate?.()
+  return validBytes(estimate?.usage) ? { total: estimate.usage } : null
+}
+
+export const StorageUsage = () => {
+  const t = useTranslate()
+  const [usage, setUsage] = useState<Usage | null>()
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    let active = true
+    void readUsage()
+      .catch(() => null)
+      .then((result) => {
+        if (active) {
+          setUsage(result)
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [revision])
+
+  const details =
+    usage && 'app' in usage
+      ? [
+          [t('settingsStorageApp'), formatSize(usage.app)],
+          [t('settingsStorageData'), formatSize(usage.data)],
+          [t('settingsStorageCache'), formatSize(usage.cache)],
+        ]
+      : []
+  const description =
+    usage === undefined
+      ? t('settingsStorageMeasuring')
+      : usage === null
+        ? t('settingsStorageUnavailable')
+        : 'app' in usage
+          ? formatSize(usage.total)
+          : t('settingsStorageEstimate', { size: formatSize(usage.total) })
+
+  return (
+    <Section title={t('settingsStorageGroup')}>
+      <SettingsDisclosure
+        title={t('settingsStorageUsed')}
+        icon={<IconDataOutline16 />}
+        description={description}
+        settingRow
+      >
+        <div className={styles.storageDetails}>
+          {details.length > 0 ? (
+            <dl>
+              {details.map(([label, size]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{size}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            usage && <p>{t('settingsStorageEstimateScope')}</p>
+          )}
+          <Button
+            size="s"
+            variant="outlined"
+            disabled={usage === undefined}
+            onClick={() => {
+              setUsage(undefined)
+              setRevision((previous) => previous + 1)
+            }}
+          >
+            <IconRefreshOutline16 />
+            {t('settingsStorageRefresh')}
+          </Button>
+        </div>
+      </SettingsDisclosure>
+    </Section>
+  )
+}

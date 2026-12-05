@@ -17,10 +17,10 @@ export const ToolApproval = ({ sessionId }: { sessionId: string }) => {
       aria-label={t('projectToolRequest', { tool: request.tool })}
     >
       <strong>{t('projectToolRequest', { tool: request.tool })}</strong>
-      <small>{request.endpoint}</small>
-      <details>
+      <small>{t('projectToolExternalEndpoint', { endpoint: request.endpoint })}</small>
+      <details open>
         <summary>{t('projectToolArguments')}</summary>
-        <pre>{request.arguments}</pre>
+        <pre tabIndex={0}>{request.arguments}</pre>
       </details>
       <div>
         <Button variant="outlined" size="s" onClick={() => chooseToolApproval(request.id, false)}>

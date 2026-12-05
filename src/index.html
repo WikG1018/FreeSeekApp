@@ -90,15 +90,20 @@
         try{var saved=localStorage.getItem('freeseek:locale');if(saved){zh=saved==='zh-CN';}}catch(ignore){}
         function label(chinese,english){return zh?chinese:english;}
         document.getElementById('fs-startup-retry').textContent=label('重新启动','Restart');exportButton.textContent=label('导出启动诊断','Export startup diagnostics');
+        function waitingForApp(){return state==='starting'||state==='loading';}
+        function isLayoutWarning(event){
+          return !event.error&&(event.message==='ResizeObserver loop completed with undelivered notifications.'||event.message==='ResizeObserver loop limit exceeded');
+        }
         function revealPage(){
-          if(state==='failed'||panel.style.display==='none'){return;}clearTimeout(timer);clearTimeout(slowTimer);clearTimeout(hardTimer);state='ready';
+          if(state==='failed'||panel.style.display==='none'){return false;}clearTimeout(timer);clearTimeout(slowTimer);clearTimeout(hardTimer);state='ready';
           if(slowHint){slowHint.style.display='none';}
           panel.style.display='none';panel.style.removeProperty('visibility');panel.removeAttribute('data-handoff');root.removeAttribute('data-fs-startup-home');root.removeAttribute('data-fs-starting');
           if(typeof Event==='function'){window.dispatchEvent(new Event('freeseek:startup-ended'));}
+          return true;
         }
         // 慢不等于坏：网络差时只是要多等一会儿，先把「还在加载」说出来，不判失败。
         function noteSlow(){
-          if(state!=='starting'&&state!=='loading'){return;}
+          if(!waitingForApp()){return;}
           if(!slowHint){return;}
           slowHint.textContent=label('正在加载…\n网络较慢时可能需要多等一会儿。','Loading…\nThis can take a while on a slow connection.');
           slowHint.style.display='block';
@@ -134,23 +139,37 @@
           },
           mounted:function(){
             if(state!=='starting'){return;}
-            clearTimeout(timer);clearTimeout(slowTimer);clearTimeout(hardTimer);state='loading';
+            clearTimeout(timer);clearTimeout(slowTimer);clearTimeout(hardTimer);state='loading';step='mounted';
             timer=setTimeout(function(){fail('storage',{name:'TimeoutError'});},30000);
           },
           ready:function(handoff){
             if(state==='ready'||state==='handoff'){return;}
             var canAnimate=state!=='failed'&&typeof handoff==='function';
-            clearTimeout(timer);clearTimeout(slowTimer);clearTimeout(hardTimer);state='handoff';
+            clearTimeout(timer);clearTimeout(slowTimer);clearTimeout(hardTimer);state='handoff';step='handoff';
             if(canAnimate){
               timer=setTimeout(revealPage,2600);
               try{handoff(revealPage);return;}catch(ignore){}
             }
             revealPage();
           },
-          fail:fail
+          fail:fail,
+          isLayoutWarning:isLayoutWarning
         };
-        window.addEventListener('error',function(event){if(state==='ready'){return;}if(event.target&&event.target!==window){var target=event.target;if(target.tagName==='SCRIPT'||(target.tagName==='LINK'&&target.rel==='stylesheet')){fail('resource',{name:'ResourceError'},target.src||target.href);}return;}fail('bootstrap',event.error,null,event.lineno,event.colno);},true);
-        window.addEventListener('unhandledrejection',function(event){if(state!=='ready'){fail('bootstrap',event.reason);}});
+        // 全局事件只在等待应用就绪时阻断启动。首页已就绪后，渲染异常由 React 的错误边界报告。
+        window.addEventListener('error',function(event){
+          if(!waitingForApp()){return;}
+          if(event.target&&event.target!==window){
+            var target=event.target;
+            if(target.tagName==='SCRIPT'||(target.tagName==='LINK'&&target.rel==='stylesheet')){
+              fail('resource',{name:'ResourceError'},target.src||target.href);
+            }
+            return;
+          }
+          if(!isLayoutWarning(event)){fail('bootstrap',event.error,event.filename,event.lineno,event.colno);}
+        },true);
+        window.addEventListener('unhandledrejection',function(event){
+          if(waitingForApp()){fail('bootstrap',event.reason);}
+        });
         document.getElementById('fs-startup-retry').onclick=function(){location.reload();};
         exportButton.onclick=function(){
           if(exportButton.disabled){return;}exportButton.disabled=true;feedback.textContent=label('请选择保存位置…','Choose a save location…');

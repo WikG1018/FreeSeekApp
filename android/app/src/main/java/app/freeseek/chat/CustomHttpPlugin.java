@@ -17,6 +17,8 @@ import java.util.concurrent.*;
 })
 public class CustomHttpPlugin extends Plugin {
     private static final long RESPONSE_LIMIT = 64L * 1024 * 1024;
+    private static final int STREAM_IDLE_MS = 120_000;
+    private static final int LONG_RESPONSE_IDLE_MS = 300_000;
     private final ExecutorService io = Executors.newFixedThreadPool(4);
     private final ConcurrentHashMap<String, Transfer> transfers = new ConcurrentHashMap<>();
     private static class Transfer {
@@ -66,6 +68,9 @@ public class CustomHttpPlugin extends Plugin {
             long received = 0;
             long lastByteAt = 0;
             String stage = "headers";
+            int readTimeoutMs = Boolean.TRUE.equals(call.getBoolean("waitForJson", false))
+                || Boolean.TRUE.equals(call.getBoolean("extendedStreamIdle", false))
+                ? LONG_RESPONSE_IDLE_MS : STREAM_IDLE_MS;
             try {
                 URL url = new URL(call.getString("url", ""));
                 if ((!url.getProtocol().equals("https") && !url.getProtocol().equals("http")) || url.getUserInfo() != null || url.getRef() != null) {
@@ -84,7 +89,8 @@ public class CustomHttpPlugin extends Plugin {
                 HttpURLConnection connection = (HttpURLConnection) url.openConnection();
                 transfer.connection = connection;
                 connection.setRequestMethod(method); connection.setInstanceFollowRedirects(false);
-                connection.setConnectTimeout(20000); connection.setReadTimeout(120000);
+                connection.setConnectTimeout(20000);
+                connection.setReadTimeout(readTimeoutMs);
                 connection.setUseCaches(false); connection.setRequestProperty("Accept-Encoding", "identity");
                 JSObject headers = call.getObject("headers", new JSObject());
                 for (Iterator<String> keys = headers.keys(); keys.hasNext();) {
@@ -110,8 +116,11 @@ public class CustomHttpPlugin extends Plugin {
                 result.put("contentType", connection.getContentType() == null ? "" : connection.getContentType());
                 String mcp = connection.getHeaderField("Mcp-Session-Id");
                 if (mcp != null && mcp.matches("[!-~]{1,256}")) result.put("mcpSessionId", mcp);
+                String retryAfter = connection.getHeaderField("Retry-After");
+                if (retryAfter != null && retryAfter.matches("[ -~]{1,96}")) result.put("retryAfter", retryAfter);
                 call.resolve(result); started = true;
-                JSObject meta = new JSObject().put("status", status).put("method", method).put("requestId", requestId);
+                JSObject meta = new JSObject().put("status", status).put("method", method)
+                    .put("requestId", requestId).put("readTimeoutMs", readTimeoutMs);
                 DiagnosticsLog.record(getContext(), "api", "custom.response", meta);
                 stage = "response-body";
                 InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
@@ -149,6 +158,7 @@ public class CustomHttpPlugin extends Plugin {
                     : "response-limit".equals(stage) ? "RESPONSE_TOO_LARGE" : "NETWORK_ERROR";
                 JSObject meta = new JSObject().put("requestId", requestId)
                     .put("stage", stage).put("receivedBytes", received).put("code", code)
+                    .put("readTimeoutMs", readTimeoutMs)
                     .put("exception", error.getClass().getName()).put("appVisible", TaskNotifications.appVisible)
                     .put("pendingBytes", transfer.buffer.pendingBytes()).put("spooledBytes", transfer.buffer.spooledBytes());
                 if (lastByteAt != 0) meta.put("lastByteAgeMs", SystemClock.elapsedRealtime() - lastByteAt);

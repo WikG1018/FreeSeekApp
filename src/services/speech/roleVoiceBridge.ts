@@ -35,7 +35,7 @@ export const roleVoicePromptFor = (
 
 export const roleVoiceReplyText = (reply: Pick<AssistantMessage, 'blocks'>): string =>
   (reply.blocks ?? [])
-    .flatMap((block) => (block.type === 'text' && !block.isTemplate ? [block.text] : []))
+    .flatMap((block) => (block.type === 'text' && !block.isTemplate && !block.deliveryUnverified ? [block.text] : []))
     .join('')
 
 /** Capture the cast and service for this version. Later deltas may introduce new speakers. */

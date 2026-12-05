@@ -38,11 +38,11 @@ const testFolder = async (t) => {
   return { folder, updates }
 }
 
-const fixture = (folder, serve) => {
+const fixture = (folder, serve, install = {}) => {
   const handlers = new Map()
   const sender = { mainFrame: {}, isDestroyed: () => false, send: () => {} }
   const electron = {
-    app: { getPath: () => folder, getVersion: () => '3.1.16' },
+    app: { getPath: () => folder, getVersion: () => '3.1.16', quit: install.quit },
     ipcMain: { handle: (topic, handler) => handlers.set(topic, handler) },
     net: {
       fetch: async (url) => {
@@ -66,8 +66,13 @@ const fixture = (folder, serve) => {
           headers[key] = value
         }
         request.abort = () => request.emit('close')
-        request.end = () => {
-          const { status, body, range } = serve(url, headers.Range)
+        const deliver = (address) => {
+          const { status, body, range, redirect } = serve(address, headers.Range)
+          if (redirect) {
+            request.followRedirect = () => deliver(redirect)
+            queueMicrotask(() => request.emit('redirect', status, 'GET', redirect))
+            return
+          }
           const incoming = Readable.from([body])
           incoming.statusCode = status
           incoming.headers = {
@@ -78,6 +83,7 @@ const fixture = (folder, serve) => {
           incoming.on('close', () => request.emit('close'))
           queueMicrotask(() => request.emit('response', incoming))
         }
+        request.end = () => deliver(url)
         return request
       },
     },
@@ -87,7 +93,9 @@ const fixture = (folder, serve) => {
   const load = Module._load
   try {
     Module._load = function (id, ...args) {
-      return id === 'electron' ? electron : load.call(this, id, ...args)
+      if (id === 'electron') return electron
+      if (id === 'node:child_process' && install.spawn) return { spawn: install.spawn }
+      return load.call(this, id, ...args)
     }
     require(updater).registerWindowsUpdates(() => true)
   } finally {
@@ -147,4 +155,48 @@ test('Windows never appends an ignored or mismatched range and rejects a bad com
     /verification failed/
   )
   assert.deepEqual(await readdir(updates), [])
+})
+
+test('Windows probes a verified mirror and rejects a redirect outside the release hosts', async (t) => {
+  const { folder } = await testFolder(t)
+  let destination = 'https://release-assets.githubusercontent.com/fixture'
+  const requested = []
+  const invoke = fixture(folder, (url, range) => {
+    requested.push(url)
+    assert.equal(range, 'bytes=10-' + (payload.length - 1))
+    if (url === mirror) return { status: 302, redirect: destination }
+    assert.equal(url, destination)
+    return { status: 206, body: tail, range: rangeHeader }
+  })
+  await invoke('get', { url: metadata })
+  assert.equal((await invoke('probe', { ...check, url: mirror, offset: prefix })).supportsRange, true)
+  assert.deepEqual(requested, [mirror, destination])
+  destination = 'https://other.example/fixture'
+  await assert.rejects(invoke('probe', { ...check, url: mirror, offset: prefix }), /redirect refused/)
+  assert.deepEqual(requested.slice(2), [mirror])
+})
+
+test('Windows only hands the verified installer to the system', async (t) => {
+  const { folder, updates } = await testFolder(t)
+  const activated = []
+  const invoke = fixture(folder, () => { throw new Error('Unexpected download') }, {
+    quit: () => activated.push('quit'),
+    spawn: (exe, args, options) => {
+      const child = new EventEmitter()
+      child.unref = () => activated.push('unref')
+      activated.push([exe, args, options])
+      queueMicrotask(() => child.emit('spawn'))
+      return child
+    },
+  })
+  const target = path.join(updates, name)
+  await writeFile(target, Buffer.alloc(payload.length))
+  assert.equal((await invoke('install', { ...check, path: target })).installed, false)
+  assert.deepEqual(activated, [])
+  await writeFile(target, payload)
+  assert.equal((await invoke('install', { ...check, path: target + '.other' })).installed, false)
+  assert.equal((await invoke('install', { ...check, path: target })).installed, true)
+  assert.deepEqual(activated, [[target, [], { detached: true, stdio: 'ignore', shell: false }], 'unref'])
+  await new Promise((resolve) => setTimeout(resolve, 140))
+  assert.equal(activated.at(-1), 'quit')
 })

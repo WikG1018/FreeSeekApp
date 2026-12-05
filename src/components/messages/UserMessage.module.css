@@ -62,7 +62,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 28px;
+  min-height: 28px;
   margin-top: 6px;
 }
 
@@ -71,7 +71,7 @@
   align-items: center;
   gap: 10px;
   opacity: 0;
-  transition: opacity var(--ds-transition-duration) var(--ds-ease-in-out);
+  transition: opacity var(--fs-duration-base) var(--fs-ease-out);
 
   &:focus-within {
     opacity: 1;
@@ -79,8 +79,16 @@
 }
 
 /* 触屏没有 hover：操作按钮常显，否则历史消息无法编辑 */
-@media not all and (min-width: 768px) {
+@media (max-width: 767px), (pointer: coarse) {
+  .bottom {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0 6px;
+    margin-top: 2px;
+  }
+
   .actions {
+    gap: 2px;
     opacity: 1;
   }
 }

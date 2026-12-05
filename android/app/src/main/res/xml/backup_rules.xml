@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Backup only the appearance preference. The WebView profile contains chats and API keys. -->
+    <include domain="sharedpref" path="freeseek-appearance.xml" />
+</full-backup-content>

@@ -76,7 +76,7 @@
 
 .ds-markdown a:not(.ds-a) {
   color: var(--fs-brand-ink);
-  transition: box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
+  transition: box-shadow var(--fs-duration-base) var(--fs-ease-out);
   position: relative;
   text-decoration: none;
   border-left: 3px solid rgba(255 255 255 / 0);
@@ -187,6 +187,7 @@
   margin: 16px 0;
   font-family: var(--ds-font-family-code);
   overflow: auto;
+  overscroll-behavior-x: contain;
 }
 
 .ds-markdown code {
@@ -224,6 +225,7 @@
   display: block;
   text-align: center;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   overflow-y: hidden;
   max-width: 100%;
   padding: 4px;
@@ -352,6 +354,7 @@
 
 .markdown-table-wrapper {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
 .md-code-block-switch {

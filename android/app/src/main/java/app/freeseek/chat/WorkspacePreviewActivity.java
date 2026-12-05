@@ -6,6 +6,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ResultReceiver;
 import android.view.Gravity;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
@@ -32,24 +33,38 @@ import java.util.Map;
 /** A separate process and origin with no Capacitor bridge or network routes. */
 public final class WorkspacePreviewActivity extends Activity {
     private static final String HOST = "freeseek-preview.invalid";
+    static final String PAGE_POLICY = "default-src 'none'; script-src 'self' 'unsafe-inline'; "
+        + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; "
+        + "worker-src 'none'; form-action 'none'; base-uri 'none'";
     private static boolean storageConfigured;
+    static boolean showing;
+    static final int FRAME_DRAWN = 1;
+    static final int LOAD_FAILED = 2;
+    private boolean frameReady;
+    private boolean failureReported;
+    private final long openedAt = android.os.SystemClock.elapsedRealtime();
+    private ResultReceiver feedback;
     private File root;
     private WebView page;
 
+    static void configureStorage() {
+        if (!storageConfigured && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WebView.setDataDirectorySuffix("workbench-preview");
+            storageConfigured = true;
+        }
+    }
+    @Override protected void onStart() { super.onStart(); showing = true; }
+    @Override protected void onStop() { showing = false; super.onStop(); }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        feedback = getIntent().getParcelableExtra("feedback");
         String id = getIntent().getStringExtra("id");
         String entry = getIntent().getStringExtra("entry");
         if (!WorkspaceFilesPlugin.token(id) || !WorkspaceFilesPlugin.safePath(entry)) { finish(); return; }
         root = new File(new File(getCacheDir(), "project-stage"), id + ".preview");
         if (!new File(root, entry).isFile()) { finish(); return; }
-        if (!storageConfigured) {
-            storageConfigured = true;
-            // setDataDirectorySuffix 是 API 28 才有的；低版本没有数据目录隔离这个能力，直接跳过。
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                WebView.setDataDirectorySuffix("workbench-preview");
-            }
-        }
+        configureStorage();
         boolean dark = getIntent().getBooleanExtra("dark", false);
         int background = dark ? 0xff1c1e22 : Color.WHITE;
         int foreground = dark ? 0xfff4f6fb : 0xff171a20;
@@ -89,6 +104,7 @@ public final class WorkspacePreviewActivity extends Activity {
         TextView status = new TextView(this);
         status.setText(getIntent().getStringExtra("loading"));
         status.setTextColor(foreground);
+        status.setBackgroundColor(background);
         status.setTextSize(14);
         status.setGravity(Gravity.CENTER);
         viewport.addView(status, new FrameLayout.LayoutParams(-1, -1));
@@ -106,16 +122,26 @@ public final class WorkspacePreviewActivity extends Activity {
             try {
                 render(viewport, status, id, entry, background);
             } catch (RuntimeException error) {
-                DiagnosticsLog.error(this, "app", "workspace.preview-failed", error);
-                showFailure(viewport, status);
+                showFailure(viewport, status, "initialize");
             }
         }));
     }
 
     private void render(FrameLayout viewport, TextView status, String id, String entry, int background) {
-        page = new WebView(this);
+        page = new WebView(this) {
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                if (frameReady) {
+                    frameReady = false;
+                    postOnAnimation(() -> {
+                        if (page != this || status.getVisibility() != android.view.View.VISIBLE) return;
+                        status.setVisibility(android.view.View.GONE);
+                        reportFrame(FRAME_DRAWN, "draw");
+                    });
+                }
+            }
+        };
         page.setBackgroundColor(background);
-        page.setAlpha(0f);
         page.setOverScrollMode(android.view.View.OVER_SCROLL_NEVER);
         WebSettings settings = page.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -132,6 +158,7 @@ public final class WorkspacePreviewActivity extends Activity {
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) {
                     failed = true;
+                    reportFrame(LOAD_FAILED, "load");
                     status.setText(getIntent().getStringExtra("failed"));
                 }
             }
@@ -140,21 +167,15 @@ public final class WorkspacePreviewActivity extends Activity {
                     view.postVisualStateCallback(0, new WebView.VisualStateCallback() {
                         @Override public void onComplete(long request) {
                             if (failed || isFinishing() || page != view) return;
-                            status.setVisibility(android.view.View.GONE);
-                            // areAnimatorsEnabled 是 API 26 才有的；更低的版本按系统默认开启动画处理。
-                            boolean animate = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
-                                    || android.animation.ValueAnimator.areAnimatorsEnabled();
-                            if (animate) {
-                                view.animate().alpha(1f).setDuration(145).start();
-                            } else {
-                                view.setAlpha(1f);
-                            }
+                            // Keep the loading surface visible until the committed frame has drawn.
+                            frameReady = true;
+                            view.postInvalidateOnAnimation();
                         }
                     });
                 }
             }
             @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-                if (page == view) showFailure(viewport, status);
+                if (page == view) showFailure(viewport, status, "renderer");
                 return true;
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -172,11 +193,9 @@ public final class WorkspacePreviewActivity extends Activity {
                     }
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Cache-Control", "no-store");
-                    headers.put("Content-Security-Policy",
-                            "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-                            + "img-src 'self' data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'");
+                    headers.put("Content-Security-Policy", PAGE_POLICY);
                     String lower = path.toLowerCase(Locale.ROOT);
-                    String type = lower.endsWith(".html") ? "text/html"
+                    String type = lower.endsWith(".html") || lower.endsWith(".htm") ? "text/html"
                             : lower.endsWith(".css") ? "text/css"
                             : lower.endsWith(".mjs") || lower.endsWith(".js") ? "application/javascript"
                             : lower.endsWith(".svg") ? "image/svg+xml" : "text/plain";
@@ -195,6 +214,7 @@ public final class WorkspacePreviewActivity extends Activity {
             page.setWebViewRenderProcessClient(new android.webkit.WebViewRenderProcessClient() {
                 @Override public void onRenderProcessUnresponsive(WebView view, android.webkit.WebViewRenderProcess process) {
                     if (process != null) process.terminate();
+                    reportFrame(LOAD_FAILED, "unresponsive");
                     status.setVisibility(android.view.View.VISIBLE);
                     status.setText(getIntent().getStringExtra("failed"));
                 }
@@ -209,12 +229,22 @@ public final class WorkspacePreviewActivity extends Activity {
         viewport.postDelayed(() -> {
             if (page == loading && !isFinishing() && !isDestroyed()
                     && status.getVisibility() == android.view.View.VISIBLE) {
-                showFailure(viewport, status);
+                showFailure(viewport, status, "timeout");
             }
         }, 12_000);
     }
 
-    private void showFailure(FrameLayout viewport, TextView status) {
+    private void reportFrame(int outcome, String stage) {
+        if (feedback == null || (outcome == LOAD_FAILED && failureReported)) return;
+        if (outcome == LOAD_FAILED) failureReported = true;
+        Bundle data = new Bundle();
+        data.putString("stage", stage);
+        data.putLong("elapsedMs", android.os.SystemClock.elapsedRealtime() - openedAt);
+        feedback.send(outcome, data);
+    }
+
+    private void showFailure(FrameLayout viewport, TextView status, String stage) {
+        reportFrame(LOAD_FAILED, stage);
         if (page != null) {
             viewport.removeView(page);
             page.destroy();

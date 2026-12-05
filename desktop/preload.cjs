@@ -32,12 +32,23 @@ contextBridge.exposeInMainWorld('freeseekPublicWeb', {
   cancel: (options) => ipcRenderer.invoke('freeseek:task-web:cancel', options),
 })
 
-contextBridge.exposeInMainWorld(
-  'freeseekAgentGoals',
-  Object.fromEntries(
-    ['permission', 'start', 'snapshot', 'control', 'file', 'forget'].map((method) => [
-      method,
-      (args) => ipcRenderer.invoke('freeseek:goal:' + method, args),
-    ])
+contextBridge.exposeInMainWorld('freeseekDesktopMenu', {
+  setLocale: (locale) => ipcRenderer.send('freeseek:desktop-menu-locale', locale),
+  subscribe: (receive) => {
+    const listener = (_event, command) => receive(command)
+    ipcRenderer.on('freeseek:desktop-command', listener)
+    return () => ipcRenderer.removeListener('freeseek:desktop-command', listener)
+  },
+})
+
+if (process.argv.includes('--freeseek-goal-smoke')) {
+  contextBridge.exposeInMainWorld(
+    'freeseekAgentGoals',
+    Object.fromEntries(
+      ['permission', 'start', 'snapshot', 'control', 'file', 'forget'].map((method) => [
+        method,
+        (args) => ipcRenderer.invoke('freeseek:goal:' + method, args),
+      ])
+    )
   )
-)
+}

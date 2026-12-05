@@ -137,7 +137,7 @@
   height: 100%;
   border-radius: inherit;
   background: var(--fs-accent-text);
-  transition: width var(--fs-duration-base) var(--fs-ease-out);
+  transition: width var(--fs-duration-base) linear;
 }
 
 .note,

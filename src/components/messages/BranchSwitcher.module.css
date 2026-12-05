@@ -2,7 +2,7 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 28px;
+  min-height: 28px;
 }
 
 .previous svg {

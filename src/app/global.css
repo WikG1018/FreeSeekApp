@@ -10,6 +10,7 @@
 
   /* 动效：统一时长与曲线，界面只引用这些 token */
   --fs-duration-fast: 120ms;
+  --fs-duration-quick: 140ms;
   --fs-duration-base: 200ms;
   --fs-duration-slow: 280ms;
   --fs-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -119,6 +120,15 @@ option {
   height: calc(100% / var(--fs-ui-scale, 1));
   transform: scale(var(--fs-ui-scale, 1));
   transform-origin: top left;
+}
+
+:root {
+  --fs-overlay-scale: 1;
+}
+@supports (zoom: 1) {
+  :root {
+    --fs-overlay-scale: var(--fs-ui-scale, 1);
+  }
 }
 
 body.dark {

@@ -37,7 +37,8 @@ export const runCompressionStorageCases = async (run) => {
       const changes = []
       const put = IDBObjectStore.prototype.put
       IDBObjectStore.prototype.put = function (value, ...options) {
-        changes.push(this.name)
+        // Screen time persists on its own schedule in a separate database.
+        if (this.transaction.db.name === 'freeseek') changes.push(this.name)
         return put.call(this, value, ...options)
       }
       let otherWindowConflict

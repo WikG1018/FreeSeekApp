@@ -19,7 +19,6 @@ import { beginDiagnosticOperation, diagnosticError, logEvent } from '../diagnost
 import type { ImportProgress } from './history/readJson.js'
 import type { ArchivePartial } from './history/importArchive.js'
 import { BackupError } from './history/errors.js'
-import { discardImportedWorkspaces } from '../tasks/workspaces.js'
 import { checkDiskOriginal } from './historyFiles.js'
 import { canSaveHistoryArchive, saveBackup, saveHistoryArchive } from '../saveBackup.js'
 
@@ -74,8 +73,9 @@ const planHistory = async <Original extends { size: number; type: string }>(
   loadFile: (id: string) => Promise<Original | undefined>,
   sessionId?: string
 ) => {
-  const pending = new Map(unsavedChatSnapshot().sessions.map((session) => [session.id, session]))
-  const { ready, sessions: summaries, sessionCache, streaming } = useChatStore.getState()
+  const { sessions: unsaved, originals } = unsavedChatSnapshot()
+  const pending = new Map(unsaved.map((session) => [session.id, session]))
+  const { ready, sessionCache, streaming } = useChatStore.getState()
   if (!ready) {
     throw new BackupError('sessionListLoadFailed')
   }
@@ -84,7 +84,12 @@ const planHistory = async <Original extends { size: number; type: string }>(
       pending.set(id, sessionCache[id])
     }
   }
-  const sessions = sessionId ? summaries.filter(({ id }) => id === sessionId) : summaries
+  // Read membership from the committed store, including chats saved in another window.
+  const ids = await db.historyExportIds()
+  for (const id of pending.keys()) {
+    ids.add(id)
+  }
+  const sessions = sessionId ? (ids.has(sessionId) ? [sessionId] : []) : [...ids]
   if (sessionId && sessions.length === 0) {
     throw new BackupError('sessionBackupUnavailable')
   }
@@ -101,7 +106,7 @@ const planHistory = async <Original extends { size: number; type: string }>(
       return undefined
     }
     try {
-      const original = await loadFile(id)
+      const original = originals.get(id) ?? await loadFile(id)
       if (original) {
         return original
       }
@@ -112,7 +117,7 @@ const planHistory = async <Original extends { size: number; type: string }>(
     return undefined
   }
   async function* readSessions(): AsyncGenerator<Session> {
-    for (const { id } of sessions) {
+    for (const id of sessions) {
       try {
         // An idle tab may still show an older revision saved by another window.
         const session = pending.get(id) ?? (await db.loadSession(id))
@@ -139,7 +144,7 @@ const planHistory = async <Original extends { size: number; type: string }>(
           }
         : undefined,
     skipSession,
-    sessionId !== undefined
+    { conversationOnly: sessionId !== undefined }
   )
   if (skipped && skipped === sessions.length) {
     // 一条都没读到：与其给用户一个空备份，不如明确报错。
@@ -238,7 +243,8 @@ export const exportRecoveryHistory = () =>
 export const importHistory = (
   file: File,
   onProgress?: ImportProgress,
-  choose?: (preview: HistoryImportPreview) => Promise<ReadonlySet<string> | null>
+  choose?: (preview: HistoryImportPreview) => Promise<ReadonlySet<string> | null>,
+  discardLegacyStaging = false
 ): Promise<HistoryImportResult | null> =>
   enqueueBackup(
     'import',
@@ -276,19 +282,13 @@ export const importHistory = (
           }
           return new Set<string>()
         },
-        () => discardImportedWorkspaces(settings?.importedWorkspaces ?? [])
+        db.reconcileHistoryWorkspaces,
+        undefined,
+        { discardLegacyStaging, importedWorkspaces: () => settings?.workspacesBySession }
       )
       if (!result) {
         logEvent('backup', 'import.merge-cancelled')
         return null
-      }
-      if (settings?.importedWorkspaces?.length) {
-        const used = new Set(
-          result.imported.flatMap(({ id }) => settings?.workspacesBySession?.get(id) ?? [])
-        )
-        await discardImportedWorkspaces(
-          settings.importedWorkspaces.filter((id) => !used.has(id))
-        ).catch(db.reportStorageError('discard unselected imported projects'))
       }
       if (result.previousSessionCount === 0 && result.added > 0) {
         restoreNativeSettings(settings)

@@ -270,6 +270,11 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
     state.baseline = state.points.size ? { ...contactFrame(state.points), view: state.view } : null
     if (!state.points.size) {
       event.currentTarget.removeAttribute('data-dragging')
+      // Some WebViews suppress the synthetic click after a multi-touch gesture.
+      // Complete later taps directly from their pointer event.
+      if (event.type === 'pointerup' && event.pointerType === 'touch' && !state.moved) {
+        close()
+      }
     }
   }
 

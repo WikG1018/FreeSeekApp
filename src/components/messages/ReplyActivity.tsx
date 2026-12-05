@@ -46,25 +46,16 @@ export const useReplyQuiet = (message: AssistantMessage, phase: TranslationKey, 
 export const ReplyActivity = ({
   message,
   view,
-  transcriptTail = false,
 }: {
   message: AssistantMessage
   view: ReplyView
-  transcriptTail?: boolean
 }) => {
   const t = useTranslate()
   const phase = replyActivityPhase(message, view)
   const quiet = useReplyQuiet(message, phase)
-  const alreadyShown =
-    transcriptTail &&
-    ((phase === 'agentThinkingActive' && !message.nativeActivity) ||
-      message.task?.steps.some(({ status }) => status === 'working'))
-  if (alreadyShown && !quiet) {
-    return null
-  }
   return (
     <span className={styles.activity} data-testid="reply-activity" data-phase={phase}>
-      {!alreadyShown && phase !== 'replyActivityAnswer' && (
+      {phase !== 'replyActivityAnswer' && (
         <span className={styles.activityDots} aria-hidden="true">
           <i />
           <i />
@@ -72,7 +63,7 @@ export const ReplyActivity = ({
         </span>
       )}
       <span role="status">
-        {!alreadyShown && <span>{t(phase)}</span>}
+        <span>{t(phase)}</span>
         {quiet > 0 && (
           <small className={styles.activityWait}>
             {t('replyActivityQuiet', { seconds: quiet })}

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { showToast } from '../../components/base/toastState.js'
+import { openSettings } from '../../components/settings/settingsDialogState.js'
 import { historyVaultAvailable } from './historyVaultNative.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
@@ -9,6 +10,7 @@ import {
   type ChatModel,
   type CreateMessageRequest,
   type MessageParam,
+  type UserContentPart,
   type WebSearchToolResultBlock,
   MessageUsage,
 } from '../api/types.js'
@@ -24,6 +26,7 @@ import {
   describeUploadError,
   uploadAttachment,
   useUploads,
+  localPdfRef,
   markAttachmentInvalid,
 } from '../attachments.js'
 import { thirdPartySearchKey, useSettings } from '../settings.js'
@@ -35,7 +38,7 @@ import { createBranchSnapshot } from './forkConversation.js'
 import * as db from './db.js'
 import { allSessionMessages, mapSessionMessages, sessionOriginalIds } from './sessionData.js'
 import { sumMessageUsage, usageEntries } from './usage.js'
-import { contextReplyWasRejected } from './describe.js'
+import { contextReplyWasRejected, previousOfficialTurnLimit } from './describe.js'
 import { abortReason } from '../../utils/abort.js'
 import { mergeInheritedRoles, sessionRoles, storedSessionRoles } from '../speech/roleTable.js'
 import { MAX_ROLE_ALIASES, MAX_ROLE_SAMPLE_BYTES, roleNameKey, type VoiceRole } from '../speech/roleMarkers.js'
@@ -99,13 +102,19 @@ import { activePersona } from '../personas.js'
 import {
   cleanReplacedHistoryMemory,
   cleanSessionMemory,
+  containsCredential,
   refreshAssistantLibrary,
   useAssistantLibrary,
   type AgentRef,
 } from '../assistants/library.js'
-import { memoryForRequest, searchUsesPrivateMemory } from '../assistants/memory.js'
+import { memoryForRequest } from '../assistants/memory.js'
 import { rememberAutomaticText, scheduleMemoryMaintenance } from '../assistants/automatic.js'
-import { createTaskTools, taskInstructions, type TaskProgress } from '../tasks/tools.js'
+import { createTaskTools, reusableTaskPackages, taskInstructions, type TaskProgress } from '../tasks/tools.js'
+import { expectedDelivery, requestedFiles } from '../tasks/delivery.js'
+import { projectGuidance, taskHandoff } from '../tasks/promptContext.js'
+import { readWorkspaceRules } from '../tasks/workspaces.js'
+import { runtimeInstalls, trackRuntimeInstall } from '../tasks/runtimeInstalls.js'
+import { projectDigest, runtimeInfo } from '../tasks/deviceRuntime.js'
 import { liveReplyActivity } from './activity.js'
 import { agentToolMask, defaultAgentTools } from '../tasks/policy.js'
 import { isWindowsDesktop } from '../api/windowsTransport.js'
@@ -118,7 +127,10 @@ import {
 import {
   beginAgentRun,
   canResumeAgentRun,
+  fileOutputRequired,
+  needsConfirmedRetry,
   isPlanWaitingForUser,
+  recordTaskAnswer,
   planConversation,
   resumesInForeground,
   resumeLimit,
@@ -176,6 +188,8 @@ import {
   settleReply,
   toRequestMessages,
 } from './reply.js'
+import { addGenerationTiming, createReplyOutputMeter } from './replyTiming.js'
+import { localPdfMessages, streamOfficialChat, streamPresetDeepSeekTurn } from './officialTurn.js'
 import {
   toSessionSummary,
   type AssistantMessage,
@@ -349,6 +363,30 @@ const sessionAccess = new Map<string, number>()
 const unsavedSessions = new Set<string>()
 /** 保存失败时保留原件，重试成功后才释放。 */
 const pendingFiles = new Map<string, db.StoredFile[]>()
+type AdmittedDraft = {
+  owner: string | null
+  sessionId: string
+  messageId: string
+  draft: ReturnType<typeof getDraft>
+}
+const admittedDrafts = new Map<string | null, AdmittedDraft>()
+const draftForSave = (sessionId: string) => admittedDrafts.get(sessionId) ?? admittedDrafts.get(null)
+const settleAdmittedDraft = (session: Session, accepted?: AdmittedDraft) => {
+  if (accepted?.sessionId !== session.id || admittedDrafts.get(accepted.owner) !== accepted ||
+    !session.messages.some(({ id }) => id === accepted.messageId)) {
+    return
+  }
+  admittedDrafts.delete(accepted.owner)
+  if (getDraft(accepted.owner) === accepted.draft) {
+    clearSentDraft(accepted.owner)
+  }
+}
+const forgetAdmittedDraft = (sessionId: string) => {
+  admittedDrafts.delete(sessionId)
+  if (admittedDrafts.get(null)?.sessionId === sessionId) {
+    admittedDrafts.delete(null)
+  }
+}
 const deletingSessions = new Set<string>()
 const deletionTasks = new Set<Promise<boolean>>()
 const streamFlushes = new Map<string, () => void>()
@@ -520,6 +558,7 @@ const persist = async (
     }
     const epoch = historyEpoch
     const files = pendingFiles.get(sessionId)
+    const accepted = draftForSave(sessionId)
     let discardProgress = false
     let discardRetained = false
     if (!context && !get().compressing[sessionId] &&
@@ -553,6 +592,7 @@ const persist = async (
         if (pendingFiles.get(sessionId) === files) {
           pendingFiles.delete(sessionId)
         }
+        settleAdmittedDraft(snapshot, accepted)
         const unchanged = getSession(sessionId) === session
         if (context || discardProgress || discardRetained) {
           updateSession(sessionId, (current) => {
@@ -686,6 +726,7 @@ export const keepConflictingChats = () => db.withHistoryReplacement(async (): Pr
     if (current) {
       pendingFiles.delete(id)
       unsavedSessions.delete(id)
+      settleAdmittedDraft(session, draftForSave(id))
     }
     set((state) => {
       return {
@@ -757,6 +798,8 @@ export const bindChatPersistence = () => {
       save()
     } else if (get().ready && get().historyMissing) {
       void resyncSessions()
+    } else {
+      void resumeInstalledTasks()
     }
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -1092,6 +1135,7 @@ export const initChat = (allowEmpty = false): Promise<void> => {
         if (restore) {
           void ensureSessionLoaded(restore)
         }
+        void resumeInstalledTasks()
       }
     } catch (error) {
       if (epoch === historyEpoch) {
@@ -1130,10 +1174,11 @@ export const initChat = (allowEmpty = false): Promise<void> => {
               }
               logEvent('storage', 'history.auto-restore-started')
               const result = await restoreHistoryVault({ automatic: true })
-              if (result && result.sessions > 0) {
+              if (result && (result.sessions > 0 || result.skipped)) {
                 showToast({
-                  key: result.missing > 0 ? 'historyVaultAutoRestoredPartial' : 'historyVaultAutoRestored',
-                  params: { count: result.sessions, missing: result.missing },
+                  key: result.skipped ? 'historyVaultAutoRestoredSkipped'
+                    : result.missing > 0 ? 'historyVaultAutoRestoredPartial' : 'historyVaultAutoRestored',
+                  params: { count: result.sessions, missing: result.missing, skipped: result.skipped ?? 0 },
                 })
               }
             })
@@ -1306,6 +1351,7 @@ export const replaceHistory = (
         previousSelection: Boolean(readActiveSession()),
         forReplacement: true,
       })
+      await db.reconcileHistoryWorkspaces()
       await db.clearStaging()
       let summaries: SessionSummary[]
       try {
@@ -1342,6 +1388,7 @@ export const replaceHistory = (
       sessionAccess.clear()
       unsavedSessions.clear()
       pendingFiles.clear()
+      admittedDrafts.clear()
       clearAllDrafts()
       set({
         ready: true,
@@ -1382,7 +1429,11 @@ export const mergeHistory = (
   choose: (preview: db.HistoryImportPreview) => Promise<ReadonlySet<string> | null>,
   rollback: () => Promise<void>,
   repairs?: ReadonlyMap<string, string | null>,
-  { onlyAfterLoss = false } = {}
+  { onlyAfterLoss = false, discardLegacyStaging = false, importedWorkspaces }: {
+    onlyAfterLoss?: boolean
+    discardLegacyStaging?: boolean
+    importedWorkspaces?: () => ReadonlyMap<string, readonly string[]> | undefined
+  } = {}
 ) =>
   db.withHistoryReplacement(async () => {
     await initTask
@@ -1410,7 +1461,7 @@ export const mergeHistory = (
         logEvent('storage', 'history.auto-restore-skipped')
         return null
       }
-      const reserved = await db.prepareHistoryMerge()
+      const reserved = await db.prepareHistoryMerge(discardLegacyStaging)
       const discard = async () => {
         await db.clearStaging().catch(db.reportStorageError('clear unfinished history merge'))
         await rollback().catch(db.reportStorageError('clear unfinished project restore'))
@@ -1432,7 +1483,7 @@ export const mergeHistory = (
             throw new BackupError('backupConversationBusy')
           }
         }
-        result = await db.commitHistoryMerge(preview, useBackup, repairs)
+        result = await db.commitHistoryMerge(preview, useBackup, repairs, importedWorkspaces?.())
       } catch (error) {
         await discard()
         throw error
@@ -1916,6 +1967,7 @@ const removeSessionData = async (id: string, deleteLinkedMemory: boolean): Promi
     sessionAccess.delete(id)
     unsavedSessions.delete(id)
     pendingFiles.delete(id)
+    forgetAdmittedDraft(id)
     clearDraft(id)
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== id),
@@ -2129,7 +2181,7 @@ const beginPendingAdmission = (
 
 const resolvePendingConnection = (item: PendingSend) => {
   const connection = resolveConnection(item.connection, item.model)
-  if (!('profile' in connection ? connection.profile.apiKey : connection.apiKey)) {
+  if (connection.kind === 'deepseek' && !connection.apiKey) {
     throw new ProviderConfigError('missing')
   }
   return connection
@@ -2375,6 +2427,14 @@ const submitMessage = (
     return false
   }
   const draft = getDraft(targetSessionId)
+  const accepted = admittedDrafts.get(targetSessionId)
+  if (!queued && accepted?.draft === draft) {
+    if (getSession(accepted.sessionId)?.messages.some(({ id }) => id === accepted.messageId)) {
+      void retrySaveSessions()
+      return false
+    }
+    admittedDrafts.delete(targetSessionId)
+  }
   const currentSession = targetSessionId === null ? undefined : getSession(targetSessionId)
   const selectedAgent = isWindowsDesktop()
     ? undefined
@@ -2410,6 +2470,26 @@ const submitMessage = (
   if (taskMode && prepared.files.length && !useSettings.getState().agentTools.attachment) {
     showToast({ key: 'agentAttachmentToolDisabled' })
     return false
+  }
+  if (taskMode && currentSession && !queued && !queueing && !goal && !prepared.files.length &&
+      /^(?:请)?(?:继续(?:执行|任务)?|接着做|continue|resume|carry on)[。.!！\s]*$/i.test(prepared.text.trim())) {
+    const last = getVisibleMessages(currentSession).at(-1)
+    const run = last?.role === 'assistant' ? last.task?.run : undefined
+    if (last?.role === 'assistant' && run && canResumeAgentRun(run) && (currentSession.agentRunMode ?? 'task') === run.mode) {
+      if (fileOutputRequired(run, useSettings.getState().agentTools.output)) {
+        clearDraft(targetSessionId)
+        openSettings('agentTools', { backToConversation: true })
+        return true
+      }
+      if (needsConfirmedRetry(run) || last.task?.pendingMcp?.submitted ||
+          run.reason === 'connection-changed' || run.reason === 'tools-unavailable' ||
+          !resumeAgentRun(currentSession.id, last.id)) {
+        showToast({ key: 'agentContinueFromReply' })
+        return false
+      }
+      clearDraft(targetSessionId)
+      return true
+    }
   }
   const plan =
     taskMode && currentSession ? planConversation(getVisibleMessages(currentSession)) : undefined
@@ -2528,6 +2608,7 @@ const submitMessage = (
     beginPendingAdmission(current, history, question, reply, queued)
     return true
   }
+  admittedDrafts.set(targetSessionId, { owner: targetSessionId, sessionId, messageId: question.id, draft })
   updateSession(sessionId, (session) => ({
     ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
     updatedAt: now,
@@ -2541,9 +2622,6 @@ const submitMessage = (
   const beforeRequest = persist(sessionId).then((saved) => {
     if (!saved && taskMode) {
       throw new Error('Agent checkpoint could not be saved')
-    }
-    if (saved && getDraft(targetSessionId) === draft) {
-      clearSentDraft(targetSessionId)
     }
     if (saved) {
       captureMemory(current.id, question, history.filter(({ role }) => role === 'user').length + 1)
@@ -2730,6 +2808,10 @@ const applyGoalSnapshot = async (
     status,
     blocks,
     nativeActivity: snapshot.run.status === 'running' ? snapshot.activity : undefined,
+    timing: {
+      elapsedMs: (snapshot.run.elapsedBeforeResume ?? 0) + snapshot.run.elapsedMs,
+      generation: snapshot.generation ?? current.timing?.generation,
+    },
     task: {
       ...current.task,
       run: snapshot.run,
@@ -2746,7 +2828,14 @@ const applyGoalSnapshot = async (
         cache_counts: snapshot.usage.cacheCounts,
       },
     }),
-    ...(snapshot.usageEntries?.length && { usageHistory: snapshot.usageEntries }),
+    ...(snapshot.usageEntries?.length && {
+      usageHistory: snapshot.usageEntries.map((entry) => ({
+        ...entry,
+        providerId: entry.providerId ?? current.connection?.providerId,
+        requestedModel: entry.requestedModel ?? current.model ?? undefined,
+      })),
+      responseModel: snapshot.usageEntries.at(-1)?.model ?? current.responseModel,
+    }),
   }
 }
 
@@ -2944,7 +3033,8 @@ const proceedAgentRun = (
   sessionId: string,
   replyId: string,
   revision?: number,
-  options?: AgentResumeOptions
+  options?: AgentResumeOptions,
+  decision?: { id: string; value: string }
 ) => {
   const entry = agentReplyAtTail(sessionId, replyId)
   if (!entry || getStreamController(sessionId)) {
@@ -2952,20 +3042,29 @@ const proceedAgentRun = (
   }
   const { reply, question, history, current } = entry
   const run = reply.task.run
+  if (fileOutputRequired(run, useSettings.getState().agentTools.output)) { return false }
   const approval = revision !== undefined
+  const answers = decision && recordTaskAnswer(run, decision.id, decision.value)
   if (
     approval
       ? run.mode !== 'plan' ||
         run.status !== 'awaiting-review' ||
         run.revision !== revision ||
         !reply.task.plan.length
-      : !canResumeAgentRun(run)
+      : decision ? !answers : !canResumeAgentRun(run)
   ) {
     return false
   }
   const limit = resumeLimit(run, options)
+  if (answers && run.totalRequests >= limit) {
+    updateReply(sessionId, { ...reply, task: { ...reply.task, run: {
+      ...run, answers, pendingQuestion:undefined, status:'blocked', reason:'budget-requests',
+    } } })
+    void persist(sessionId)
+    return true
+  }
   if (
-    ((run.requestInFlight || reply.task.pendingMcp?.submitted) && !options?.retryUnconfirmed) ||
+    ((needsConfirmedRetry(run) || reply.task.pendingMcp?.submitted) && !options?.retryUnconfirmed) ||
     run.totalRequests >= limit ||
     (run.retryAt ?? 0) > Date.now()
   ) {
@@ -2984,6 +3083,7 @@ const proceedAgentRun = (
       model: replacement.model,
       connection: replacement.connection,
       responseModel: undefined,
+      usageHistory: usageEntries(reply).map((entry) => ({ ...entry, providerId: entry.providerId ?? null })),
       reasoning: replacement.reasoning,
       thinking: replacement.thinking,
       search: replacement.search,
@@ -2996,11 +3096,15 @@ const proceedAgentRun = (
     task: {
       ...reply.task,
       warning: undefined,
+      ...(run.reason === 'runtime-interrupted' && reply.task.pendingRuntime && options?.retryUnconfirmed && {
+        pendingRuntime: { ...reply.task.pendingRuntime, id:createId(), submitted:false, installRequested:false },
+      }),
       plan: approval
-        ? reply.task.plan.map((step) => ({ ...step, status: 'todo' }))
+        ? reply.task.plan.map((step, index) => ({ ...step, status: index === 0 ? 'working' : 'todo' }))
         : reply.task.plan,
       run: {
         ...run,
+        ...(answers && { answers, pendingQuestion: undefined, question: undefined }),
         status: planning ? 'planning' : 'running',
         ...(approval && { approvedRevision: run.revision }),
         reason: undefined,
@@ -3040,6 +3144,52 @@ const proceedAgentRun = (
 export const approveAgentPlan = (sessionId: string, replyId: string, revision: number) =>
   proceedAgentRun(sessionId, replyId, revision)
 
+export const answerAgentQuestion = (sessionId: string, replyId: string, id: string, value: string) =>
+  proceedAgentRun(sessionId, replyId, undefined, undefined, { id, value })
+
+export const requestAgentRuntime = async (sessionId: string, replyId: string, wanted: boolean) => {
+  const entry = agentReplyAtTail(sessionId, replyId)
+  const job = entry?.reply.task.pendingRuntime
+  if (!entry || !job || entry.reply.task.run.reason !== 'waiting-runtime') {return false}
+  updateReply(sessionId, { ...entry.reply, task:{ ...entry.reply.task, pendingRuntime:{ ...job, installRequested:wanted } } })
+  const saved = await persist(sessionId)
+  if (saved) {
+    trackRuntimeInstall({sessionId,replyId,runId:entry.reply.task.run.id,jobId:job.id},wanted)
+    if (wanted) { void resumeInstalledTasks() }
+  }
+  return saved
+}
+
+let scanningInstalls = false
+let installCheck: ReturnType<typeof setTimeout> | undefined
+async function resumeInstalledTasks() {
+  if (scanningInstalls || !runtimeInstalls().length || document.hidden || !get().ready || get().historyMissing || get().importingHistory) {return}
+  clearTimeout(installCheck)
+  scanningInstalls = true
+  const epoch = historyEpoch
+  try {
+    if (!(await runtimeInfo()).installed) { return }
+    for (const pointer of [...runtimeInstalls()]) {
+      if (!get().sessions.some(s=>s.id===pointer.sessionId)) {trackRuntimeInstall(pointer,false);continue}
+      await ensureSessionLoaded(pointer.sessionId)
+      if (get().importingHistory || document.hidden || historyEpoch !== epoch) { return }
+      // A failed read leaves the summary available. Retry before discarding its saved install request.
+      if (!getSession(pointer.sessionId)) { continue }
+      const entry=agentReplyAtTail(pointer.sessionId,pointer.replyId)
+      if (entry?.reply.task.run.id!==pointer.runId || entry.reply.task.pendingRuntime?.id!==pointer.jobId ||
+          !entry.reply.task.pendingRuntime.installRequested || entry.reply.task.run.reason!=='waiting-runtime') {
+        trackRuntimeInstall(pointer,false)
+        continue
+      }
+      if (resumeAgentRun(pointer.sessionId,pointer.replyId)) { trackRuntimeInstall(pointer,false) }
+    }
+  } catch { /* Recheck after the installer releases the package. */ }
+  finally {
+    scanningInstalls=false
+    if (!document.hidden && runtimeInstalls().length) { installCheck=setTimeout(()=>void resumeInstalledTasks(),2000) }
+  }
+}
+
 export const resumeAgentRun = (sessionId: string, replyId: string, options?: AgentResumeOptions) =>
   proceedAgentRun(sessionId, replyId, undefined, options)
 
@@ -3067,6 +3217,7 @@ export const endAgentRun = (sessionId: string, replyId: string) => {
     controller.abort()
   } else if (
     canResumeAgentRun(entry.reply.task.run) ||
+    entry.reply.task.run.status === 'awaiting-input' ||
     isPlanWaitingForUser(entry.reply.task.run)
   ) {
     const { reply } = entry
@@ -3080,7 +3231,7 @@ export const endAgentRun = (sessionId: string, replyId: string) => {
         task: {
           ...reply.task,
           warning: undefined,
-          run: { ...reply.task.run, status: 'stopped', reason: 'user' },
+          run: { ...reply.task.run, status: 'stopped', reason: 'user', pendingQuestion: undefined },
         },
       })
       void persist(sessionId)
@@ -4002,7 +4153,8 @@ export const retryContextReply = (
   const question = path[index - 1],
     previous = path[index]
   const local = previous?.role === 'assistant' ? previous.error?.localMessage : undefined
-  const rejected = contextReplyWasRejected(local)
+  const singleTurn = previous?.role === 'assistant' && previousOfficialTurnLimit(previous)
+  const rejected = !singleTurn && contextReplyWasRejected(local)
   const refused = !rejected && local?.key === 'compressionFailedRefused'
   const pause = get().sendQueues.get(id)?.pause
   const stoppedCompression = pause?.replyId === replyId && pause.detail?.key === 'compressionCancelled'
@@ -4010,7 +4162,7 @@ export const retryContextReply = (
     question?.role !== 'user' ||
     previous?.role !== 'assistant' ||
     (previous.status !== 'error' && !(stoppedCompression && previous.status === 'stopped')) ||
-    (!stoppedCompression && !rejected &&
+    (!stoppedCompression && !singleTurn && !rejected &&
       !['compressionSuggested', 'compressionUnavailable'].includes(local?.key ?? '') &&
       !isCompressionFailure(local?.key)) ||
     (mode === 'send' && rejected) ||
@@ -4025,6 +4177,7 @@ export const retryContextReply = (
   const reply: AssistantMessage = {
     ...previous,
     status: 'pending',
+    timing: undefined,
     error: undefined,
     stopReason: undefined,
     stopDetails: undefined,
@@ -4049,7 +4202,7 @@ export const retryContextReply = (
       inherited: session.inherited,
       persona: session.persona,
     },
-    mode === 'compress' && rejected ? 'recover' : mode,
+    singleTurn ? 'send' : mode === 'compress' && rejected ? 'recover' : mode,
     rejection
   )
 }
@@ -4092,11 +4245,11 @@ const saveServerIds = (sessionId: string, serverIds: Map<string, string>) => {
  * 本地也没有原件（导入的文档附件只有元数据）时返回 null，该附件只展示、不进入请求。
  */
 const ensureServerId = async (apiKey: string, file: FileAttachment): Promise<string | null> => {
-  if (file.serverId && !file.serverId.startsWith('local:')) {
+  if (file.serverId && (!file.serverId.startsWith('local:') || file.serverId === localPdfRef(file.id))) {
     return file.serverId
   }
   const task = useUploads.getState().tasks[file.id]
-  if (task?.status === 'done' && !task.serverId.startsWith('local:')) {
+  if (task?.status === 'done' && (!task.serverId.startsWith('local:') || task.serverId === localPdfRef(file.id))) {
     return task.serverId
   }
   if (
@@ -4188,7 +4341,7 @@ const prepareFiles = async (
     for (const [user] of context.toReversed()) {
       for (const file of user.files) {
         if (
-          (!file.serverId || file.serverId.startsWith('local:')) &&
+          (!file.serverId || (file.serverId.startsWith('local:') && file.serverId !== localPdfRef(file.id))) &&
           !serverIds.has(file.id) &&
           !pending.has(file.id) &&
           !omitted.has(file.id)
@@ -4251,7 +4404,7 @@ const collectServerFileIds = (request: Request): Set<string> => {
   const ids = new Set<string>()
   const add = (files: FileAttachment[]) => {
     for (const file of files) {
-      if (file.serverId) {
+      if (file.serverId && !file.serverId.startsWith('local:')) {
         ids.add(file.serverId)
       }
     }
@@ -4325,8 +4478,8 @@ const reuploadInvalidatedFiles = (
   return resetAttachmentServerIds(sessionId, targets).length > 0
 }
 
-/** 报错里的 messages.N.content.M 指向的具体图片 file_id；定位不了返回 null */
-const blamedServerId = (error: unknown, sentMessages: MessageParam[] | null): string | null => {
+/** Locate the exact image named by the server, including a locally rendered PDF page. */
+const blamedImage = (error: unknown, sentMessages: MessageParam[] | null) => {
   if (!(error instanceof Error) || !sentMessages) {
     return null
   }
@@ -4337,9 +4490,7 @@ const blamedServerId = (error: unknown, sentMessages: MessageParam[] | null): st
   const message = sentMessages[Number(match[1])]
   const blocks = message && typeof message.content !== 'string' ? message.content : null
   const block = blocks?.[Number(match[2])]
-  return block && block.type === 'image' && block.source.type === 'file'
-    ? block.source.file_id
-    : null
+  return block?.type === 'image' ? block.source : null
 }
 
 /**
@@ -4354,7 +4505,11 @@ const healUnsupportedImage = (
   sentMessages: MessageParam[] | null,
   heal: { ids: Set<string>; fallback: boolean; omitted: Map<string, FileAttachment> }
 ): boolean => {
-  const id = blamedServerId(error, sentMessages)
+  const blamed = blamedImage(error, sentMessages)
+  if (blamed?.type === 'base64') {
+    return false
+  }
+  const id = blamed?.file_id
   if (id) {
     const session = getSession(sessionId)
     const hit = (session ? allSessionMessages(session) : [])
@@ -4433,7 +4588,7 @@ const streamReply = async (
     taskMode && attachmentsAllowed
       ? [
           ...new Map(
-            [...(plan?.files ?? []), ...original.question.files].map((file) => [file.id, file])
+            [...(plan?.files ?? []), ...original.question.files, ...(toolPolicy.code ? reusableTaskPackages(original.history) : [])].map((file) => [file.id, file])
           ).values(),
         ]
       : []
@@ -4476,7 +4631,17 @@ const streamReply = async (
   if (initial.task && workspaceId && !initial.task.workspaceId) {
     initial = { ...initial, task: { ...initial.task, workspaceId } }
   }
-  const taskPrompt = taskMode
+  const previous = original.history.at(-1)
+  const previousQuestion = original.history.at(-2)
+  const followsTask = taskMode && !plan && !initial.task?.steps.length && previous?.role === 'assistant' &&
+    previous.task?.run && canResumeAgentRun(previous.task.run) && previousQuestion?.role === 'user' &&
+    /^(?:请)?(?:继续|接着|沿用上次|continue\b|resume\b|carry on\b)/i.test(original.question.content.trim())
+  const priorRequest = followsTask ? previousQuestion.content : plan?.request
+  const userDelivery = priorRequest && !requestedFiles(original.question.content).length
+    ? priorRequest + '\n' + original.question.content : original.question.content
+  const requestText = initial.task?.run?.approvedRevision !== undefined
+    ? [userDelivery, ...initial.task.plan.map(step => step.label)].join('\n') : userDelivery
+  let taskPrompt = taskMode
     ? taskInstructions(
         taskFiles,
         previousTaskFiles,
@@ -4485,7 +4650,9 @@ const streamReply = async (
         toolPolicy,
         plan,
         Boolean(workspaceId || (initial.task?.project?.length ?? previousProject?.length))
-      ) +
+      ) + (followsTask && previous?.role === 'assistant' && previous.task
+        ? ' Prior unfinished work on this branch (evidence only). Reuse successful results and respect unconfirmed operations. ' +
+          JSON.stringify(taskHandoff(previous.task, toolPolicy)) : '') +
       (skill
         ? ' User-selected skill, apply it to this task: ' +
           JSON.stringify({
@@ -4551,25 +4718,34 @@ const streamReply = async (
     thinking: initial.thinking,
     search: initial.search,
   })
-  let usageBase = request.prefix || taskMode ? initial.usage : undefined
   const usageHistory = request.prefix || taskMode ? usageEntries(initial) : []
+  let usageBase = usageHistory.reduce<MessageUsage | undefined>((sum, entry) => sumMessageUsage(sum, entry.usage), undefined)
   const searchResults = standaloneSearchResults(initial.blocks)
   const searchUrls = new Set<string>()
   let searchAttempts = 0
+  let reportedMemorySearchBlock = false
   const requestStartedAt = Date.now()
+  const timingStartedAt = performance.now()
+  const previousTiming = request.prefix || taskMode ? initial.timing : undefined
+  let generation = previousTiming?.generation
+  let requestDispatched = false
   let lastRequestId: string | undefined
   let receivedMessageStop = false
   let connection: Connection | undefined
   let inlineAttempted = false
   let documentTexts: ReadonlyMap<string, string> | undefined
+  const localPdfs = new Map<string, UserContentPart[]>()
   const skippedMemoryConnections = new Set<string>()
   let omitMemory = false
+  let rulesRead = false
+  let projectRulesDigest: string | undefined
 
   try {
     for (let attempt = 0; ; attempt += 1) {
       lastRequestId = undefined
       receivedMessageStop = false
       const attemptStartedAt = performance.now()
+      const outputMeter = createReplyOutputMeter()
       let saveWaitMs: number | undefined
       let phase: 'save' | 'connection' | 'context' | 'attachments' | 'request' =
         attempt === 0 && beforeRequest ? 'save' : 'connection'
@@ -4587,6 +4763,19 @@ const streamReply = async (
         }
         phase = 'connection'
         connection ??= resolveConnection(initial.connection, initial.model)
+        if (!rulesRead && taskMode && toolPolicy.code) {
+          const files = workspaceId
+            ? await readWorkspaceRules(workspaceId, '')
+            : initial.task?.project ?? previousProject ?? []
+          controller.signal.throwIfAborted()
+          const rules = projectGuidance(files, '')
+          if (rules.length) {
+            const data = JSON.stringify(rules)
+            taskPrompt += ' Conventions of the selected project, scoped to their directories. More specific files and current project_rules returned by inspection take precedence within that scope. Follow the user’s request and active tool permissions. ' + data
+            projectRulesDigest = globalThis.crypto?.subtle ? await projectDigest(rules.map(rule => ({ path: rule.path, text: rule.text }))) : 'unversioned'
+          }
+          rulesRead = true
+        }
         phase = 'context'
         const officialWebTools =
           connection.kind === 'deepseek' && supportsOfficialChatExtensions(connection.model)
@@ -4645,7 +4834,7 @@ const streamReply = async (
           const recoveryPlan = recovering
             ? planRecoveryCompression(rounds, summary, connection, rejection)
             : undefined
-          const plan = recoveryPlan ?? (pressure?.near && !pressure.currentTooLarge
+          const plan = recoveryPlan ?? (pressure?.near && pressure.limit !== undefined && !pressure.currentTooLarge
               ? planRecoveryCompression(rounds, summary, connection)
               : pressure)
           const skipped = compressionRefusals(
@@ -4715,9 +4904,10 @@ const streamReply = async (
               ) {
                 throw new ApiError('protocol', {
                   key: 'compressionSuggested',
-                  params: !skipped.length && plan.historyEstimate
-                    ? compressionEstimateParams(plan.historyEstimate)
-                    : undefined,
+                  params: {
+                    ...(!skipped.length && plan.historyEstimate && compressionEstimateParams(plan.historyEstimate)),
+                    ...(pressure?.limit === undefined && { unknownLimit: 1 }),
+                  },
                 })
               }
             }
@@ -4806,8 +4996,17 @@ const streamReply = async (
             ...context.flatMap(([question]) => question.files),
           ]
           requestAttachmentCount = files.length
-          if (connection.model === 'deepseek-v4-pro' && files.some((file) => file.isImage)) {
-            throw new ApiError('protocol', { key: 'providerProNoImages' })
+          if (connection.model === 'deepseek-v4-pro') {
+            if (rawPrepared.question.files.some(({ isImage }) => isImage)) {
+              throw new ApiError('protocol', { key: 'providerProNoImages' })
+            }
+            for (const [question] of context) {
+              for (const file of question.files) {
+                if (file.isImage) {
+                  omitted.set(file.id, file)
+                }
+              }
+            }
           }
           if (files.length > 0) {
             phase = 'attachments'
@@ -4865,8 +5064,7 @@ const streamReply = async (
           omitMemory ||
           prepared.prefix ||
           (library.ready && !library.data.enabled) ||
-          getSession(sessionId)?.memoryPaused ||
-          initial.agent?.memory === 'off'
+          getSession(sessionId)?.memoryPaused
             ? 0
             : memoryBudget !== undefined
               ? memoryBudget -
@@ -4878,7 +5076,7 @@ const streamReply = async (
         const memory = await memoryForRequest({
           sessionId,
           connection,
-          scope: initial.agent && { agentId: initial.agent.id, memory: initial.agent.memory },
+          agentId: initial.agent?.id,
           query: rawPrepared.question.content,
           recentQueries: [
             ...(rawPrepared.inherited?.messages.slice(-4) ?? []),
@@ -4906,7 +5104,8 @@ const streamReply = async (
         // the current authorized snapshot, continue with the saved task steps in the app.
         const toolMask = agentToolMask(toolPolicy)
         const sameTools = toolMask === (goal?.toolMask ?? agentToolMask(defaultAgentTools))
-        const reuseNativeMemory = wasNativeGoal && sameMemory && sameTools
+        const sameRules = projectRulesDigest !== 'unversioned' && goal?.projectRulesDigest === projectRulesDigest
+        const reuseNativeMemory = wasNativeGoal && sameMemory && sameTools && sameRules
         if (goal && reply.task) {
           reply = {
             ...reply,
@@ -4915,16 +5114,17 @@ const streamReply = async (
               run: {
                 ...goal,
                 toolMask,
+                projectRulesDigest,
                 ...(wasNativeGoal && !reuseNativeMemory && { background: false }),
               },
             },
           }
         }
         if (goal && wasNativeGoal && !reuseNativeMemory) {
-          logEvent('chat', 'task.host.access-changed', { replyId: goal.id, sameMemory, sameTools })
+          logEvent('chat', 'task.host.access-changed', { replyId: goal.id, sameMemory, sameTools, sameRules })
           if (get().activeId === sessionId) {
             showToast({
-              key: sameTools ? 'agentMemoryResumeForeground' : 'agentToolsResumeForeground',
+              key: !sameRules ? 'agentProjectResumeForeground' : sameTools ? 'agentMemoryResumeForeground' : 'agentToolsResumeForeground',
             })
           }
         }
@@ -4958,8 +5158,20 @@ const streamReply = async (
             searchSettings.proSearchOn ||
             (taskMode && officialWebTools))
         const searchModel = connection.model
-        const search: SearchTool | undefined =
+        const providerId = connection.kind === 'deepseek' ? 'deepseek' : connection.profile.id
+        const offerStandaloneSearch =
           standaloneSearch && !searchResults.length && !searchAttempts && !prepared.prefix
+        // The memory grant covers the model connection. The model could rephrase any note in a query.
+        const blockSearchForMemory = offerStandaloneSearch && Boolean(memoryUse?.references.length)
+        if (blockSearchForMemory && !reportedMemorySearchBlock) {
+          reportedMemorySearchBlock = true
+          logEvent('search', 'assistant.search-blocked', { reason: 'recalled-memory' })
+          if (get().activeId === sessionId) {
+            showToast({ key: 'assistantSearchMemory' })
+          }
+        }
+        const search: SearchTool | undefined =
+          offerStandaloneSearch && !blockSearchForMemory
             ? {
                 unavailable: () => {
                   if (get().activeId === sessionId) {
@@ -4967,11 +5179,11 @@ const streamReply = async (
                   }
                 },
                 execute: async (input, timeoutMs) => {
-                  if (searchUsesPrivateMemory(input.query, memory.notes)) {
+                  if (containsCredential(input.query)) {
                     logEvent(
                       'search',
                       'assistant.search-blocked',
-                      { reason: 'private-context' },
+                      { reason: 'credential' },
                       'warn'
                     )
                     if (get().activeId === sessionId) {
@@ -5040,7 +5252,7 @@ const streamReply = async (
                       standalone_search_requests: 1,
                     }
                     usageBase = sumMessageUsage(usageBase, usage)
-                    usageHistory.push({ createdAt: Date.now(), usage, model: searchModel })
+                    usageHistory.push({ createdAt: Date.now(), usage, model: searchModel, providerId, requestedModel: searchModel })
                     reply = { ...reply, usage: usageBase, usageHistory: [...usageHistory] }
                   }
                   flush()
@@ -5079,9 +5291,15 @@ const streamReply = async (
           prepared.inherited?.messages,
           serverExtensions
         )
-        const messages = documentTexts
+        const referencedMessages = documentTexts
           ? inlineDocuments(originalMessages, documentTexts)
           : originalMessages
+        const messages = connection.kind === 'deepseek' && requestAttachmentCount
+          ? await localPdfMessages(referencedMessages, () => [
+              ...prepared.question.files,
+              ...contextRounds(prepared.history, prepared.inherited).flatMap(([user]) => user.files),
+            ], loadBackupFile, localPdfs, supportsOfficialChatExtensions(connection.model), controller.signal)
+          : referencedMessages
         sentMessages = messages
         if (connection.kind === 'deepseek') {
           documentCount = messages.reduce(
@@ -5119,8 +5337,10 @@ const streamReply = async (
             0
           ),
         })
+        let answerStart = reply.blocks.length
         const task = taskMode
           ? createTaskTools({
+              requestText,
               policy: toolPolicy,
               files: [...taskFiles, ...previousTaskFiles],
               links: taskLinks,
@@ -5186,7 +5406,7 @@ const streamReply = async (
                 } finally {
                   if (usage) {
                     usageBase = sumMessageUsage(usageBase, usage)
-                    usageHistory.push({ createdAt: Date.now(), usage, model: connection.model })
+                    usageHistory.push({ createdAt: Date.now(), usage, model: connection.model, providerId, requestedModel: connection.model })
                     reply = { ...reply, usage: usageBase, usageHistory: [...usageHistory] }
                     flush()
                   }
@@ -5196,6 +5416,12 @@ const streamReply = async (
               signal: controller.signal,
               load: loadBackupFile,
               blockIndex: () => reply.blocks.length,
+              flagUnverifiedAnswer: () => {
+                reply = { ...reply, blocks: reply.blocks.map((block, index) =>
+                  index >= answerStart && block.type === 'text' && !block.isTemplate
+                    ? { ...block, deliveryUnverified: true } : block) }
+                flush()
+              },
               promptBudget:
                 taskPromptBudget === undefined ? undefined : Math.max(1_500, taskPromptBudget),
               commit: () => persist(sessionId),
@@ -5219,6 +5445,17 @@ const streamReply = async (
                   task.artifacts.length > 0 || task.steps.some(({ status }) => status === 'done')
                 flush()
               },
+              saveBatch: async (items, task) => {
+                controller.signal.throwIfAborted()
+                try {
+                  await db.saveFiles(items.map(({file,blob}) => ({id:file.id,blob})))
+                  controller.signal.throwIfAborted()
+                  reply = { ...reply, task }
+                  flush()
+                  receivedContent = true
+                  return persist(sessionId)
+                } catch { return false }
+              },
               save: async (file, blob, task) => {
                 controller.signal.throwIfAborted()
                 try {
@@ -5235,6 +5472,12 @@ const streamReply = async (
             })
           : undefined
         const foregroundRun = reply.task?.run
+        const savedJob = reply.task?.pendingRuntime
+        if (task && savedJob) {
+          const result = await task.execute(savedJob.tool,savedJob.args,25000)
+          if (task.waiting?.()) {break}
+          system += '\n\nOutcome of the saved local operation. Use the existing result and continue: ' + JSON.stringify(result)
+        }
         const pendingMcp = initial.task?.pendingMcp
         if (task && pendingMcp) {
           if (mcp?.endpoint !== pendingMcp.endpoint || !mcp.enabled.includes(pendingMcp.tool)) {
@@ -5266,6 +5509,7 @@ const streamReply = async (
               break
             }
             const result = await task.execute(tool.name, tool.args, 25_000)
+            if (task.waiting?.()) {break}
             task.rememberForegroundResult?.(tool.id, result)
             if (!(await persist(sessionId))) {
               task.limited('storage')
@@ -5349,7 +5593,10 @@ const streamReply = async (
                   run,
                   protocol,
                   body,
+                  providerId,
+                  requestedModel: connection?.model,
                   definitions: task.definitions,
+                  delivery: expectedDelivery(requestText),
                   files,
                   links: taskLinks ?? [],
                   contextBudget: connection && contextLength(connection),
@@ -5359,11 +5606,7 @@ const streamReply = async (
               if (!started) {
                 logEvent('chat', 'task.host.not-started', { runId: run.id, reason }, 'warn')
                 if (reason === 'foreground-required' || reason === 'notification-permission') {
-                  reply = {
-                    ...reply,
-                    task: { ...(reply.task ?? progress), run: { ...run, background: false } },
-                  }
-                  flush()
+                  task.useForeground?.()
                   return false
                 }
                 reply = {
@@ -5454,34 +5697,36 @@ const streamReply = async (
             }
           }
         }
+        const requestConnection = connection
         const events =
-          connection.kind === 'custom'
-            ? streamProviderMessage(
-                connection.profile,
-                connection.model,
-                await prepareProviderMessages(
-                  providerModelParameters(connection.profile, connection.model),
+          requestConnection.kind === 'custom'
+            ? streamPresetDeepSeekTurn({
+                profile: requestConnection.profile,
+                model: requestConnection.model,
+                messages: await prepareProviderMessages(
+                  providerModelParameters(requestConnection.profile, requestConnection.model),
                   prepared,
                   controller.signal,
                   loadBackupFile,
-                  (missingHistoryFiles) =>
+                  (skipped) => {
+                    for (const file of skipped) {
+                      omitted.set(file.id, file)
+                    }
                     logEvent('chat', 'provider.history-attachments-skipped', {
-                      sessionId,
-                      replyId: initial.id,
-                      requestId,
-                      missingHistoryFiles,
+                      sessionId, replyId: initial.id, requestId, count: skipped.length,
                     })
+                  }
                 ),
-                system,
-                controller.signal,
-                initial.reasoning,
-                {
-                  sessionId, search, requestId, managedTools: Boolean(initial.agent), task,
+                system, signal: controller.signal, requestId, sessionId, replyId: initial.id,
+                tools: Boolean(task),
+                send: (parts, text, id) => streamProviderMessage(
+                  requestConnection.profile, requestConnection.model, parts, text, controller.signal, initial.reasoning, {
+                  sessionId, search, requestId: id, managedTools: Boolean(initial.agent), task,
                   retryInitialRequest: !initial.agent && !taskMode,
-                }
-              )
-            : streamMessage(
-                connection.apiKey,
+                }),
+              })
+            : streamOfficialChat(
+                requestConnection.apiKey,
                 {
                   model: connection.model,
                   system,
@@ -5502,87 +5747,117 @@ const streamReply = async (
                 controller.signal,
                 requestId,
                 search,
-                task
+                task,
+                {
+                  sessionId,
+                  replyId: reply.id,
+                  files: prepared.question.files,
+                  original: loadBackupFile,
+                  onMessages: (actual, wireId) => {
+                    sentMessages = actual
+                    lastRequestId = wireId
+                    documentCount = actual.reduce((count, message) => count +
+                      (message.role === 'user' && Array.isArray(message.content)
+                        ? message.content.filter((part) => part.type === 'document').length : 0), 0)
+                  },
+                }
               )
+        requestDispatched = true
         const blockIndexes = new Map<number, number>()
         let usageStartedAt = Date.now()
         let roundUsage: (typeof usageHistory)[number] | undefined
-        for await (const event of events) {
-          if (event.type === 'message_stop') {
-            receivedMessageStop = true
-          }
-          if (event.type === 'content_block_delta' || event.type === 'agent_tool_input') {
-            retention?.progress()
-          }
-          if (event.type === 'message_start') {
-            blockIndexes.clear()
-            if (validModel(event.message.model)) {
-              reply = { ...reply, responseModel: event.message.model }
-            }
-          }
-          receivedContent ||= event.type === 'content_block_start'
-          if (
-            event.type === 'message_delta' &&
-            (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
-            event.delta.title?.trim() &&
-            titleRequests.has(controller) &&
-            !controller.signal.aborted &&
-            !get().importingHistory
-          ) {
-            const title = event.delta.title.trim()
-            updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
-            titleRequests.delete(controller)
-          }
-          reply = applyEvent(reply, event, Date.now(), blockIndexes)
-          const usage =
-            event.type === 'message_start'
-              ? event.message.usage
-              : event.type === 'message_delta' || event.type === 'message_usage'
-                ? event.usage
-                : undefined
-          if (usage) {
-            const entry = {
-              createdAt: usageStartedAt,
-              usage,
-              model: reply.responseModel ?? reply.model ?? undefined,
-            }
-            roundUsage = entry
-            reply = {
-              ...reply,
-              usage: sumMessageUsage(usageBase, usage),
-              usageHistory: [...usageHistory, entry],
-            }
-          }
-          if (
-            (task || search) &&
-            event.type === 'message_delta' &&
-            event.delta.stop_reason === 'tool_use'
-          ) {
-            if (roundUsage) {
-              usageBase = reply.usage
-              usageHistory.push(roundUsage)
-              roundUsage = undefined
-            }
-            usageStartedAt = Date.now()
-          }
-          if (document.visibilityState === 'hidden') {
-            flush()
-            const now = performance.now()
-            if (!backgroundCheckpoint && !get().importingHistory && now - checkpointAt >= 10_000) {
-              checkpointAt = now
-              backgroundCheckpoint = persist(sessionId).finally(() => {
-                backgroundCheckpoint = undefined
-              })
-            }
-          } else {
-            frame ||= requestAnimationFrame(flush)
+        let lastUsage: MessageUsage | undefined
+        const commitRoundUsage = () => {
+          if (roundUsage) {
+            usageBase = sumMessageUsage(usageBase, roundUsage.usage)
+            usageHistory.push(roundUsage)
+            roundUsage = undefined
           }
         }
+        try {
+          for await (const event of events) {
+            outputMeter.observe(event, performance.now())
+            if (event.type === 'message_stop') {
+              receivedMessageStop = true
+            }
+            if (event.type === 'content_block_delta' || event.type === 'agent_tool_input') {
+              retention?.progress()
+            }
+            if (event.type === 'message_start') {
+              commitRoundUsage()
+              answerStart = reply.blocks.length
+              usageStartedAt = Date.now()
+              blockIndexes.clear()
+            }
+            const reportedModel = event.type === 'message_start' ? event.message.model
+              : event.type === 'message_delta' || event.type === 'message_usage' ? event.model : undefined
+            if (validModel(reportedModel)) {
+              reply = { ...reply, responseModel: reportedModel }
+            }
+            receivedContent ||= event.type === 'content_block_start'
+            if (
+              event.type === 'message_delta' &&
+              (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
+              event.delta.title?.trim() &&
+              titleRequests.has(controller) &&
+              !controller.signal.aborted &&
+              !get().importingHistory
+            ) {
+              const title = event.delta.title.trim()
+              updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+              titleRequests.delete(controller)
+            }
+            reply = applyEvent(reply, event, Date.now(), blockIndexes)
+            const usage =
+              event.type === 'message_start'
+                ? event.message.usage
+                : event.type === 'message_delta' || event.type === 'message_usage'
+                  ? event.usage
+                  : undefined
+            if (usage) {
+              const entry = {
+                createdAt: usageStartedAt,
+                usage,
+                model: reply.responseModel ?? reply.model ?? undefined,
+                providerId,
+                requestedModel: requestConnection.model,
+              }
+              roundUsage = entry
+              lastUsage = usage
+              reply = {
+                ...reply,
+                usage: sumMessageUsage(usageBase, usage),
+                usageHistory: [...usageHistory, entry],
+              }
+            }
+            if (
+              (task || search) &&
+              event.type === 'message_delta' &&
+              event.delta.stop_reason === 'tool_use'
+            ) {
+              commitRoundUsage()
+              usageStartedAt = Date.now()
+            }
+            if (document.visibilityState === 'hidden') {
+              flush()
+              const now = performance.now()
+              if (!backgroundCheckpoint && !get().importingHistory && now - checkpointAt >= 10_000) {
+                checkpointAt = now
+                backgroundCheckpoint = persist(sessionId).finally(() => {
+                  backgroundCheckpoint = undefined
+                })
+              }
+            } else {
+              frame ||= requestAnimationFrame(flush)
+            }
+          }
+        } finally {
+          commitRoundUsage()
+        }
         reply = settleReply(reply, 'done', Date.now())
-        if (connection.kind === 'custom' && receivedMessageStop && !taskMode && !search && roundUsage &&
+        if (connection.kind === 'custom' && receivedMessageStop && !taskMode && !search && lastUsage &&
           (reply.stopReason === 'end_turn' || reply.stopReason === 'max_tokens')) {
-          const { usage } = roundUsage
-          const inputTokens = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
+          const inputTokens = lastUsage.input_tokens + lastUsage.cache_read_input_tokens + lastUsage.cache_creation_input_tokens
           if (inputTokens > DEFAULT_COMPRESSION_WINDOW) {
             rememberAcceptedModelInput(connection.profile, connection.model, inputTokens)
           }
@@ -5835,15 +6110,7 @@ const streamReply = async (
           }
           continue
         }
-        if (
-          error instanceof ApiError &&
-          error.kind === 'interrupted' &&
-          reply.stopReason &&
-          reply.stopReason !== 'tool_use'
-        ) {
-          // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
-          reply = settleReply(reply, 'done', Date.now())
-        } else if (error instanceof ApiError) {
+        if (error instanceof ApiError) {
           reply = settleReply(reply, 'error', Date.now(), {
             kind: error.kind,
             message: error.message,
@@ -5865,12 +6132,16 @@ const streamReply = async (
           })
         }
         break
+      } finally {
+        generation = addGenerationTiming(generation, outputMeter.finish())
       }
     }
   } finally {
     const taskStop = agentStopRequests.get(sessionId)
     agentStopRequests.delete(sessionId)
     const run = reply.task?.run
+    const localError = reply.error?.localMessage?.key
+    const timedOut = localError === 'streamIdleTimeout' || localError === 'streamProgressTimeout'
     if (reply.task && run && (taskStop || ['planning', 'running'].includes(run.status))) {
       reply = {
         ...reply,
@@ -5881,7 +6152,7 @@ const streamReply = async (
             status:
               taskStop === 'stopped'
                 ? 'stopped'
-                : controller.signal.aborted
+                : controller.signal.aborted || timedOut
                   ? 'paused'
                   : reply.status === 'error'
                     ? 'failed'
@@ -5893,13 +6164,11 @@ const streamReply = async (
                 : controller.signal.aborted
                   ? 'user'
                   : reply.status === 'error'
-                    ? reply.error?.localMessage?.key === 'providerConfigChanged' ||
-                      reply.error?.localMessage?.key === 'providerConfigMissing'
+                    ? localError === 'providerConfigChanged' || localError === 'providerConfigMissing'
                       ? 'connection-changed'
                       : reply.error?.status === 429
                         ? 'provider-rate-limit'
-                        : reply.error?.localMessage?.key === 'streamIdleTimeout' ||
-                          reply.error?.localMessage?.key === 'streamProgressTimeout'
+                        : timedOut
                           ? 'provider-timeout'
                           : 'provider-error'
                     : 'interrupted',
@@ -5923,6 +6192,15 @@ const streamReply = async (
             },
           },
         ],
+      }
+    }
+    if (requestDispatched && (!reply.task?.run?.background || !reply.timing)) {
+      reply = {
+        ...reply,
+        timing: {
+          elapsedMs: (previousTiming?.elapsedMs ?? 0) + Math.round(performance.now() - timingStartedAt),
+          generation,
+        },
       }
     }
     logEvent('chat', 'reply.settled', {
@@ -6014,12 +6292,37 @@ const streamReply = async (
       if (questions.at(-1)?.id !== original.question.id) {
         return
       }
+      const memoryEpoch = historyEpoch
       scheduleMemoryMaintenance({
         sessionId,
         connection: reply.connection,
         model: reply.model,
         agentId: session.agent?.id,
         questions,
+        recordUsage: async (charge) => {
+          if (memoryEpoch !== historyEpoch || deletingSessions.has(sessionId)) {
+            return
+          }
+          const current = getSession(sessionId) ?? await db.loadSession(sessionId)
+          if (!current || memoryEpoch !== historyEpoch) {
+            return
+          }
+          try {
+            await db.recordCompressionProgress(current, charge)
+          } catch (error) {
+            // An edit can advance during the write. The charge is durable if the same chat still exists.
+            if (!(error instanceof db.ChangedSessionError) ||
+              !(await db.loadSession(sessionId))?.compressionUsage?.some((entry) => entry.requestId === charge.requestId)) {
+              throw error
+            }
+          }
+          if (getSession(sessionId) && memoryEpoch === historyEpoch && !deletingSessions.has(sessionId)) {
+            updateSession(sessionId, (session) => ({
+              ...session, compressionUsage: db.mergeCompressionCharges(session.compressionUsage, [charge]),
+            }))
+          }
+          await db.protectCompressionProgress(sessionId)
+        },
         allowed: () =>
           Boolean(
             !getStreamController(sessionId) && canCaptureMemory(sessionId, original.question.id)

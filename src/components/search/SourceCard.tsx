@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import type { Source } from '../../services/chat/view.js'
 import { formatDate } from '../../utils/format.js'
+import { httpLink } from '../../utils/openExternal.js'
 import { SiteLogo } from './SiteLogo.js'
 import styles from './SourceCard.module.css'
 
@@ -14,7 +15,7 @@ const formatPublishedAt = (value: string | null) => (value ? (formatDate(value, 
 export const SourceCard = ({ source, className }: { source: Source; className?: string }) => {
   const date = formatPublishedAt(source.publishedAt)
   return (
-    <a className={styles.anchor} href={source.url} target="_blank" rel="noreferrer">
+    <a className={styles.anchor} href={httpLink(source.url)} target="_blank" rel="noopener noreferrer">
       <div className={clsx(styles.card, className)}>
         <div className={styles.meta}>
           <SiteLogo url={source.siteIcon} className={styles.siteIcon} />

@@ -1,20 +1,23 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { agentRunStatusLabels } from '../../i18n/agentWorkflow.js'
 import {
-  approveAgentPlan,
   endAgentRun,
   loadBackupFile,
   pauseAgentRun,
   resumeAgentRun,
+  requestAgentRuntime,
   retryAgentArtifactSync,
 } from '../../services/chat/store.js'
 import { saveBackup } from '../../services/saveBackup.js'
+import { useSettings } from '../../services/settings.js'
 import {
   canResumeAgentRun,
-  isPlanWaitingForUser,
+  fileOutputRequired,
+  needsConfirmedRetry,
   resumesInForeground,
   taskRequestLimit,
+  unresolvedTaskSteps,
   type AgentStopReason,
   type AgentTaskRun,
 } from '../../services/tasks/runState.js'
@@ -24,18 +27,20 @@ import { Button } from '../base/Button.js'
 import {
   IconCheckOutline16,
   IconChevronDownOutline14,
+  IconChevronRightOutline14,
   IconDownloadOutline16,
   IconFileOutline16,
+  IconBrowseOutline16,
   IconWarningOutline16,
 } from '../base/icons.js'
 import { useOptionPanel } from '../base/OptionPanel.js'
 import { ArtifactMeta, ArtifactPreview } from '../session/SessionArtifacts.js'
 import { TaskBrowserViewer } from './TaskBrowserViewer.js'
 import { TaskReminder } from './TaskReminder.js'
-import { workspaceDeviceFiles } from '../../services/tasks/workspacePlatform.js'
-import { useToolApprovals } from '../../services/tasks/extensions.js'
-import type { AssistantMessage } from '../../services/chat/types.js'
-import { replyActivityPhase } from '../../services/chat/activity.js'
+import { openWorkspacePreview, workspaceDeviceFiles } from '../../services/tasks/workspacePlatform.js'
+import { PlanChecks } from './AgentExecutionPlan.js'
+import { runtimeInfo, runtimeInstallError } from '../../services/tasks/deviceRuntime.js'
+import { openSettings } from '../settings/settingsDialogState.js'
 import styles from './AssistantTask.module.css'
 
 const labels = {
@@ -59,6 +64,7 @@ const kinds: Record<TaskStep['kind'], TranslationKey> = {
   data: 'taskCreateData',
   tool: 'agentStepTool',
   plan: 'taskPlan',
+  clarification: 'agentPlanQuestion',
   files: 'agentStepFiles',
   verification: 'agentStepVerify',
   project: 'agentStepProject',
@@ -66,6 +72,109 @@ const kinds: Record<TaskStep['kind'], TranslationKey> = {
   model3d: 'agentStepModel',
   delegate: 'projectDelegateStep',
   integration: 'projectIntegrationStep',
+}
+const runtimeLabels = {
+  preparing: 'agentRuntimePreparing',
+  reading: 'agentRuntimeReading',
+  writing: 'agentRuntimeWriting',
+  verifying: 'agentRuntimeVerifying',
+  packages: 'agentRuntimeDependencies',
+  executing: 'agentRuntimeExecuting',
+  testing: 'agentRuntimeTesting',
+} as const
+
+const projectLabels = {
+  read: 'agentInspectFiles',
+  edit: 'agentWriteFiles',
+  import: 'agentImportFiles',
+  export: 'agentExportFiles',
+} as const
+const stepLabel = (step: TaskStep): TranslationKey =>
+  step.language === 'python'
+    ? 'agentPythonStep'
+    : step.language === 'node'
+      ? 'agentNodeStep'
+      : step.projectAction
+        ? projectLabels[step.projectAction]
+        : kinds[step.kind]
+
+const liveStepLabel = (step: TaskStep): TranslationKey => {
+  if (step.runtimeStage === 'verifying' && step.projectAction === 'export') {
+    return 'agentPreviewingPage'
+  }
+  if (step.projectAction === 'read') {
+    return 'agentReadingProjectFile'
+  }
+  return step.runtimeStage ? runtimeLabels[step.runtimeStage] : stepLabel(step)
+}
+
+const actionKind = (step: TaskStep): TranslationKey => {
+  if (step.projectAction === 'read') {
+    return 'agentTraceReads'
+  }
+  if (step.projectAction) {
+    return 'agentTraceChanges'
+  }
+  switch (step.kind) {
+    case 'read':
+    case 'web':
+    case 'github':
+    case 'browser':
+    case 'files':
+      return 'agentTraceReads'
+    case 'search':
+      return 'agentTraceSearches'
+    case 'script':
+    case 'verification':
+    case 'calculate':
+    case 'table':
+      return 'agentTraceRuns'
+    case 'md':
+    case 'docx':
+    case 'xlsx':
+    case 'data':
+    case 'model3d':
+      return 'agentTraceChanges'
+    default:
+      return 'agentTraceOther'
+  }
+}
+
+export const agentActionSummary = (steps: TaskStep[], t: ReturnType<typeof useTranslate>) => {
+  const counts = new Map<TranslationKey, number>()
+  for (const step of steps) {
+    if (step.kind === 'plan' || step.kind === 'clarification') {
+      continue
+    }
+    const kind = actionKind(step)
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  return [...counts].map(([kind, count]) => t(kind, { count })).join(' · ')
+}
+
+export const agentToolDuration = (elapsedMs: number, t: ReturnType<typeof useTranslate>) =>
+  elapsedMs < 100
+    ? t('agentShortStepDuration')
+    : t('agentStepDuration', { seconds: (elapsedMs / 1000).toFixed(1) })
+
+const runStatusLabel = (task: TaskProgress): TranslationKey => {
+  const run = task.run
+  if (!run) {
+    return 'agentStepsDetails'
+  }
+  if (run.status === 'running' && run.background) {
+    return 'agentRunBackground'
+  }
+  if (
+    run.status === 'completed' &&
+    unresolvedTaskSteps(task.steps).some((step) => step.kind === 'script')
+  ) {
+    return 'agentEndedWithFailedCheck'
+  }
+  if (run.status === 'completed' && task.plan.some((step) => step.status !== 'done')) {
+    return 'agentEndedWithOpenPlan'
+  }
+  return agentRunStatusLabels[run.status]
 }
 
 const webFailures = {
@@ -92,11 +201,32 @@ const stepDetails: Partial<Record<string, TranslationKey>> = {
   'waiting-browser': 'agentReasonBrowser',
   'project-patch-rejected': 'agentStepPatchRejected',
   'project-archive-invalid': 'agentStepArchiveInvalid',
+  'project-html-invalid': 'agentStepHtmlInvalid',
+  'project-export-failed': 'agentFileExportFailed',
+  'runtime-provider-unavailable': 'agentRuntimeProviderMissing',
+  'runtime-io': 'agentRuntimeProviderMissing',
+  'runtime-provider-denied': 'agentRuntimeDenied',
+  'runtime-invalid-request': 'agentRuntimeRequestInvalid',
+  'runtime-interrupted': 'agentRuntimeInterrupted',
+  'runtime-output': 'agentRuntimeOutputInvalid',
+  'runtime-timed-out': 'agentStepScriptTimeout',
+  'runtime-busy': 'agentDeviceBusy',
+  'runtime-cancelled': 'agentRunStopped',
+  'runtime-input-missing': 'agentStepMissing',
+  'runtime-input-changed': 'projectOldVersion',
+  'runtime-project-changed': 'projectOldVersion',
+  'runtime-invalid-input': 'agentStepArguments',
+  'runtime-unsupported': 'agentRuntimeUnsupported',
+  'runtime-not-installed': 'agentRuntimeNeeded',
+  'runtime-space': 'agentRuntimeSpaceLow',
+  'runtime-storage': 'agentRuntimeSaveError',
+  'runtime-storage-error': 'agentRuntimeSaveError',
   'project-outdated': 'projectOldVersion',
   'project-workspace-missing': 'projectMissing',
   'project-script-error': 'agentStepScriptError',
   'project-timeout': 'agentStepScriptTimeout',
   'project-runtime-unavailable': 'agentStepRuntimeUnavailable',
+  'runtime-dependency-conflict': 'agentRuntimeDependencyConflict',
   'model-invalid': 'agentStepModelInvalid',
   'artifact-save-failed': 'agentStepSaveFailed',
   'external-denied': 'projectToolDenied',
@@ -104,6 +234,8 @@ const stepDetails: Partial<Record<string, TranslationKey>> = {
 }
 
 const runReasons: Partial<Record<AgentStopReason, TranslationKey>> = {
+  'runtime-interrupted': 'agentRuntimeInterrupted',
+  'waiting-runtime': 'agentRuntimeWait',
   'budget-time': 'agentReasonTime',
   'budget-requests': 'agentReasonRequests',
   'context-limit': 'agentReasonContext',
@@ -116,6 +248,9 @@ const runReasons: Partial<Record<AgentStopReason, TranslationKey>> = {
   'provider-timeout': 'agentReasonModelTimeout',
   'connection-changed': 'agentReasonConnectionChanged',
   'source-failed': 'agentReasonSource',
+  'execution-failed': 'agentExecutionFailed',
+  'deliverable-missing': 'agentDeliveryMissing',
+  'page-unverified': 'agentPageUnverified',
   'waiting-browser': 'agentReasonBrowser',
   'waiting-foreground': 'agentReasonForeground',
   'criteria-unmet': 'agentReasonCriteria',
@@ -188,11 +323,53 @@ const EvidenceList = ({ items }: { items: NonNullable<TaskStep['evidence']> }) =
   )
 }
 
-const ToolStep = ({ step, onPreview }: { step: TaskStep; onPreview: (source: string) => void }) => {
+const stepMessage = (step: TaskStep, t: ReturnType<typeof useTranslate>) => {
+  if (step.failure) {
+    return t(webFailures[step.failure])
+  }
+  if (step.detail === 'project-html-invalid' && step.output) {
+    const startup = 'Fix the page startup error and publish again: '
+    if (step.output.startsWith(startup)) {
+      return t('agentHtmlStartupIssue', {
+        detail: step.output.slice(startup.length, startup.length + 180),
+      })
+    }
+    const script = /^Fix inline script (\d+):/.exec(step.output)
+    if (script) {
+      return t('agentHtmlSyntaxIssue', { index: script[1] })
+    }
+    if (step.output.startsWith('Embed this resource')) {
+      return t('agentHtmlExternalResource')
+    }
+  }
+  const known = step.detail && Object.hasOwn(stepDetails, step.detail) && stepDetails[step.detail]
+  const diagnostic = step.output
+    ?.split(/\r?\n/)
+    .find((line) => /(?:\w*Error:|Cannot find |Assertion failed|not found)/i.test(line))
+  return step.exitCode !== undefined && step.exitCode !== 0
+    ? t('agentExitCode', { code: step.exitCode }) +
+        (diagnostic ? ' · ' + diagnostic.trim().slice(0, 160) : '')
+    : known
+      ? t(known)
+      : step.status === 'failed' && step.detail && !step.detail.startsWith('{')
+        ? step.detail
+        : undefined
+}
+
+const ToolStep = ({
+  step,
+  onPreview,
+  detailOnly = false,
+}: {
+  step: TaskStep
+  onPreview: (source: string) => void
+  detailOnly?: boolean
+}) => {
   const t = useTranslate()
   const [open, setOpen] = useState(false)
   const contentId = useId()
-  const kind = t(kinds[step.kind])
+  const kind = t(stepLabel(step))
+  const failureText = stepMessage(step, t)
   const state = t(
     step.detail === 'waiting-approval' ? 'agentWaitingToolApproval' : labels[step.status]
   )
@@ -207,10 +384,17 @@ const ToolStep = ({ step, onPreview }: { step: TaskStep; onPreview: (source: str
       <span className={styles.stepDot} />
     )
   return (
-    <li className={styles.step} data-status={step.status} data-agent-step={step.id}>
-      <span className={styles.stepIcon} aria-hidden="true">
-        {icon}
-      </span>
+    <li
+      className={styles.step}
+      data-status={step.status}
+      data-agent-step={step.id}
+      data-detail-only={detailOnly || undefined}
+    >
+      {!detailOnly && (
+        <span className={styles.stepIcon} aria-hidden="true">
+          {icon}
+        </span>
+      )}
       <div className={styles.stepMain}>
         <div className={styles.stepTop}>
           <span className={styles.stepText}>
@@ -222,21 +406,26 @@ const ToolStep = ({ step, onPreview }: { step: TaskStep; onPreview: (source: str
             aria-label={t('agentStepState', { kind, status: state })}
           >
             {state}
-            {step.elapsedMs !== undefined && step.elapsedMs >= 100 && (
+            {step.elapsedMs !== undefined && (
               <small className={styles.stepDuration}>
-                {t('agentStepDuration', { seconds: (step.elapsedMs / 1000).toFixed(1) })}
+                {agentToolDuration(step.elapsedMs, t)}
               </small>
             )}
           </span>
         </div>
-        {step.failure && <p className={styles.stepFailure}>{t(webFailures[step.failure])}</p>}
-        {step.detail && !step.failure && (
+        {!detailOnly && step.status === 'working' && step.runtimeStage && (
+          <small role="status">{t(liveStepLabel(step))}</small>
+        )}
+        {!detailOnly && step.failure && <p className={styles.stepFailure}>{failureText}</p>}
+        {step.status === 'done' && step.htmlCheck && (
           <p className={styles.stepDetail}>
-            {t(
-              (Object.hasOwn(stepDetails, step.detail) && stepDetails[step.detail]) ||
-                (step.status === 'stopped' ? 'agentRunStopped' : 'agentStepCouldNotComplete')
-            )}
+            {t(step.htmlCheck === 'opened' ? 'agentPageOpened' : 'agentPageSyntaxOnly')}
+            {step.htmlObserved && ' ' + t(step.htmlObserved.motion ? 'agentPageMotion' : 'agentPageMotionUnchecked')}
+            {step.htmlObserved?.paused && ' ' + t(step.htmlObserved.resumed ? 'agentPageResume' : 'agentPagePause')}
           </p>
+        )}
+        {!detailOnly && !step.failure && failureText && (
+          <p className={styles.stepDetail}>{failureText}</p>
         )}
         {step.retryAt && step.retryAt > Date.now() ? (
           <p className={styles.stepDetail}>
@@ -291,32 +480,33 @@ const VISIBLE_STEPS = 4
 const AgentToolSteps = ({
   steps,
   onPreview,
-  inline = false,
 }: {
   steps: TaskStep[]
   onPreview: (source: string) => void
-  inline?: boolean
 }) => {
   const t = useTranslate()
   const [expanded, setExpanded] = useState(false)
   const contentId = useId()
-  const hidden = Math.max(0, steps.length - VISIBLE_STEPS)
+  // Fold a successful batch. Mixed batches keep the latest actions and count earlier failures.
+  const group = steps.length >= 3 && steps.every((step) => step.status === 'done')
+    ? agentActionSummary(steps, t)
+    : ''
+  const hidden = group ? steps.length : Math.max(0, steps.length - VISIBLE_STEPS)
   const previousFailures = steps.slice(0, hidden).filter(({ status }) => status === 'failed').length
   return (
-    <div
-      className={styles.timeline}
-      data-testid={inline ? 'agent-inline-tool-steps' : 'agent-tool-steps'}
-    >
+    <div className={styles.timeline} data-testid="agent-inline-tool-steps">
       {hidden > 0 && (
         <button
           className={styles.more}
           type="button"
           aria-expanded={expanded}
-          aria-controls={contentId}
+          aria-controls={expanded || !group ? contentId : undefined}
           onClick={() => setExpanded((value) => !value)}
         >
-          <IconChevronDownOutline14 />
-          {t(expanded ? 'agentStepsFewer' : 'agentStepsMore', { count: hidden })}
+          <IconChevronRightOutline14 />
+          <span>
+            {group || t(expanded ? 'agentStepsFewer' : 'agentStepsMore', { count: hidden })}
+          </span>
           {previousFailures > 0 && (
             <span className={styles.stepFailure}>
               {t('agentEarlierFailures', { count: previousFailures })}
@@ -324,48 +514,113 @@ const AgentToolSteps = ({
           )}
         </button>
       )}
-      <ol id={contentId} className={styles.stepList} aria-label={t('agentStepsDetails')}>
-        {steps.slice(expanded ? 0 : hidden).map((step) => (
-          <ToolStep key={step.id} step={step} onPreview={onPreview} />
-        ))}
-      </ol>
+      {(!group || expanded) && (
+        <ol id={contentId} className={styles.stepList} aria-label={t('agentStepsDetails')}>
+          {steps.slice(expanded ? 0 : hidden).map((step) => (
+            <ToolStep key={step.id} step={step} onPreview={onPreview} />
+          ))}
+        </ol>
+      )}
     </div>
   )
 }
 
 export const AgentInlineToolSteps = ({ steps }: { steps: TaskStep[] }) => {
   const [source, setSource] = useState<string>()
+  const visible = steps.filter((step) => step.kind !== 'clarification')
+  if (!visible.length) {
+    return null
+  }
   return (
     <div className={styles.inlineSteps} data-testid="agent-inline-tools">
-      <AgentToolSteps steps={steps} onPreview={setSource} inline />
+      <AgentToolSteps steps={visible} onPreview={setSource} />
       {source && <TaskBrowserViewer source={source} close={() => setSource(undefined)} />}
     </div>
   )
 }
 
-const PlanChecks = ({ labels: steps }: { labels: TaskProgress['plan'] }) => {
+/** Live work and its failure reason belong to the reply that produced them. */
+export const AgentProcessAction = ({
+  step,
+  phase,
+  failed,
+  children,
+}: {
+  step?: TaskStep
+  phase: TranslationKey
+  failed?: boolean
+  children?: ReactNode
+}) => {
   const t = useTranslate()
-  return (
-    <ol className={styles.checks}>
-      {steps.map((item, index) => (
-        <li key={index} data-status={item.status}>
-          <span aria-hidden="true" className={styles.checkIcon}>
-            {item.status === 'done' ? <IconCheckOutline16 /> : index + 1}
-          </span>
-          <span>{item.label}</span>
-          <small>{t(labels[item.status])}</small>
-        </li>
-      ))}
-    </ol>
-  )
-}
-
-const scrollToCurrentStep = (list: HTMLDivElement | null) => {
-  const step = list?.querySelector<HTMLElement>('[data-status="working"]')
-  if (step && list) {
-    const top = step.getBoundingClientRect().top - list.getBoundingClientRect().top
-    list.scrollTop += top - Math.max(0, (list.clientHeight - step.offsetHeight) / 2)
+  const [open, setOpen] = useState(false)
+  const [source, setSource] = useState<string>()
+  const id = useId()
+  let caption = t(phase)
+  if (step && failed) {
+    caption =
+      step.detail === 'project-html-invalid'
+        ? t('agentStepHtmlInvalid')
+        : t('agentStepState', { kind: t(stepLabel(step)), status: t('taskFailed') })
+  } else if (step && phase !== 'agentWaitingToolApproval') {
+    caption = t(
+      step.detail === 'waiting-approval' ? 'agentWaitingToolApproval' : liveStepLabel(step)
+    )
   }
+  const content = (
+    <>
+      {failed ? <IconWarningOutline16 /> : <span aria-hidden="true" className={styles.actionDot} />}
+      <span className={styles.actionVerb}>{caption}</span>
+      {step?.file && (
+        <span className={styles.actionFile} title={step.file}>
+          {step.file}
+        </span>
+      )}
+      {(step || children) && <IconChevronRightOutline14 />}
+    </>
+  )
+  return (
+    <div
+      className={styles.currentAction}
+      data-failed={failed || undefined}
+      data-testid={failed ? 'agent-action-error' : 'agent-live-step'}
+      data-phase={phase}
+    >
+      {step || children ? (
+        <button
+          className={styles.actionLine}
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {content}
+        </button>
+      ) : (
+        <div className={styles.actionLine} role="status">
+          {content}
+        </div>
+      )}
+      {failed && step && (
+        <p className={styles.actionError} role="status">
+          {stepMessage(step, t) || t('agentStepCouldNotComplete')}
+        </p>
+      )}
+      {open && (
+        <div className={styles.actionDetails} id={id}>
+          {!failed && step?.projectAction === 'export' && step.runtimeStage === 'verifying' && (
+            <p className={styles.stepDetail}>{t('agentPageCheckingStartup')}</p>
+          )}
+          {step && (
+            <ol className={styles.stepList}>
+              <ToolStep step={step} onPreview={setSource} detailOnly />
+            </ol>
+          )}
+          {children}
+        </div>
+      )}
+      {source && <TaskBrowserViewer source={source} close={() => setSource(undefined)} />}
+    </div>
+  )
 }
 
 const AgentBudget = ({ run, active }: { run: AgentTaskRun; active: boolean }) => {
@@ -383,14 +638,19 @@ const AgentBudget = ({ run, active }: { run: AgentTaskRun; active: boolean }) =>
   return (
     <div className={styles.budget} data-testid="agent-run-budget">
       <span>
-        {t('agentSpent', {
-          elapsed: Math.floor(elapsed / 60_000),
+        {t(elapsed < 60000 ? 'agentSpentSeconds' : 'agentSpent', {
+          elapsed: Math.floor(elapsed / (elapsed < 60000 ? 1000 : 60000)),
           used: run.totalRequests,
           requests: taskRequestLimit(run),
         })}
       </span>
     </div>
   )
+}
+
+const useRecoveryReason = (run: AgentTaskRun | undefined) => {
+  const outputEnabled = useSettings((state) => state.agentTools.output)
+  return fileOutputRequired(run, outputEnabled) ? 'agentFileOutputDisabled' : run?.reason && runReasons[run.reason]
 }
 
 const ResumeAction = ({
@@ -406,6 +666,7 @@ const ResumeAction = ({
 }) => {
   const t = useTranslate()
   const [now, setNow] = useState(Date.now)
+  const outputEnabled = useSettings((state) => state.agentTools.output)
   const [failed, setFailed] = useState(false)
   const retryAt = run.retryAt ?? 0
   useEffect(() => {
@@ -416,8 +677,12 @@ const ResumeAction = ({
     const timer = window.setTimeout(() => setNow(Date.now()), retryAt - Date.now())
     return () => window.clearTimeout(timer)
   }, [retryAt])
+  if (fileOutputRequired(run, outputEnabled)) {
+    return <Button size="s" variant={outlined ? 'outlined' : undefined}
+      onClick={() => openSettings('agentTools', { backToConversation: true })}>{t('assistantAgentGlobalTools')}</Button>
+  }
   const addRequests = run.totalRequests >= taskRequestLimit(run)
-  const retryUnconfirmed = Boolean(run.requestInFlight || run.reason === 'tool-unconfirmed')
+  const retryUnconfirmed = needsConfirmedRetry(run)
   const useCurrentConnection =
     run.reason === 'connection-changed' || run.reason === 'tools-unavailable'
   const label =
@@ -472,17 +737,14 @@ const ResumeAction = ({
   )
 }
 
-const AssistantTask = ({
+export const AgentRunDetails = ({
   task,
   sessionId,
   replyId,
   current,
   busy,
   streaming,
-  phase,
-  onPreview,
-  onPlanReply,
-  onPlanApproved,
+  quickRecovery,
 }: {
   task: TaskProgress
   sessionId: string
@@ -490,168 +752,83 @@ const AssistantTask = ({
   current: boolean
   busy: boolean
   streaming: boolean
-  phase?: { label: string; file?: string; stepId?: string }
-  onPreview: (source: string) => void
-  onPlanReply: () => void
-  onPlanApproved: () => void
+  quickRecovery: boolean
 }) => {
   const t = useTranslate()
   const [confirmEnd, setConfirmEnd] = useState(false)
   const [sync, setSync] = useState<'working' | 'failed'>()
-  const scrollRef = useRef<HTMLDivElement>(null)
   const run = task.run
-  const review = current && !busy && isPlanWaitingForUser(run)
   const canResume = Boolean(run && current && !busy && canResumeAgentRun(run))
   const canPause = Boolean(
     run && current && streaming && (run.status === 'running' || run.status === 'planning')
   )
-  const reason = run?.reason && runReasons[run.reason]
-  const hasPlan = task.plan.length > 0
-  const canEnd = canResume || canPause || review
-  const history = phase?.stepId ? task.steps.filter(({ id }) => id !== phase.stepId) : task.steps
-  const hasCurrentStep =
-    task.plan.some(({ status }) => status === 'working') ||
-    (!hasPlan && history.some(({ status }) => status === 'working'))
-  useLayoutEffect(() => {
-    scrollToCurrentStep(scrollRef.current)
-  }, [])
-  const title =
-    run &&
-    t(
-      run.status === 'running' && run.background
-        ? 'agentRunBackground'
-        : agentRunStatusLabels[run.status]
-    )
+  const reason = useRecoveryReason(run)
+  const canEnd =
+    canResume ||
+    canPause ||
+    (current && !busy && (run?.status === 'awaiting-review' || run?.status === 'awaiting-input'))
   return (
     <section
-      className={styles.run}
-      data-testid="agent-run-summary"
+      className={styles.runDetails}
+      data-testid="agent-run-details"
       data-status={run?.status}
-      aria-label={title || t('taskPlan')}
-      tabIndex={-1}
+      aria-label={t('agentRunDetails')}
     >
-      <div className={styles.runHeading}>
-        <div className={styles.runStatus}>
-          <strong>{t(hasPlan ? 'agentExecutionPlan' : 'agentStepsDetails')}</strong>
-          {hasPlan && (
-            <span>
-              {task.plan.filter(({ status }) => status === 'done').length}/{task.plan.length}
-            </span>
-          )}
-        </div>
-        {hasCurrentStep && (hasPlan ? task.plan.length : history.length) > 5 && (
-          <button
-            type="button"
-            className={styles.locate}
-            onClick={() => scrollToCurrentStep(scrollRef.current)}
-          >
-            {t('agentLocateStep')}
-          </button>
+      <div className={styles.scrollContent}>
+        {run && <strong>{t(runStatusLabel(task))}</strong>}
+        {reason && run && !quickRecovery && (
+          <p className={styles.runNote}>{t(reason, { minutes: run.budgetMinutes })}</p>
         )}
-      </div>
-      {phase && (
-        <div className={styles.liveStep} data-testid="agent-live-step" role="status">
-          <span className={styles.progressDot} aria-hidden="true" />
-          <div>
-            <strong>{phase.label}</strong>
-            {phase.file && <small title={phase.file}>{phase.file}</small>}
+        {current && workspaceDeviceFiles() && (
+          <TaskReminder sessionId={sessionId} canResume={canResume} />
+        )}
+        {!!task.artifactSyncPending && (
+          <div className={styles.syncNote} role="status">
+            <span>{t('agentArtifactSyncPending', { count: task.artifactSyncPending })}</span>
+            {!busy && (
+              <Button
+                variant="outlined"
+                size="s"
+                disabled={sync === 'working'}
+                onClick={() => {
+                  setSync('working')
+                  void retryAgentArtifactSync(sessionId, replyId).then((ok) =>
+                    setSync(ok ? undefined : 'failed')
+                  )
+                }}
+              >
+                {t('agentArtifactSyncRetry')}
+              </Button>
+            )}
+            {sync === 'failed' && <span>{t('agentArtifactSyncFailed')}</span>}
           </div>
-        </div>
-      )}
-      <div
-        ref={scrollRef}
-        className={styles.runScroll}
-        data-testid="agent-progress-scroll"
-        data-scroll-edge=""
-      >
-        <div className={styles.scrollContent} data-scroll-edge-content="">
-          {reason && run && (
-            <p className={styles.runNote}>{t(reason, { minutes: run.budgetMinutes })}</p>
-          )}
-          {current && workspaceDeviceFiles() && (
-            <TaskReminder sessionId={sessionId} canResume={canResume} />
-          )}
-          {!!task.artifactSyncPending && (
-            <div className={styles.syncNote} role="status">
-              <span>{t('agentArtifactSyncPending', { count: task.artifactSyncPending })}</span>
-              {!busy && (
-                <Button
-                  variant="outlined"
-                  size="s"
-                  disabled={sync === 'working'}
-                  onClick={() => {
-                    setSync('working')
-                    void retryAgentArtifactSync(sessionId, replyId).then((ok) =>
-                      setSync(ok ? undefined : 'failed')
-                    )
-                  }}
-                >
-                  {t('agentArtifactSyncRetry')}
-                </Button>
-              )}
-              {sync === 'failed' && <span>{t('agentArtifactSyncFailed')}</span>}
-            </div>
-          )}
-          {task.warning && !reason && (
-            <p className={styles.runNote} role="status">
-              {t(task.warning === 'limit' ? 'taskLimit' : 'taskToolsUnavailable')}
-            </p>
-          )}
-          {run?.mode === 'goal' && run.criteria.length > 0 && (
-            <div className={styles.plan}>
-              <small className={styles.budget}>
-                {t('agentGoalProgress', { met: run.met.length, total: run.criteria.length })}
-              </small>
-              <PlanChecks
-                labels={run.criteria.map((label, index) => ({
-                  label,
-                  status: run.met.includes(index + 1) ? 'done' : 'todo',
-                }))}
-              />
-            </div>
-          )}
-          {hasPlan && (
-            <div>
-              {run?.mode === 'plan' && run.revision > 0 && (
-                <div className={styles.planVersion}>
-                  {t('agentPlanVersion', { revision: run.revision })}
-                </div>
-              )}
-              <PlanChecks labels={task.plan} />
-            </div>
-          )}
-          {run && <AgentBudget run={run} active={canPause} />}
-          {!!history.length &&
-            (hasPlan ? (
-              <details className={styles.toolHistory}>
-                <summary>{t('agentStepHistory', { count: history.length })}</summary>
-                <AgentToolSteps steps={history} onPreview={onPreview} />
-              </details>
-            ) : (
-              <AgentToolSteps steps={history} onPreview={onPreview} />
-            ))}
-          {!phase && !hasPlan && !task.steps.length && !reason && !task.warning && (
-            <p className={styles.runNote}>{title || t('agentRunPlanning')}</p>
-          )}
-        </div>
+        )}
+        {task.warning && !reason && (
+          <p className={styles.runNote} role="status">
+            {t(task.warning === 'limit' ? 'taskLimit' : 'taskToolsUnavailable')}
+          </p>
+        )}
+        {run?.mode === 'goal' && run.criteria.length > 0 && (
+          <div className={styles.plan}>
+            <small className={styles.budget}>
+              {t('agentGoalProgress', { met: run.met.length, total: run.criteria.length })}
+            </small>
+            <PlanChecks
+              checks={run.checks ?? []}
+              steps={run.criteria.map((label, index) => ({
+                label,
+                status: run.met.includes(index + 1) ? 'done' : 'todo',
+              }))}
+            />
+          </div>
+        )}
+        {run && <AgentBudget run={run} active={canPause} />}
       </div>
       {canEnd && !confirmEnd && (
         <div className={styles.actions}>
-          {review && run.status === 'awaiting-review' && hasPlan && (
-            <AgentPlanActions
-              sessionId={sessionId}
-              replyId={replyId}
-              revision={run.revision}
-              onReply={onPlanReply}
-              onApproved={onPlanApproved}
-            />
+          {canResume && run && !quickRecovery && run.reason !== 'waiting-runtime' && (
+            <ResumeAction run={run} sessionId={sessionId} replyId={replyId} />
           )}
-          {review && run.status === 'awaiting-input' && (
-            <Button variant="outlined" size="s" onClick={onPlanReply}>
-              {t('agentAnswerQuestion')}
-            </Button>
-          )}
-          {canResume && run && <ResumeAction run={run} sessionId={sessionId} replyId={replyId} />}
           {canPause && (
             <Button size="s" onClick={() => pauseAgentRun(sessionId, replyId)}>
               {t('agentPause')}
@@ -687,257 +864,132 @@ const AssistantTask = ({
   )
 }
 
-const AgentPlanActions = ({
-  sessionId,
-  replyId,
-  revision,
-  onReply,
-  onApproved,
-}: {
-  sessionId: string
-  replyId: string
-  revision: number
-  onReply: () => void
-  onApproved?: () => void
-}) => {
-  const t = useTranslate()
-  const [approvalFailed, setApprovalFailed] = useState(false)
-  return (
-    <>
-      <div className={styles.planPromptActions}>
-        <Button variant="outlined" size="s" onClick={onReply}>
-          {t('agentAskToRevise')}
-        </Button>
-        <Button
-          size="s"
-          onClick={() => {
-            if (approveAgentPlan(sessionId, replyId, revision)) {
-              onApproved?.()
-            } else {
-              setApprovalFailed(true)
-            }
-          }}
-        >
-          {t('agentApprovePlan')}
-        </Button>
-      </div>
-      {approvalFailed && (
-        <p role="alert" className={styles.runNote}>
-          {t('agentPlanApprovalFailed')}
-        </p>
-      )}
-    </>
+export const hasRunRecovery = ({ run }: TaskProgress) =>
+  !!(
+    run &&
+    run.reason &&
+    run.reason !== 'waiting-runtime' &&
+    runReasons[run.reason] &&
+    canResumeAgentRun(run)
   )
-}
-
-export const AgentPlanPrompt = ({
-  task,
-  sessionId,
-  replyId,
-  current,
-  onReply,
-}: {
-  task: TaskProgress
-  sessionId: string
-  replyId: string
-  current: boolean
-  onReply: () => void
-}) => {
-  const t = useTranslate()
-  const run = task.run
-  if (run?.question) {
-    return (
-      <section
-        className={styles.planPrompt}
-        aria-label={t('agentPlanQuestion')}
-        data-testid="agent-plan-question"
-      >
-        <p className={styles.planPromptText}>{run.question}</p>
-        {current && run.status === 'awaiting-input' && (
-          <Button variant="outlined" size="s" onClick={onReply}>
-            {t('agentAnswerQuestion')}
-          </Button>
-        )}
-      </section>
-    )
-  }
-  if (!current || run?.status !== 'awaiting-review' || !task.plan.length) {
-    return null
-  }
-  return (
-    <section
-      className={styles.planPrompt}
-      aria-label={t('agentPlanReady')}
-      data-testid="agent-plan-review"
-    >
-      <div className={styles.planPromptHeading}>
-        <IconFileOutline16 />
-        <strong>{t('agentPlanReady')}</strong>
-        <span>
-          {t('agentPlanVersion', { revision: run.revision })} ·{' '}
-          {t('agentPlanStepCount', { count: task.plan.length })}
-        </span>
-      </div>
-      <p className={styles.planPromptText} role="status">
-        {t('agentPlanDecision')}
-      </p>
-      <AgentPlanActions
-        sessionId={sessionId}
-        replyId={replyId}
-        revision={run.revision}
-        onReply={onReply}
-      />
-    </section>
-  )
-}
 
 export const AgentRunRecovery = ({
   task,
   sessionId,
   replyId,
+  notice,
 }: {
   task: TaskProgress
   sessionId: string
   replyId: string
+  notice?: string
 }) => {
   const t = useTranslate()
   const run = task.run
-  const reason = run?.reason && runReasons[run.reason]
-  if (!run || !reason || !canResumeAgentRun(run)) {
+  const reason = useRecoveryReason(run)
+  if (!run || !reason || run.reason === 'waiting-runtime' || !canResumeAgentRun(run)) {
     return null
   }
   return (
     <div className={styles.recovery} role="status" data-testid="agent-run-recovery">
       <IconWarningOutline16 />
-      <span>{t(reason, { minutes: run.budgetMinutes })}</span>
+      <span>
+        {notice ?? t(reason, { minutes: run.budgetMinutes })}
+        {notice && run.reason === 'request-unconfirmed' && (
+          <small className={styles.recoveryNote}>{t('agentReasonUnconfirmed')}</small>
+        )}
+      </span>
       <ResumeAction run={run} sessionId={sessionId} replyId={replyId} outlined />
     </div>
   )
 }
 
-export const AgentProgressButton = ({
-  task,
-  message,
+export const AgentRuntimePrompt = ({
+  job,
   sessionId,
   replyId,
-  current,
-  busy,
-  streaming,
-  editorRef,
 }: {
-  task: TaskProgress
+  job: NonNullable<TaskProgress['pendingRuntime']>
   sessionId: string
   replyId: string
-  current: boolean
-  busy: boolean
-  streaming: boolean
-  message?: AssistantMessage
-  editorRef?: RefObject<HTMLTextAreaElement>
 }) => {
   const t = useTranslate()
-  const [webPreview, setWebPreview] = useState<string>()
-  const panel = useOptionPanel(t('agentActiveRun'), {
-    kind: 'progress',
+  const [runtimeError, setRuntimeError] = useState<TranslationKey>()
+  const [runtimeInstalling, setRuntimeInstalling] = useState(false)
+  const panel = useOptionPanel(t('agentRuntimeNeeded'), {
+    kind: 'details',
     side: 'top',
-    align: current ? 'center' : 'start',
-    editorRef,
     focusFirst: false,
   })
-  const run = task.run
-  const workingPlan = task.plan.findIndex(({ status }) => status === 'working')
-  const active = Boolean(
-    current && streaming && (run?.status === 'running' || run?.status === 'planning')
-  )
-  const workingTool = active ? task.steps.find(({ status }) => status === 'working') : undefined
-  const needsApproval = useToolApprovals(
-    ({ requests }) => active && requests.some((request) => request.sessionId === sessionId)
-  )
-  const modelPhase = useMemo(() => {
-    if (!active || !message) {
-      return undefined
-    }
-    return message.status === 'pending' ? 'agentConnectingModel' : replyActivityPhase(message)
-  }, [active, message])
-  const phase = active
-    ? {
-        label: needsApproval
-          ? t('agentWaitingToolApproval')
-          : workingTool
-            ? t('agentRunCurrentTool', { label: t(kinds[workingTool.kind]) })
-            : t(modelPhase ?? 'replyActivityWaiting'),
-        file: workingTool?.file,
-        stepId: workingTool?.id,
-      }
-    : undefined
-  const label = !current
-    ? t('agentStepsDetails')
-    : run?.status === 'awaiting-review'
-      ? t('agentViewPlan')
-      : run?.status === 'running' && workingPlan !== -1
-        ? t('agentRunCurrentStep', {
-            step: workingPlan + 1,
-            total: task.plan.length,
-            label: task.plan[workingPlan].label,
-          })
-        : phase
-          ? phase.label
-          : run
-            ? t(
-                run.status === 'running' && run.background
-                  ? 'agentRunBackground'
-                  : agentRunStatusLabels[run.status]
-              )
-            : t('agentStepsDetails')
   return (
     <>
       <button
         type="button"
-        className={styles.progressButton}
-        data-current={current}
-        data-testid={current ? 'agent-progress-dock' : 'agent-history-progress'}
         ref={panel.anchorRef}
         {...panel.trigger}
+        className={styles.runtimeLink}
+        data-testid="agent-runtime-entry"
       >
-        {current && run && (
-          <span className={styles.progressDot} aria-hidden="true" data-status={run.status} />
-        )}
-        <span
-          className={styles.progressText}
-          title={label}
-          aria-live={current ? 'polite' : undefined}
-        >
-          {label}
-        </span>
-        <IconChevronDownOutline14 />
+        <IconWarningOutline16 />
+        {t('agentRuntimeWait')}
+        <IconChevronRightOutline14 />
       </button>
       {panel.render(
-        <AssistantTask
-          task={task}
-          sessionId={sessionId}
-          replyId={replyId}
-          current={current}
-          busy={busy}
-          streaming={streaming}
-          phase={phase}
-          onPlanReply={() => {
-            panel.close()
-            editorRef?.current?.focus({ preventScroll: true })
-          }}
-          onPlanApproved={() => panel.close()}
-          onPreview={(source) => {
-            panel.close()
-            setWebPreview(source)
-          }}
-        />
-      )}
-      {webPreview && (
-        <TaskBrowserViewer
-          source={webPreview}
-          close={() => {
-            setWebPreview(undefined)
-            panel.show()
-          }}
-        />
+        <div className={styles.runtimePrompt} data-testid="agent-runtime-prompt">
+          <strong>{t('agentRuntimeNeeded')}</strong>
+          <p>
+            {t('agentRuntimeContinueFile', {
+              name:
+                typeof job.args.path === 'string'
+                  ? job.args.path
+                  : job.tool === 'create_office_report'
+                    ? t('agentRuntimeOffice')
+                    : t('agentPythonStep'),
+            })}
+          </p>
+          <div className={styles.actions}>
+            <Button
+              variant="outlined"
+              size="s"
+              disabled={runtimeInstalling}
+              onClick={() => {
+                void requestAgentRuntime(sessionId, replyId, false)
+                panel.close()
+              }}
+            >
+              {t('agentRuntimeLater')}
+            </Button>
+            <Button
+              size="s"
+              disabled={runtimeInstalling}
+              onClick={async () => {
+                setRuntimeError(undefined)
+                setRuntimeInstalling(true)
+                try {
+                  if (!(await requestAgentRuntime(sessionId, replyId, true))) {
+                    setRuntimeError('agentRuntimeActionFailed')
+                    return
+                  }
+                  const info = await runtimeInfo()
+                  if (!info.installed) {
+                    openSettings('agentRuntime', {
+                      backToConversation: true,
+                      installRuntimeOnOpen: true,
+                    })
+                  }
+                  panel.close()
+                } catch (error) {
+                  setRuntimeError(runtimeInstallError(error))
+                } finally {
+                  setRuntimeInstalling(false)
+                }
+              }}
+            >
+              {t(runtimeInstalling ? 'agentRuntimePreparing' : 'agentRuntimeInstall')}
+            </Button>
+          </div>
+          {runtimeError && <small role="alert">{t(runtimeError)}</small>}
+        </div>
       )}
     </>
   )
@@ -957,6 +1009,30 @@ const OutputFile = ({
   const t = useTranslate()
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle')
   const [preview, setPreview] = useState(false)
+  const [pageState, setPageState] = useState<'idle' | 'opening' | 'failed'>('idle')
+  const opening = useRef(false)
+  const open = async () => {
+    if (!/\.html?$/i.test(file.name) || !workspaceDeviceFiles()) {
+      setPreview(true)
+      return
+    }
+    if (opening.current) { return }
+    opening.current = true
+    setPageState('opening')
+    try {
+      const blob = await loadBackupFile(file.id)
+      if (!blob || blob.size !== file.size) { throw new Error('missing') }
+      await openWorkspacePreview([{ path: 'index.html', text: await blob.text() }], 'index.html', {
+        label: file.name, back: t('agentFileBackChat'), loading: t('agentOpeningPage'),
+        failed: t('taskFilePreviewFailed'), dark: document.body.hasAttribute('data-ds-dark-theme'), waitForClose: true,
+      })
+      setPageState('idle')
+    } catch {
+      setPageState('failed')
+    } finally {
+      opening.current = false
+    }
+  }
   const artifact = useMemo<SessionArtifact>(
     () => ({ ...file, createdAt: file.createdAt ?? createdAt, round }),
     [file, createdAt, round]
@@ -981,15 +1057,16 @@ const OutputFile = ({
           type="button"
           className={styles.file}
           aria-label={t('agentReadyOutput', { name: file.name })}
-          onClick={() => setPreview(true)}
+          onClick={() => void open()}
+          aria-busy={pageState === 'opening' || undefined}
           data-testid="task-output"
         >
           <span className={styles.fileIcon} aria-hidden="true">
-            <IconFileOutline16 />
+            {/\.html?$/i.test(file.name) ? <IconBrowseOutline16 /> : <IconFileOutline16 />}
           </span>
           <span className={styles.fileDetails}>
             <strong>{file.name}</strong>
-            <ArtifactMeta file={artifact} />
+            {pageState === 'opening' ? <small role="status">{t('agentOpeningPage')}</small> : <ArtifactMeta file={artifact} />}
           </span>
         </button>
         <button
@@ -1002,6 +1079,9 @@ const OutputFile = ({
           <IconDownloadOutline16 />
         </button>
       </div>
+      {pageState === 'failed' && <p role="alert" className={styles.fileStatus} data-status="failed">
+        {t('taskFilePreviewFailed')}
+      </p>}
       {status !== 'idle' && (
         <p
           className={styles.fileStatus}
@@ -1018,7 +1098,7 @@ const OutputFile = ({
         </p>
       )}
       {preview && (
-        <ArtifactPreview file={artifact} sessionId={sessionId} close={() => setPreview(false)} />
+        <ArtifactPreview file={artifact} sessionId={sessionId} openPageFromChat close={() => setPreview(false)} />
       )}
     </div>
   )
@@ -1034,10 +1114,16 @@ export const AgentOutputs = ({
   sessionId: string
   createdAt: number
   round?: number
-}) =>
-  task.artifacts.length > 0 ? (
-    <div className={styles.outputs}>
-      {task.artifacts.map((file) => (
+}) => {
+  const t = useTranslate()
+  const [expanded, setExpanded] = useState(false)
+  const id = useId()
+  const files = task.artifacts
+  if (files.length === 0) { return null }
+  const grouped = files.length > 3
+  return (
+    <div className={styles.outputs} id={id}>
+      {(grouped && !expanded ? files.slice(0, 2) : files).map((file) => (
         <OutputFile
           file={file}
           createdAt={createdAt}
@@ -1046,5 +1132,13 @@ export const AgentOutputs = ({
           key={file.id}
         />
       ))}
+      {grouped && (
+        <button type="button" className={styles.more} aria-expanded={expanded} aria-controls={id}
+          onClick={() => setExpanded(value => !value)}>
+          <IconChevronDownOutline14 />
+          {t(expanded ? 'agentFoldOutputs' : 'agentMoreOutputs', { count: files.length - 2 })}
+        </button>
+      )}
     </div>
-  ) : null
+  )
+}

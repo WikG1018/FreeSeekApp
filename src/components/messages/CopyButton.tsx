@@ -14,6 +14,7 @@ export const CopyButton = ({ text }: { text: string }) => {
 
   return (
     <IconButton
+      hitArea="layout"
       icon={copied ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
       tooltip={t('copy')}
       tooltipPlacement="bottom"

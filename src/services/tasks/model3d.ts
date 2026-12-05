@@ -10,7 +10,8 @@ import {
 } from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { taskFileMime, taskFileName } from './artifacts.js'
-import { exportModelStl, inspectModel } from './modelInspection.js'
+import { checkModelMesh, exportModelStl, inspectModel } from './modelInspection.js'
+import { readModelBytes, releaseMeshes } from './modelBytes.js'
 
 export const MODEL_LIMIT = 2 * 1024 * 1024
 const vector = (value: unknown, limit: number): [number, number, number] => {
@@ -123,13 +124,14 @@ export const makeModelFile = async (input: Record<string, unknown>, signal: Abor
     if (!blob || blob.size > MODEL_LIMIT) {
       throw new Error('The model exceeds 2 MiB. Simplify the model and try again.')
     }
-    return {
-      name,
-      blob,
-      parts: model.children.length,
-      vertices: totalVertices,
-      sizeMm: inspectModel(model).size,
-    }
+    // Inspect the actual export; STL flattens the original scene into one triangle mesh.
+    const reopened = await readModelBytes(await blob.arrayBuffer(), format)
+    try {
+      signal.throwIfAborted()
+      const inspection = inspectModel(reopened)
+      return { name, blob, parts: model.children.length, vertices: totalVertices, sizeMm: inspection.size,
+        geometry: { parts:inspection.parts.length, ...checkModelMesh(reopened) } }
+    } finally { releaseMeshes(reopened) }
   } finally {
     for (const mesh of model.children as Mesh<BufferGeometry, MeshStandardMaterial>[]) {
       mesh.geometry.dispose()

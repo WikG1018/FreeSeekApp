@@ -1,4 +1,4 @@
-import { memo, useMemo, type RefObject } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import {
@@ -15,8 +15,9 @@ import {
   formatContextTokens,
   type ContextModel,
 } from '../../services/chat/contextCompression.js'
-import { contextReplyWasRejected } from '../../services/chat/describe.js'
+import { contextReplyWasRejected, previousOfficialTurnLimit } from '../../services/chat/describe.js'
 import { EMPTY_DRAFT, useDrafts } from '../../services/chat/drafts.js'
+import type { Session } from '../../services/chat/types.js'
 import {
   replySystemPrompt,
   setSessionMemoryPaused,
@@ -53,9 +54,17 @@ export const ContextUsage = memo(function ContextUsage({
     ? { kind: 'deepseek' }
     : profile && { kind: 'custom', model, profile }
   // Recalculate settled history after generation or compression, never on stream frames.
-  const session = useChatStore((state) =>
+  const settled = useChatStore((state) =>
     sessionId !== null && !state.streaming[sessionId] ? state.sessionCache[sessionId] : undefined
   )
+  const generating = useChatStore((state) => sessionId !== null && Boolean(state.streaming[sessionId]))
+  const stable = useRef<Session>()
+  const session = settled ?? (generating && sessionId !== null
+    ? stable.current?.id === sessionId ? stable.current : useChatStore.getState().sessionCache[sessionId]
+    : undefined)
+  useLayoutEffect(() => {
+    stable.current = session
+  }, [session])
   const inheritance = useChatStore((state) => (sessionId === null ? state.inheritFrom : null))
   const defaultPrompt = usePersonas((state) =>
     sessionId === null
@@ -74,7 +83,7 @@ export const ContextUsage = memo(function ContextUsage({
   const draftMemoryPaused = useChatStore((state) => sessionId === null && state.draftMemoryPaused)
   const lastQuestion = visible.at(-2)
   const lastError =
-    lastReply?.role === 'assistant' && lastReply.status === 'error'
+    lastReply?.role === 'assistant' && lastReply.status === 'error' && !previousOfficialTurnLimit(lastReply)
       ? lastReply.error?.localMessage
       : undefined
   const rejected =
@@ -132,11 +141,15 @@ export const ContextUsage = memo(function ContextUsage({
   const inputTooLarge = inputBudget !== undefined && inputOnly > inputBudget
   const ratio = history !== undefined && limit ? history / limit : null
   const roundedPercent = Math.round((ratio ?? 0) * 100)
-  const percent = ratio === null ? null : ratio < 1 ? Math.min(99, roundedPercent) : roundedPercent
+  const percent = (ratio ?? 0) < 1 ? Math.min(99, roundedPercent) : roundedPercent
+  const percentText = ratio === null ? null : ratio > 0 && ratio < 0.01 ? '<1%' : `${percent}%`
+  const empty = visible.length === 0 && !session?.inherited && !inheritance && draftTokens === 0
   const progress = Math.min(1, ratio ?? 0)
   const level = progress >= 1 ? 'full' : progress >= CONTEXT_NEAR_LIMIT ? 'near' : undefined
   const title = t('contextUsageTitle')
-  const label = percent === null ? title : t('contextUsageLabel', { percent })
+  const label = percentText === null
+    ? history !== undefined && connection && !limit ? t('contextUsageLimitUnknown') : title
+    : t('contextUsageLabel', { percent: percentText })
   const displayModel = providerModelLabel(model, profile)
   const panel = useOptionPanel(title, {
     side: 'top',
@@ -170,15 +183,19 @@ export const ContextUsage = memo(function ContextUsage({
             strokeWidth="2.5"
           >
             <circle className={styles.ringTrack} cx="10" cy="10" r="8" />
-            <circle
-              className={styles.ringFill}
-              cx="10"
-              cy="10"
-              r="8"
-              strokeDasharray={RING_LENGTH}
-              strokeDashoffset={RING_LENGTH * (1 - progress)}
-              transform="rotate(-90 10 10)"
-            />
+            {empty ? (
+              <circle className={styles.ringEmpty} cx="10" cy="10" r="1.7" />
+            ) : progress > 0 ? (
+              <circle
+                className={styles.ringFill}
+                cx="10"
+                cy="10"
+                r="8"
+                strokeDasharray={RING_LENGTH}
+                strokeDashoffset={RING_LENGTH * (1 - progress)}
+                transform="rotate(-90 10 10)"
+              />
+            ) : null}
           </svg>
         </span>
       </button>
@@ -207,7 +224,7 @@ export const ContextUsage = memo(function ContextUsage({
             <>
               <div className={styles.meter}>
                 <span>
-                  {percent !== null && <strong>{percent}%</strong>}
+                  {percentText !== null && <strong>{percentText}</strong>}
                   {t('contextUsageEstimated')}
                 </span>
                 <span title={limit?.toLocaleString()}>

@@ -94,7 +94,7 @@ public final class BackgroundReplyService extends Service {
         if (service != null && service.lock != null) service.lock.acquire(WAKE_LIMIT);
         if (progress != null && !progress.equals(work.progress)) {
             work.progress = progress;
-            if (service != null && !work.dismissed && !TaskNotifications.appVisible && service.shownWork == work) {
+            if (service != null && !work.dismissed && service.shownWork == work) {
                 long elapsed = SystemClock.elapsedRealtime() - service.lastPostedAt;
                 service.main.removeCallbacks(service.refreshAppearance);
                 service.main.postDelayed(service.refreshAppearance, Math.max(0, LiveTaskProgress.REFRESH_INTERVAL_MS - elapsed));
@@ -147,7 +147,7 @@ public final class BackgroundReplyService extends Service {
         for (Work work : active.values()) latest = work;
         LiveTaskProgress.State progress = null;
         long now = SystemClock.elapsedRealtime();
-        if (latest != null && !latest.dismissed && LiveTaskProgress.showOutsideApp(this)) {
+        if (latest != null && !latest.dismissed && LiveTaskProgress.canShow(this)) {
             progress = latest.progress;
         }
         if (foreground && shownWork == latest && shownCount == active.size() && Objects.equals(shownProgress, progress)) return;
@@ -186,7 +186,8 @@ public final class BackgroundReplyService extends Service {
         }
         if (progress != null && (shownProgress == null || shownWork != latest)) {
             DiagnosticsLog.record(this, "chat", "background.reply-live-requested",
-                new JSObject().put("agent", latest.agent).put("phase", progress.phase().name()));
+                new JSObject().put("agent", latest.agent).put("phase", progress.phase().name())
+                    .put("appVisible", TaskNotifications.appVisible));
         }
         shownWork = latest;
         shownCount = active.size();

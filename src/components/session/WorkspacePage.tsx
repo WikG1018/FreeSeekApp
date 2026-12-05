@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { saveBackup } from '../../services/saveBackup.js'
+import { useChatStore } from '../../services/chat/store.js'
 import { taskFileName } from '../../services/tasks/artifacts.js'
 import {
   exportProjectArchive,
@@ -8,9 +9,12 @@ import {
   type SourceProject,
 } from '../../services/tasks/projectFiles.js'
 import {
+  deleteWorkspace,
   exportWorkspaceBackup,
   getWorkspaceRevision,
+  pruneWorkspaceRevisions,
   readWorkspace,
+  retainedWorkspaceRevisions,
   WorkspaceBackupLimit,
   undoWorkspaceRevision,
   WorkspaceConflict,
@@ -216,9 +220,11 @@ const FileChange = ({ change }: { change: WorkspaceChange }) => {
 export const WorkspacePage = ({
   workspace,
   close,
+  onDelete,
 }: {
   workspace: Workspace
   close: () => void
+  onDelete: () => void
 }) => {
   const t = useTranslate()
   const [tab, setTab] = useState<'files' | 'changes'>('files')
@@ -231,8 +237,22 @@ export const WorkspacePage = ({
   const [openChange, setOpenChange] = useState<number>()
   const [openDiff, setOpenDiff] = useState<string>()
   const [confirm, setConfirm] = useState(false)
+  const [manage, setManage] = useState<{
+    action: 'prune' | 'delete'
+    id: string
+    name: string
+    revision: number
+    removable: number
+  }>()
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<TranslationKey>()
+  const running = useChatStore((state) => Object.keys(state.streaming).some((id) =>
+    state.sessionCache[id]?.workspaceId === workspace.id))
+  const removableRevisions = workspace.revision - (workspace.firstRevision ?? 1) + 1 - retainedWorkspaceRevisions
+  const askToManage = (action: 'prune' | 'delete') => setManage({
+    action, id: workspace.id, name: workspace.name, revision: workspace.revision,
+    removable: removableRevisions,
+  })
   useEffect(() => {
     let active = true
     void Promise.all([readWorkspace(workspace.id), workspaceRevisions(workspace.id, limit + 1)])
@@ -253,7 +273,7 @@ export const WorkspacePage = ({
     return () => {
       active = false
     }
-  }, [workspace.id, workspace.revision, limit])
+  }, [workspace.id, workspace.revision, workspace.firstRevision, limit])
   useEffect(() => {
     if (openChange === undefined) {
       return
@@ -362,7 +382,7 @@ export const WorkspacePage = ({
                     t('projectBackupFilename', { name: workspace.name.slice(0, 64) }),
                     'json'
                   )
-                  return saveBackup(name, file, 'chat')
+                  return saveBackup(file.type === 'application/x-ndjson' ? name + 'l' : name, file, 'chat')
                 }, 'projectSaved')
               }
             >
@@ -562,7 +582,57 @@ export const WorkspacePage = ({
             )}
           </div>
         </div>
+        {files && (
+          <div className={styles.changeActions}>
+            {tab === 'changes' && removableRevisions > 0 && (
+              <Button size="s" variant="outlined" disabled={busy || running} onClick={() => askToManage('prune')}>
+                {t('projectPruneRevisions')}
+              </Button>
+            )}
+            <Button size="s" variant="outlined" disabled={busy || running} onClick={() => askToManage('delete')}>
+              {t('projectDeleteWorkspace')}
+            </Button>
+          </div>
+        )}
       </div>
+      {manage && (
+        <Modal
+          centered
+          title={t(manage.action === 'delete' ? 'projectDeleteWorkspace' : 'projectPruneRevisions')}
+          dismissible={!busy}
+          onClose={() => setManage(undefined)}
+          footer={
+            <div className={styles.changeActions}>
+              <Button size="m" variant="outlined" disabled={busy} onClick={() => setManage(undefined)}>
+                {t('cancel')}
+              </Button>
+              <Button size="m" variant={manage.action === 'delete' ? 'danger' : 'primary'} disabled={busy || running} onClick={() => {
+                const removal = manage.action === 'delete'
+                setManage(undefined)
+                void perform(async () => {
+                  if (manage.id !== workspace.id) {
+                    throw new WorkspaceConflict()
+                  }
+                  if (removal) {
+                    await deleteWorkspace(manage.id, manage.revision)
+                    onDelete()
+                    return true
+                  }
+                  const pruned = await pruneWorkspaceRevisions(manage.id, manage.revision)
+                  setOpenChange(undefined)
+                  return pruned
+                }, removal ? 'projectWorkspaceRemoved' : 'projectRevisionsPruned')
+              }}>
+                {t(manage.action === 'delete' ? 'delete' : 'confirm')}
+              </Button>
+            </div>
+          }
+        >
+          <p>{manage.action === 'delete'
+            ? t('projectDeleteWorkspaceHelp', { name: manage.name })
+            : t('projectPruneRevisionsHelp', { count: manage.removable, kept: retainedWorkspaceRevisions })}</p>
+        </Modal>
+      )}
     </Modal>
   )
 }

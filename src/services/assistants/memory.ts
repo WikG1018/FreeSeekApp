@@ -323,7 +323,7 @@ const stillSameConnection = (connection: Connection) =>
 export const memoryForRequest = async ({
   sessionId,
   connection,
-  scope,
+  agentId,
   query,
   recentQueries,
   availableTokens,
@@ -334,7 +334,7 @@ export const memoryForRequest = async ({
 }: {
   sessionId: string
   connection: Connection
-  scope?: MemoryScope
+  agentId?: string
   query: string
   recentQueries?: string[]
   availableTokens: number
@@ -342,9 +342,9 @@ export const memoryForRequest = async ({
   nativeWeb: boolean
   skippedConnections: Set<string>
   signal: AbortSignal
-}): Promise<{ text: string; use?: MemoryUse; notes: MemoryNote[]; failed?: boolean }> => {
-  const empty = { text: '', notes: [] }
-  if (paused() || scope?.memory === 'off' || availableTokens <= 0 || signal.aborted) {
+}): Promise<{ text: string; use?: MemoryUse; failed?: boolean }> => {
+  const empty = { text: '' }
+  if (paused() || availableTokens <= 0 || signal.aborted) {
     return empty
   }
   const state = useAssistantLibrary.getState()
@@ -363,7 +363,15 @@ export const memoryForRequest = async ({
   if (!library.enabled || paused() || signal.aborted || !stillSameConnection(connection)) {
     return empty
   }
-  let notes = selectMemories(library.memories, query, scope, availableTokens, recentQueries)
+  const recall = (current: Awaited<ReturnType<typeof readAssistantLibrary>>, notes = current.memories) =>
+    selectMemories(
+      notes,
+      query,
+      agentId ? { agentId, memory: current.agents.find(({ id }) => id === agentId)?.memory ?? 'off' } : undefined,
+      availableTokens,
+      recentQueries
+    )
+  let notes = recall(library)
   if (!notes.length) {
     return empty
   }
@@ -409,13 +417,7 @@ export const memoryForRequest = async ({
       return empty
     }
     const confirmed = new Map(notes.map((note) => [note.id, note.revision]))
-    notes = selectMemories(
-      library.memories.filter((note) => confirmed.get(note.id) === note.revision),
-      query,
-      scope,
-      availableTokens,
-      recentQueries
-    )
+    notes = recall(library, library.memories.filter((note) => confirmed.get(note.id) === note.revision))
   }
   if (!notes.length) {
     return empty
@@ -426,23 +428,5 @@ export const memoryForRequest = async ({
   return {
     text,
     use: { references: notes.map(({ id, revision }) => ({ id, revision })), tokens },
-    notes,
   }
-}
-
-export const searchUsesPrivateMemory = (query: string, notes: MemoryNote[]) => {
-  if (containsCredential(query)) {
-    return true
-  }
-  const cleaned = normalize(query).replace(/[^\p{L}\p{N}]/gu, '')
-  const length = /\p{Script=Han}/u.test(cleaned) ? 9 : 16
-  return notes.some((note) => {
-    const privateText = normalize(note.text).replace(/[^\p{L}\p{N}]/gu, '')
-    for (let index = 0; index + length <= cleaned.length; index++) {
-      if (privateText.includes(cleaned.slice(index, index + length))) {
-        return true
-      }
-    }
-    return false
-  })
 }

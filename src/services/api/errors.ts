@@ -1,4 +1,4 @@
-import { ApiError } from './client.js'
+import { ApiError } from './errorTypes.js'
 
 /**
  * 接口失败的统一分类。各调用方按自己的场景给同一种情况配不同文案，
@@ -40,6 +40,9 @@ export const classifyApiError = (error: unknown): ApiErrorCondition => {
   if (!(error instanceof ApiError)) {
     return 'other'
   }
+  if (error.localMessage?.key === 'replyInsufficientBalance') {
+    return 'insufficientBalance'
+  }
   if (error.status === undefined) {
     return error.kind === 'network' ? 'network' : 'other'
   }
@@ -48,6 +51,12 @@ export const classifyApiError = (error: unknown): ApiErrorCondition => {
 
 /** 重试可能成功的情况：网络、限流、服务端繁忙；参数或鉴权类错误重试无用 */
 export const isRetryableApiError = (error: unknown): boolean => {
+  if (error instanceof ApiError &&
+    ['providerNetworkOffline', 'providerNetworkDns', 'providerNetworkTls'].includes(
+      error.localMessage?.key ?? ''
+    )) {
+    return false
+  }
   const condition = classifyApiError(error)
   return (
     !(error instanceof ApiError) ||
@@ -102,25 +111,29 @@ const PARSE_FAILED_PATTERNS = [
   /The image is too large to process/i,
   /password-protected/i,
   /Failed to recognize the file/i,
+  /\bparsing result is incomplete\b/i,
 ]
 
-/**
- * 识别 Files API 上传的 400。配额类文案带上限数值，单个 Key 与账号合计（across all sub keys）共用同一提示。
- */
+/** 识别 Files API 的上传配额和解析错误。 */
 export const getUploadErrorInfo = (error: unknown): UploadErrorInfo | null => {
-  if (!(error instanceof ApiError) || error.status !== 400) {
+  if (!(error instanceof ApiError)) {
     return null
   }
   const { message } = error
-  const count = /User file count limit exceeded.*?limit (\d+)/i.exec(message)
-  if (count) {
-    return { code: 'fileCountLimit', limit: count[1] }
+  if (error.status === 400) {
+    const count = /User file count limit exceeded.*?limit (\d+)/i.exec(message)
+    if (count) {
+      return { code: 'fileCountLimit', limit: count[1] }
+    }
+    const storage = /User storage quota exceeded.*?limit ([\d.]+) GB/i.exec(message)
+    if (storage) {
+      return { code: 'storageLimit', limit: storage[1] }
+    }
   }
-  const storage = /User storage quota exceeded.*?limit ([\d.]+) GB/i.exec(message)
-  if (storage) {
-    return { code: 'storageLimit', limit: storage[1] }
-  }
-  if (PARSE_FAILED_PATTERNS.some((pattern) => pattern.test(message))) {
+  if (
+    (error.status === 400 || error.status === 500) &&
+    PARSE_FAILED_PATTERNS.some((pattern) => pattern.test(message))
+  ) {
     return { code: 'parseFailed' }
   }
   return null

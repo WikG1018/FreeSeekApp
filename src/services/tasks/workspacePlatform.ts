@@ -9,6 +9,7 @@ import {
   type SourceProject,
 } from './projectFiles.js'
 import { createWorkspace } from './workspaces.js'
+import type { HtmlCheck } from './htmlFrame.js'
 
 const Native = registerPlugin<{
   pickFolder(options: {
@@ -43,6 +44,7 @@ const Native = registerPlugin<{
     listener: (result: { sessionId?: string }) => void
   ): Promise<PluginListenerHandle>
   cancel(options: { id: string }): Promise<void>
+  checkHtml(options: { html: string; inspectMotion: boolean }): Promise<HtmlCheck>
   preview(options: {
     id: string
     entry: string
@@ -50,6 +52,7 @@ const Native = registerPlugin<{
     label: string
     back: string
     dark: boolean
+    waitForClose?: boolean
     loading: string
     failed: string
   }): Promise<void>
@@ -57,6 +60,17 @@ const Native = registerPlugin<{
 
 export const workspaceDeviceFiles = () =>
   Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('WorkspaceFiles')
+
+export const checkHtmlStartup = async (html: string, signal: AbortSignal, inspectMotion = false): Promise<HtmlCheck> => {
+  if (workspaceDeviceFiles()) {
+    return Native.checkHtml({ html, inspectMotion }).catch(() => ({ status: 'unavailable' as const }))
+  }
+  if (!Capacitor.isNativePlatform()) {
+    const { checkBrowserHtml } = await import('./htmlFrame.js')
+    return checkBrowserHtml(html, signal, inspectMotion)
+  }
+  return { status: 'unavailable' as const }
+}
 
 type Progress = (done: number, total: number) => void
 const importStage = async (
@@ -165,7 +179,7 @@ export const importGithubWorkspace = async (
 export const openWorkspacePreview = (
   files: SourceProject,
   entry: string,
-  display: { label: string; back: string; dark: boolean; loading: string; failed: string }
+  display: { label: string; back: string; dark: boolean; loading: string; failed: string; waitForClose?: boolean }
 ) => Native.preview({ id: createId(), files, entry, ...display })
 
 export const captureReader = async (area: DOMRect) => {

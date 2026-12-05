@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
-import { useTranslate } from '../../i18n/index.js'
+import { useTranslate, type TranslationMessage } from '../../i18n/index.js'
 import {
   refreshHistoryVault,
   restoreHistoryVault,
+  saveHistoryVaultCopy,
   useHistoryVault,
 } from '../../services/chat/historyVault.js'
+import { BackupError } from '../../services/chat/history/errors.js'
+import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import styles from './HistoryVault.module.css'
@@ -37,7 +40,7 @@ export const useHistoryVaultRestore = (onResult: (result: HistoryVaultResult) =>
     setFailed(false)
     try {
       const result = await restoreHistoryVault()
-      if (result && (result.sessions > 0 || result.originals > 0 || result.kept > 0)) {
+      if (result && (result.sessions > 0 || result.originals > 0 || result.kept > 0 || result.skipped)) {
         onResult(result)
       } else {
         setFailed(true)
@@ -85,11 +88,11 @@ export const HistoryVaultRestore = ({
       {recoverable && vault.protectedSessions !== null && !running && (
         <div>
           <p className={styles.note}>
-            {t('historyVaultCanRestore', { count: vault.protectedSessions })}
+            {t(vault.protectedSessions === 1 ? 'historyVaultCanRestoreOne' : 'historyVaultCanRestore', { count: vault.protectedSessions })}
           </p>
           {vault.protectedOriginals !== null && (
             <p className={styles.note}>
-              {t('historyVaultOriginals', { count: vault.protectedOriginals })}
+              {t(vault.protectedOriginals === 1 ? 'historyVaultOneOriginal' : 'historyVaultOriginals', { count: vault.protectedOriginals })}
             </p>
           )}
         </div>
@@ -122,6 +125,46 @@ export const HistoryVaultRestore = ({
   )
 }
 
+export const HistoryVaultExport = ({ disabled }: { disabled: boolean }) => {
+  const t = useTranslate()
+  const [working, setWorking] = useState(false)
+  const [notice, setNotice] = useState<(TranslationMessage & { error?: boolean })>()
+  const save = async () => {
+    setWorking(true)
+    setNotice(undefined)
+    try {
+      const saved = await saveHistoryVaultCopy()
+      if (saved) {
+        setNotice(saved.missing ? {
+          key: 'historyVaultExportMissing', params: { count: saved.missing },
+        } : { key: 'historyExportSaved' })
+      }
+    } catch (error) {
+      logEvent('backup', 'export.vault-copy-failed', diagnosticError(error), 'warn')
+      setNotice({
+        key: error instanceof BackupError && error.key.startsWith('history')
+          ? error.key : 'historyVaultExportFailed',
+        error: true,
+      })
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  return (
+    <div className={styles.recovery}>
+      <Button variant="outlined" size="m" disabled={disabled || working} onClick={() => void save()}>
+        {t(working ? 'historyVaultExporting' : 'historyVaultExport')}
+      </Button>
+      {notice && (
+        <p className={notice.error ? styles.error : styles.note} role={notice.error ? 'alert' : 'status'}>
+          {t(notice.key, notice.params)}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export const HistoryVaultOutcome = ({
   result,
   close,
@@ -131,9 +174,11 @@ export const HistoryVaultOutcome = ({
 }) => {
   const t = useTranslate()
   const restored = result.sessions > 0 || result.originals > 0
-  const title = !restored
-    ? 'historyVaultKept'
-    : result.missing > 0 ? 'historyVaultRestoredPartial' : 'historyVaultRestored'
+  const title = result.skipped
+    ? 'historyVaultRestoreNeedsAttention'
+    : !restored
+      ? 'historyVaultKept'
+      : result.missing > 0 ? 'historyVaultRestoredPartial' : 'historyVaultRestored'
   return (
     <Modal
       centered
@@ -146,6 +191,7 @@ export const HistoryVaultOutcome = ({
         {result.originals > 0 && <p>{t('historyVaultRestoredOriginals', { count: result.originals })}</p>}
         {result.kept > 0 && <p>{t('historyVaultKeptSessions', { count: result.kept })}</p>}
         {result.missing > 0 && <p>{t('historyVaultRestoreMissing', { count: result.missing })}</p>}
+        {result.skipped && <p>{t('historyVaultRestoreSkipped', { count: result.skipped })}</p>}
       </div>
     </Modal>
   )

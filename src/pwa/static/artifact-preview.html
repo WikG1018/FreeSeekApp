@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; media-src data:; font-src data:; frame-src about:; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}body{background:white}</style>
+</head>
+<body>
+<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="HTML"></iframe>
+<script>
+// Only this shell receives project files. The generated page runs in a separate opaque frame.
+window.addEventListener('message', function receive(event) {
+  if (window.parent === window || event.source !== window.parent ||
+      event.origin !== location.origin ||
+      event.data !== 'freeseek-preview-connect' || !event.ports[0]) return;
+  window.removeEventListener('message', receive);
+  const port = event.ports[0];
+  port.onmessage = ({data}) => render(port, data);
+  port.postMessage('ready');
+});
+function render(port, data) {
+  if (!Array.isArray(data.files)) return;
+  const files = new Map(data.files.map(file => [file.path, file.text]));
+  const entry = data.entry;
+  const source = files.get(entry);
+  if (typeof source !== 'string') return;
+  const frame = document.querySelector('iframe');
+  const page = new DOMParser().parseFromString(source, 'text/html');
+  const monitor = page.createElement('script');
+  monitor.textContent = "(" + function () {
+    function fail(detail) { parent.postMessage({previewError: String(detail).slice(0,240)}, '*'); }
+    addEventListener('error', e => { if (e.message) { e.preventDefault(); fail(e.message); } });
+    addEventListener('unhandledrejection', e => { e.preventDefault(); fail(e.reason && e.reason.message || e.reason); });
+  }.toString() + ")()";
+  page.head.prepend(monitor);
+  // Only the trusted parent supplies the bundled observer. The one-use token stays inside its closure.
+  const token = typeof data.observer === 'string' ? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-') : '';
+  if (token) {
+    const probe = page.createElement('script');
+    probe.textContent = '(function(){document.currentScript.remove();const post=parent.postMessage.bind(parent);' +
+      'const inspect=' + data.observer + ';addEventListener("load",()=>setTimeout(()=>inspect(observed=>post({token:' +
+      JSON.stringify(token) + ',observed},"*")),250),{once:true})})()';
+    page.head.prepend(probe);
+  }
+  let failed = false;
+  addEventListener('message', event => {
+    if (event.source === frame.contentWindow && event.data && typeof event.data.previewError === 'string') {
+      failed = true;
+      port.postMessage({status:'error', detail:event.data.previewError.slice(0,240)});
+    }
+    if (!failed && token && event.source === frame.contentWindow && event.data && event.data.token === token) {
+      port.postMessage({status:'opened', observed:event.data.observed});
+    }
+  });
+  frame.onload = () => setTimeout(() => {
+    if (!failed) port.postMessage({status:'opened'});
+  }, token ? 2400 : 250);
+  const base = new URL(entry, 'https://project.invalid/');
+  for (const node of page.querySelectorAll('script[src],link[rel~="stylesheet"][href],img[src],image[href]')) {
+    const key = node.hasAttribute('src') ? 'src' : 'href';
+    let url;
+    try { url = new URL(node.getAttribute(key), base); } catch { continue; }
+    if (url.origin !== base.origin) continue;
+    let path;
+    try { path = decodeURIComponent(url.pathname.slice(1)); } catch { continue; }
+    const text = files.get(path);
+    if (text === undefined) continue;
+    const mime = node.localName === 'script' ? 'text/javascript' :
+      node.localName === 'link' ? 'text/css' : /\.svg$/i.test(path) ? 'image/svg+xml' : null;
+    if (mime) node.setAttribute(key, 'data:' + mime + ';charset=utf-8,' + encodeURIComponent(text));
+  }
+  frame.srcdoc = '<!doctype html>' + page.documentElement.outerHTML;
+}
+</script>
+</body>
+</html>

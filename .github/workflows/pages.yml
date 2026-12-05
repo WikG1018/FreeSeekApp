@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
       pages: read
@@ -48,6 +48,12 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Install test browser
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Verify app and offline shell
+        run: pnpm test:compat && pnpm test:smoke && pnpm test && node scripts/test/pwa-shell-cases.mjs
 
       - name: Stage Android runtime and corresponding source
         shell: bash

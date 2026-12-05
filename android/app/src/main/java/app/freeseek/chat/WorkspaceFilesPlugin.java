@@ -390,12 +390,48 @@ public class WorkspaceFilesPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void checkHtml(PluginCall call) {
+        String html = call.getString("html");
+        if (html == null || html.getBytes(StandardCharsets.UTF_8).length > MAX_FILE || Build.VERSION.SDK_INT < 28) {
+            call.resolve(new JSObject().put("status", "unavailable"));
+            return;
+        }
+        Handler main = new Handler(Looper.getMainLooper());
+        AtomicBoolean settled = new AtomicBoolean();
+        Runnable timeout = () -> {
+            if (settled.compareAndSet(false, true)) call.resolve(new JSObject().put("status", "unavailable"));
+        };
+        android.os.ResultReceiver reply = new android.os.ResultReceiver(main) {
+            @Override protected void onReceiveResult(int code, android.os.Bundle data) {
+                if (data == null || !settled.compareAndSet(false, true)) return;
+                main.removeCallbacks(timeout);
+                String status = data.getString("status", "unavailable");
+                int bits = data.getInt("observed", 0);
+                JSObject facts = new JSObject().put("motion", (bits & 1) != 0)
+                    .put("paused", (bits & 2) != 0).put("resumed", (bits & 4) != 0);
+                DiagnosticsLog.record(getContext(), "chat", "task.html.checked",
+                    new JSObject().put("status", status).put("observed", bits));
+                call.resolve(new JSObject().put("status", status).put("detail", data.getString("detail", "")).put("observed", facts));
+            }
+        };
+        try {
+            main.postDelayed(timeout, 7500);
+            getContext().startService(new Intent(getContext(), HtmlCheckService.class)
+                .putExtra("reply", reply).putExtra("html", html)
+                .putExtra("inspectMotion", Boolean.TRUE.equals(call.getBoolean("inspectMotion", false))));
+        } catch (RuntimeException error) {
+            main.removeCallbacks(timeout);
+            timeout.run();
+        }
+    }
+
+    @PluginMethod
     public void preview(PluginCall call) {
         String id = call.getString("id");
         String entry = call.getString("entry", "");
         JSArray files = call.getArray("files");
         if (Build.VERSION.SDK_INT < 29 || !token(id)
-                || !safePath(entry) || !entry.toLowerCase(Locale.ROOT).endsWith(".html")
+                || !safePath(entry) || !entry.toLowerCase(Locale.ROOT).matches(".*\\.html?")
                 || files == null || files.length() > MAX_FILES) {
             call.reject("invalid preview request");
             return;
@@ -427,8 +463,25 @@ public class WorkspaceFilesPlugin extends Plugin {
                 view.putExtra("loading", call.getString("loading", "Loading"));
                 view.putExtra("failed", call.getString("failed", "Could not load preview"));
                 view.putExtra("dark", Boolean.TRUE.equals(call.getBoolean("dark")));
+                // Keep writes to the diagnostic log in the main process.
+                view.putExtra("feedback", new android.os.ResultReceiver(new Handler(Looper.getMainLooper())) {
+                    @Override protected void onReceiveResult(int outcome, android.os.Bundle data) {
+                        if (data == null) return;
+                        String event = outcome == WorkspacePreviewActivity.FRAME_DRAWN
+                            ? "task.html.preview-ready" : "task.html.preview-failed";
+                        DiagnosticsLog.record(getContext(), "chat", event, new JSObject()
+                            .put("stage", data.getString("stage")).put("elapsedMs", data.getLong("elapsedMs")));
+                    }
+                });
                 getActivity().runOnUiThread(() -> {
-                    try { getActivity().startActivity(view); call.resolve(); }
+                    try {
+                        if (Boolean.TRUE.equals(call.getBoolean("waitForClose"))) {
+                            startActivityForResult(call, view, "previewClosed");
+                        } else {
+                            getActivity().startActivity(view);
+                            call.resolve();
+                        }
+                    }
                     catch (Exception error) { remove(stage(id, ".preview")); call.reject("cannot show preview"); }
                 });
             } catch (Exception error) {
@@ -436,5 +489,10 @@ public class WorkspaceFilesPlugin extends Plugin {
                 call.reject("workspace preview unavailable");
             }
         });
+    }
+
+    @ActivityCallback
+    private void previewClosed(PluginCall call, ActivityResult result) {
+        if (call != null) call.resolve();
     }
 }

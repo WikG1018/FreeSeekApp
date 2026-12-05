@@ -71,7 +71,7 @@ public final class AgentGoalService extends Service {
     private static final Pattern RUN_STATUS = Pattern.compile("running|paused|blocked|partial|completed|stopped|failed");
     private static final Pattern STOP_REASON = Pattern.compile(
         "budget-time|budget-requests|context-limit|output-limit|tools-unavailable|provider-error|"
-        + "source-failed|waiting-browser|waiting-foreground|criteria-unmet|no-progress|interrupted|storage|host-unavailable|host-busy|"
+        + "source-failed|execution-failed|waiting-browser|waiting-foreground|criteria-unmet|deliverable-missing|page-unverified|no-progress|interrupted|storage|host-unavailable|host-busy|"
         + "notification-permission|system-timeout|user|request-unconfirmed|provider-rate-limit|provider-timeout|connection-changed"
     );
     private static final Pattern READ_OR_EFFECT_ERROR = Pattern.compile(
@@ -232,7 +232,7 @@ public final class AgentGoalService extends Service {
     private static void reportProgress(Ticket ticket, LiveTaskProgress.State progress) {
         if (!LiveTaskProgress.supported() || ticket.stop.get() != null || progress.equals(ticket.progress)) return;
         ticket.progress = progress;
-        if (!TaskNotifications.appVisible) MAIN.post(() -> {
+        MAIN.post(() -> {
             AgentGoalService service = instance;
             if (service == null || service.running != ticket || ticket.progressDismissed) return;
             long elapsed = SystemClock.elapsedRealtime() - service.lastPostedAt;
@@ -312,7 +312,7 @@ public final class AgentGoalService extends Service {
         String status = run(view).optString("status");
         if ("pause".equals(action)) return "paused".equals(status);
         if ("stopped".equals(status)) return true;
-        if (!resumable(status)) return false;
+        if (!resumable(status) && !"awaiting-input".equals(status)) return false;
         String state = db.state(id);
         if (state == null) return false;
         AgentGoalKernel engine = new AgentGoalKernel(context);
@@ -503,15 +503,25 @@ public final class AgentGoalService extends Service {
                 previous = engine.call("stop", previous, "interrupted", now());
                 status = run(previous).optString("status");
             }
-            if (!resumable(status)) return "already-finished";
+            if (!resumable(status) && !"awaiting-input".equals(status)) return "already-finished";
             ticket.githubRetryAt = new JSONObject(previous).optLong("hostGithubRetryAt");
             JSONObject decision = new JSONObject().put("retryUnconfirmed", retryUnconfirmed)
+                .put("delivery", input.optJSONObject("delivery"))
                 .put("requestLimit", input.getJSONObject("run").optLong("requestLimit"))
                 .put("stream", input.getJSONObject("body").optBoolean("stream"));
+            org.json.JSONArray answers = input.getJSONObject("run").optJSONArray("answers");
+            if (answers != null && answers.length() > 0) decision.put("answer", answers.optJSONObject(answers.length() - 1));
             prepared = engine.call("resume", previous, now(), decision.toString());
             if (!"running".equals(run(prepared).optString("status"))) {
                 commit(db, engine, ticket.id, prepared, null);
                 return run(prepared).optString("reason", "interrupted");
+            }
+            // The app can recover a mirrored copy or recreate a missing file in the foreground.
+            JSONArray saved = new JSONObject(prepared).optJSONArray("artifacts");
+            for (int index = 0; saved != null && index < saved.length(); index++) {
+                String artifactId = saved.getJSONObject(index).getString("id");
+                AgentGoalStore.Artifact original = db.artifact(ticket.id, artifactId, true);
+                if (original == null || !original.hasVerifiedBytes()) return "foreground-required";
             }
         } else {
             prepared = new JSONObject(engine.call("create", input.toString()))
@@ -592,7 +602,7 @@ public final class AgentGoalService extends Service {
     }
 
     private LiveTaskProgress.State liveProgress(Ticket ticket) {
-        return !ticket.progressDismissed && ticket.stop.get() == null && LiveTaskProgress.showOutsideApp(this)
+        return !ticket.progressDismissed && ticket.stop.get() == null && LiveTaskProgress.canShow(this)
             ? ticket.progress : null;
     }
 
@@ -663,6 +673,11 @@ public final class AgentGoalService extends Service {
             instance = this;
             shownProgress = progress;
             lastPostedAt = SystemClock.elapsedRealtime();
+            if (progress != null) {
+                DiagnosticsLog.record(this, "agent", "goal.live-requested",
+                    new JSObject().put("phase", progress.phase().name())
+                        .put("appVisible", TaskNotifications.appVisible));
+            }
             PowerManager power = getSystemService(PowerManager.class);
             if (power != null) {
                 ticket.wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, getPackageName() + ":agent-goal");
@@ -899,6 +914,8 @@ public final class AgentGoalService extends Service {
         StringBuilder event = new StringBuilder();
         String failure = "provider-network";
         long progressAt = SystemClock.elapsedRealtime();
+        long firstOutputAt = -1;
+        long lastOutputAt = -1;
         int bytes = 0;
         try {
             while (!source.exhausted()) {
@@ -914,6 +931,8 @@ public final class AgentGoalService extends Service {
                     if ("complete".equals(phase)) break;
                     if (!phase.isEmpty()) {
                         progressAt = SystemClock.elapsedRealtime();
+                        if (firstOutputAt < 0) firstOutputAt = progressAt;
+                        lastOutputAt = progressAt;
                         ticket.renewWake();
                         ModelActivity previous = ticket.activity;
                         long now = System.currentTimeMillis();
@@ -939,6 +958,9 @@ public final class AgentGoalService extends Service {
             failure = "provider-stream";
         }
         JSONObject result = new JSONObject(ticket.kernel.call("finishModelStream", failure));
+        if (firstOutputAt >= 0 && lastOutputAt > firstOutputAt) {
+            result.put("outputDurationMs", lastOutputAt - firstOutputAt);
+        }
         return result.put("downloadedBytes", bytes);
     }
 

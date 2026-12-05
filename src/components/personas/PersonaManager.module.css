@@ -234,7 +234,7 @@
   grid-template-columns: 1fr 1fr;
   column-gap: 8px;
 }
-@media (max-width: 359px) {
+@media (max-width: 360px) {
   .toolButton svg {
     margin-right: 3px;
     width: 14px;

@@ -374,7 +374,7 @@ button.row:active:not(:disabled),
   height: 25px;
   border-radius: 14px;
   background: var(--fs-switch-off);
-  transition: background-color 140ms ease;
+  transition: background-color var(--fs-duration-quick) ease;
 }
 .toggleThumb {
   position: absolute;
@@ -931,6 +931,38 @@ button.row:active:not(:disabled),
   font-size: 14px;
   line-height: 22px;
   color: var(--dsw-alias-label-secondary);
+}
+
+.storageDetails {
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--fs-secondary-text);
+}
+
+.storageDetails dl {
+  margin: 0 0 12px;
+}
+
+.storageDetails dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 5px;
+}
+
+.storageDetails dd {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.storageDetails p {
+  margin: 0 0 12px;
+}
+
+.storageDetails button {
+  gap: 6px;
 }
 
 /* 数据管理页：官方 App 导出指引 */

@@ -1,7 +1,10 @@
-import { ApiError } from './errorTypes.js'
-import type { MessageStreamEvent } from './types.js'
-import type { TaskToolset } from './searchTool.js'
-import { logEvent } from '../diagnostics/log.js'
+import { ApiError } from '../../src/services/api/errorTypes.js'
+import type { MessageStreamEvent } from '../../src/services/api/types.js'
+import type { TaskToolset } from '../../src/services/api/searchTool.js'
+import { logEvent } from '../../src/services/diagnostics/log.js'
+import { streamProviderMessage } from '../../src/services/api/providerClient.js'
+import { providerOutputBudget, validateProfile, type ProviderProfile } from '../../src/services/providers.js'
+import { customReasoning } from '../../src/services/reasoning.js'
 
 export const agentProbePrompt =
   'Call freeseek_tool_probe once with value 42. Then reply with exactly the tool result.'
@@ -35,6 +38,18 @@ const readChecks = (): [string, Check][] => {
 
 export const previousAgentToolCheck = (identity: AgentToolIdentity) =>
   readChecks().find(([key]) => key === keyFor(identity))?.[1]
+
+export const testProviderTools = async (profile: ProviderProfile, signal: AbortSignal) => {
+  const configuration = validateProfile(profile)
+  const capability = customReasoning(configuration, configuration.model)
+  return verifyAgentTools(configuration, (task) => streamProviderMessage(
+    configuration, configuration.model,
+    [{ role: 'user', content: [{ type: 'text', text: agentProbePrompt }] }],
+    agentProbeSystem, signal,
+    capability && { adapter: capability.adapter, level: capability.defaultLevel },
+    { task, maxOutputTokens: Math.min(providerOutputBudget(configuration, configuration.model), 1024) }
+  ), signal)
+}
 
 export const verifyAgentTools = async (
   identity: AgentToolIdentity,

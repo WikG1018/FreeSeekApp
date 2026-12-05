@@ -75,7 +75,7 @@ export const runTaskModeCases = async (run) => {
           await new Promise((resolve) =>
             requestAnimationFrame(() => requestAnimationFrame(resolve))
           )
-          const bounds = row.parentElement
+          const bounds = row.closest('[data-testid="chat-composer"]')
             .querySelector('[data-testid="composer-input-surface"]')
             .getBoundingClientRect()
           const buttons = Array.from(row.querySelectorAll('[data-toolbar-control]'))
@@ -672,6 +672,7 @@ export const runTaskModeCases = async (run) => {
       const declaration = result.requests[0].tools.map(({ name }) => name)
       assert.deepEqual(declaration, [
         'update_task_plan',
+        'ask_task_question',
         'calculate',
         'list_task_files',
         'analyze_table',
@@ -993,9 +994,9 @@ export const runTaskModeCases = async (run) => {
         a.store.sendMessage('task-web')
       }, draft)
       await page.waitForFunction(() => window.__webFixture?.calls.length === 3)
-      await page.getByTestId('agent-progress-dock').click()
+      assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
       await page
-        .getByTestId('agent-run-summary')
+        .getByTestId('agent-action-error')
         .getByText('网页可能已移除，或需要登录后查看。')
         .waitFor()
       await page.getByRole('button', { name: '停止生成', exact: true }).click()
@@ -1123,8 +1124,9 @@ export const runTaskModeCases = async (run) => {
           'https://example.org/guide',
         ]
       )
-      await page.getByTestId('agent-progress-dock').click()
-      const activity = page.getByTestId('agent-run-summary')
+      await page.getByTestId('agent-trace-toggle').click()
+      const activity = page.getByTestId('agent-trace')
+      await activity.getByRole('button', { name: '读取 8 次', exact: true }).click()
       const read = activity.getByRole('button', { name: '读取记录', exact: true }).first()
       await read.click()
       await activity.getByRole('link', { name: '打开原网页', exact: true }).first().waitFor()
@@ -1338,7 +1340,7 @@ export const runTaskModeCases = async (run) => {
       assert.equal(await page.evaluate(() => window.__taskActivity()), 0)
       await dialog.getByRole('button', { name: /^Agent 模式/ }).click()
       await page
-        .getByTestId('agent-progress-dock')
+        .getByTestId('agent-live-step')
         .getByText(/查找公开资料/)
         .waitFor()
       const result = await page.evaluate(async () => {
@@ -1358,7 +1360,7 @@ export const runTaskModeCases = async (run) => {
   )
 
   await run(
-    'agent presentation keeps thinking collapsed and opens execution details from the dock',
+    'agent presentation keeps thinking collapsed and opens tool details inside the reply',
     async (page) => {
       await page.evaluate(async () => {
         const a = window.__audit
@@ -1443,6 +1445,9 @@ export const runTaskModeCases = async (run) => {
       })
       const reply = page.locator('[data-message-id="response"]')
       const thinking = reply.getByTestId('agent-thinking').getByRole('button')
+      assert.equal(await thinking.count(), 0)
+      // A sidebar result can point at model narration inside the collapsed activity history.
+      await page.evaluate(() => window.__audit.store.selectSession('agent-visible', 'response'))
       await thinking.waitFor()
       assert.equal(await thinking.getAttribute('aria-expanded'), 'false')
       assert.equal(await reply.getByText('单独展开这段思考。', { exact: true }).count(), 0)
@@ -1454,24 +1459,23 @@ export const runTaskModeCases = async (run) => {
         await tools
           .locator('[data-status]')
           .evaluateAll((rows) => rows.map((row) => row.dataset.status)),
-        ['done', 'failed']
+        ['done']
       )
       assert.ok(order.indexOf('我先核对更新记录。') < order.indexOf('CHANGELOG.md'))
-      assert.ok(order.indexOf('CHANGELOG.md') < order.indexOf('已核对更新记录，问题列表待补。'))
-      const dock = page.getByTestId('agent-progress-dock')
-      await dock.getByText('部分完成', { exact: true }).click()
-      const progress = page.getByTestId('agent-run-summary')
-      await progress.getByRole('button', { name: '继续未完成项', exact: true }).waitFor()
+      assert.ok(order.indexOf('已核对更新记录，问题列表待补。') < order.indexOf('本轮轨迹'))
+      assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
+      await reply.getByTestId('agent-action-error').waitFor()
+      const progress = reply.getByTestId('agent-run-details')
+      await reply.getByTestId('agent-run-recovery').getByRole('button', { name: '继续任务', exact: true }).waitFor()
+      assert.equal(await progress.getByRole('button', { name: /继续/ }).count(), 0)
       const criteria = progress.locator('ol').first().getByRole('listitem')
       assert.deepEqual(
         await criteria.evaluateAll((rows) => rows.map((row) => row.dataset.status)),
         ['todo', 'done']
       )
-      await progress.getByRole('button', { name: '读取记录', exact: true }).click()
-      await progress.getByText('第 1–20 行', { exact: false }).waitFor()
-      await progress.getByText('这是本次读取保存的文字。', { exact: true }).waitFor()
-      await page.keyboard.press('Escape')
-      await progress.waitFor({ state: 'hidden' })
+      await tools.getByRole('button', { name: '读取记录', exact: true }).click()
+      await tools.getByText('第 1–20 行', { exact: false }).waitFor()
+      await tools.getByText('这是本次读取保存的文字。', { exact: true }).waitFor()
       await thinking.click()
       await reply.getByText('单独展开这段思考。', { exact: true }).waitFor()
       await thinking.click()

@@ -40,6 +40,7 @@ export const pageTitles: Record<SettingsPageId, TranslationKey> = {
   agents: 'assistantAgents',
   agentDetails: 'assistantAgentDetails',
   agentTools: 'assistantAgentGlobalTools',
+  agentRuntime: 'agentRuntimeTitle',
   agentExtensions: 'projectExtensions',
   agentEdit: 'assistantAgentEdit',
   appearance: 'settingsAppearanceLanguage',
@@ -56,6 +57,8 @@ export const pageTitles: Record<SettingsPageId, TranslationKey> = {
   disclaimer: 'disclaimerTitle',
   guide: 'guideTitle',
 }
+const assistantExperimental = pageTitles.assistantSettings === 'assistantSettings'
+
 const groups = [
   {
     title: 'settingsChatGroup',
@@ -99,11 +102,12 @@ export const SettingsDirectory = ({
       selection.providerId === 'deepseek' && !apiKey
         ? t('settingsApiKeyMissing')
         : modelLabel(selection.model),
+    assistantSettings: assistantExperimental ? t('assistantSettingsExperimental') : undefined,
     personas: persona ? localizePersona(persona, locale).name : undefined,
     appearance: t(
       theme === 'system' ? 'themeSystem' : theme === 'dark' ? 'themeDark' : 'themeLight'
     ),
-    data: t('settingsSessionsCount', { count }),
+    data: t(count === 1 ? 'settingsOneSession' : 'settingsSessionsCount', { count }),
     about:
       document.querySelector('meta[name="application-version"]')?.getAttribute('content') ??
       undefined,
@@ -115,7 +119,7 @@ export const SettingsDirectory = ({
           {group.items.map(([id, Icon]) => (
             <Row
               key={id}
-              label={t(pageTitles[id])}
+              label={t(id === 'assistantSettings' && assistantExperimental ? 'assistantSettingsLabel' : pageTitles[id])}
               icon={<Icon />}
               value={rail ? undefined : values[id]}
               onClick={() => open(id)}

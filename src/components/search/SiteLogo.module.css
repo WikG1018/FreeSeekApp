@@ -40,7 +40,7 @@
   width: 16px;
   height: 16px;
   margin-left: -4px;
-  transition: box-shadow 0.2s;
+  transition: box-shadow var(--fs-duration-base) var(--fs-ease-out);
   box-shadow:
     0 0 0 1px var(--search-row-site-logo-color, var(--dsw-alias-bg-base)),
     0 0 0 1px var(--dsw-alias-bg-base);

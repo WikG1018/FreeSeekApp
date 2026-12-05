@@ -25,7 +25,7 @@
   flex-shrink: 0;
   margin-left: 9px;
   color: var(--fs-secondary-text);
-  transition: transform 140ms var(--fs-ease-out);
+  transition: transform var(--fs-duration-quick) var(--fs-ease-out);
 }
 .trigger[aria-expanded='true'] svg {
   transform: rotate(180deg);
@@ -60,8 +60,8 @@
   background: var(--fs-settings-surface);
   font-weight: 500;
   transition:
-    background-color 140ms var(--fs-ease-out),
-    border-color 140ms var(--fs-ease-out);
+    background-color var(--fs-duration-quick) var(--fs-ease-out),
+    border-color var(--fs-duration-quick) var(--fs-ease-out);
 }
 .trigger:not(.pill)[aria-expanded='true'] {
   background: var(--fs-accent-wash);

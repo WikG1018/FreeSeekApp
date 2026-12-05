@@ -56,7 +56,7 @@
   padding-inline: 10px;
   border: 1px solid var(--fs-accent-line);
   border-radius: 999px;
-  background: var(--fs-floating-surface);
+  background: var(--fs-accent-wash);
 }
 .progressDot {
   flex: none;
@@ -69,6 +69,14 @@
 .progressDot[data-status='blocked'] {
   background: var(--dsw-alias-state-error-primary);
 }
+@media (prefers-reduced-motion: no-preference) {
+  .progressDot[data-live] {
+    animation: taskActive 1.8s ease-in-out infinite;
+  }
+  @keyframes taskActive {
+    50% { opacity: .48; }
+  }
+}
 .progressText {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -80,7 +88,7 @@
 :global([data-legacy-spacing]) .progressButton > * + * {
   margin-left: 5px;
 }
-.progressButton[aria-expanded='true'] svg {
+.progressButton[aria-expanded='true'] svg:last-child {
   transform: rotate(180deg);
 }
 .progressButton[aria-expanded='true'],
@@ -115,8 +123,14 @@
 .runHeading {
   flex-shrink: 0;
   min-height: 32px;
-  padding: 0 5px 2px 9px;
+  padding: 3px 6px 5px 8px;
   border-bottom: 1px solid var(--fs-line);
+}
+.planTally {
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--fs-secondary-text);
+  font-variant-numeric: tabular-nums;
 }
 :global([data-legacy-spacing]) .runStatus > span {
   margin-left: 8px;
@@ -126,31 +140,86 @@
   padding: 2px 0;
 }
 
-.liveStep {
-  display: flex;
-  flex-shrink: 0;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 9px;
-  border-bottom: 1px solid var(--fs-line);
-  color: var(--fs-brand-ink);
-  font-size: 12px;
+.runDetails {
+  min-width: 0;
+  padding: 6px 4px;
+  font-size: 13px;
+  line-height: 1.5;
 }
-.liveStep > span {
-  margin-top: 6px;
-}
-.liveStep > div {
+.currentAction {
   min-width: 0;
 }
-.liveStep small {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--fs-secondary-text);
+.actionLine, .runtimeLink {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 4px 1px;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  color: var(--fs-brand-ink);
 }
-
-.runStatus > span,
+button.actionLine, .runtimeLink {
+  cursor: pointer;
+}
+.actionLine:focus-visible, .runtimeLink:focus-visible, .planDraft summary:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.actionLine svg, .runtimeLink svg {
+  flex: none;
+}
+.actionLine > svg:last-child {
+  transition: transform var(--fs-duration-fast) var(--fs-ease-out);
+}
+.actionLine[aria-expanded='true'] > svg:last-child {
+  transform: rotate(90deg);
+}
+.actionVerb { font-weight: 550; }
+.actionDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.actionFile {
+  min-width: 0;
+  color: var(--fs-secondary-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.currentAction[data-failed] .actionLine, .actionError {
+  color: var(--dsw-alias-state-error-primary);
+}
+.actionError {
+  margin: 0 0 4px 23px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.actionDetails {
+  margin: 2px 0 6px 5px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--fs-line);
+}
+.step[data-detail-only] { grid-template-columns: minmax(0, 1fr); }
+.step[data-detail-only] .stepSubject { white-space: normal; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .currentAction:not([data-failed]) .actionDot { animation: taskActive 1.8s ease-in-out infinite; }
+  .currentAction:not([data-failed]) .actionVerb { animation: actionBreath 2s ease-in-out infinite; }
+  @keyframes actionBreath { 50% { opacity: .76; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .actionLine > svg:last-child, .progressButton svg { transition: none; }
+}
 .budget,
 .runNote,
 .checks small {
@@ -162,9 +231,9 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.run[data-status='failed'] .runNote,
-.run[data-status='blocked'] .runNote,
-.run[data-status='partial'] .runNote {
+.runDetails[data-status='failed'] .runNote,
+.runDetails[data-status='blocked'] .runNote,
+.runDetails[data-status='partial'] .runNote {
   color: var(--dsw-alias-state-error-primary);
 }
 .planVersion {
@@ -189,6 +258,11 @@
 }
 .recovery > span {
   flex: 1 1 170px;
+}
+.recoveryNote {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
 }
 .recovery button,
 .syncNote button {
@@ -229,6 +303,39 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.planPrompt[data-current='true'] {
+  box-sizing: border-box;
+  align-self: center;
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 9px 12px;
+}
+.planDraft {
+  min-width: 0;
+  color: var(--fs-secondary-text);
+  font-size: 12px;
+  margin: 4px 0;
+}
+.planDraft summary {
+  width: fit-content;
+  padding-block: 4px;
+  cursor: pointer;
+}
+.planDraft ol {
+  max-height: min(24vh, 156px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-start: 23px;
+  margin: 2px 0 7px;
+  overflow-wrap: anywhere;
+}
+.planPrompt[data-current='true'] .planPromptActions {
+  justify-content: flex-end;
+}
+.planPrompt[data-current='true'] button {
+  min-height: 32px;
+  font-size: 12px;
+}
 .planPromptActions {
   display: flex;
   flex-wrap: wrap;
@@ -264,9 +371,11 @@
 .checks > li {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: baseline;
+  align-items: center;
   gap: 4px 6px;
-  padding: 4px 3px;
+  min-height: 29px;
+  box-sizing: border-box;
+  padding: 5px 4px;
   border-radius: 6px;
 }
 .checks [data-status='working'] {
@@ -287,12 +396,31 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  width: 17px;
+  height: 17px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1px solid var(--fs-line);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--fs-secondary-text);
 }
 .checks [data-status='done'] .checkIcon {
   color: var(--fs-brand-ink);
+  border-color: var(--fs-accent-line);
+}
+.checkIcon svg {
+  width: 12px;
+  height: 12px;
+}
+.checks [data-status='working']:not([data-inactive]) {
+  color: var(--fs-brand-ink);
+}
+.checks [data-inactive] {
+  background: var(--fs-settings-surface);
+}
+.checks [data-inactive] .checkIcon, .checks [data-inactive] small {
+  color: var(--fs-secondary-text);
 }
 .budget {
   display: flex;
@@ -426,14 +554,22 @@
   cursor: pointer;
 }
 .more {
+  min-height: 36px;
+  max-width: 100%;
   color: var(--fs-secondary-text);
+}
+.more > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .more svg,
 .browserLink svg {
   flex: none;
   transition: transform var(--fs-duration-fast) var(--fs-ease-out);
 }
-.more[aria-expanded='true'] svg,
+.more[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
 .browserLink[aria-expanded='true'] svg {
   transform: rotate(180deg);
 }
@@ -633,12 +769,28 @@
   gap: 8px;
 }
 .stepDuration {
-  display: block;
   font: inherit;
   color: var(--fs-secondary-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.stepDuration::before {
+  content: ' · ';
 }
 @media (prefers-reduced-motion: reduce) {
   .progressButton svg {
     transition: none;
   }
+}
+.runtimePrompt {
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.runtimePrompt p {
+  color: var(--fs-secondary-text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.runtimePrompt > div {
+  justify-content: flex-end;
 }

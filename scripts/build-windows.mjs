@@ -41,7 +41,10 @@ try {
       npmRebuild: false,
       publish: null,
       directories: { output: path.join(work, 'windows') },
-      files: ['desktop/**/*', 'dist/**/*', '!**/node_modules/**/*'],
+      files: [
+        'desktop/**/*', 'dist/**/*', '!**/node_modules/**/*',
+        '!desktop/agentHost.cjs', '!desktop/agentWorker.cjs',
+      ],
       win: {
         icon: path.join(root, 'src/assets/logo.png'),
         artifactName: 'freeseek-v${version}-windows-x64-setup.${ext}',

@@ -23,6 +23,9 @@
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
     <style name="AppTheme.NoActionBarLaunch" parent="AppTheme.LaunchBase" />
+    <style name="AppTheme.WebPreview" parent="AppTheme.NoActionBar">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
     <color name="freeseek_launch_surface">#FFFFFF</color>
     <color name="freeseek_launch_ink">#345DCC</color>
     <color name="freeseek_whale_dark">#ADC4FF</color>

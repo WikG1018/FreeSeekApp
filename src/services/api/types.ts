@@ -5,6 +5,7 @@
  */
 
 export type ChatModel = string
+export const MAX_OFFICIAL_REQUEST_BYTES = 48 * 1024 * 1024
 
 /** The Messages API's chat tools, generated titles and metadata markers are Flash extensions. */
 export const supportsOfficialChatExtensions = (model: ChatModel) =>
@@ -133,12 +134,18 @@ export type TextBlockParam = { type: 'text'; text: string }
 
 /**
  * 文件块：引用经 Files API 上传的文件，图片用 image、其余用 document；
- * 图片请求需带 anthropic-beta: files-api-2025-04-14；扩展模式不支持 document，返回 400。
+ * 引用上传的文件时带上 anthropic-beta: files-api-2025-04-14。
  */
 export type FileBlockParam = {
   type: 'image' | 'document'
   source: { type: 'file'; file_id: string }
 }
+
+export type InlineImageParam = {
+  type: 'image'
+  source: { type: 'base64'; media_type: 'image/jpeg' | 'image/png'; data: string }
+}
+export type UserContentPart = FileBlockParam | InlineImageParam | TextBlockParam
 
 /** 接口接受的调用块；历史只回传 kind 为 read_link 的调用 */
 export type ServerToolUseBlockParam = Pick<
@@ -163,7 +170,7 @@ export type AssistantBlockParam =
 export type MessageParam =
   /** Chat Engine 扩展角色，位于对应 user 前；需服务端支持 latest_reminder。 */
   | { role: 'latest_reminder'; content: string }
-  | { role: 'user'; content: string | (FileBlockParam | TextBlockParam)[] }
+  | { role: 'user'; content: string | UserContentPart[] }
   | { role: 'assistant'; content: AssistantBlockParam[] }
 
 /** 开启联网搜索与边想边搜 */
@@ -237,9 +244,9 @@ export type MessageStreamEvent =
   | { type: 'content_block_start'; index: number; content_block: OutputBlockStart }
   | { type: 'content_block_delta'; index: number; delta: ContentBlockDelta }
   | { type: 'content_block_stop'; index: number }
-  | { type: 'agent_tool_input' }
+  | { type: 'agent_tool_input'; name?: string }
   /** Reported usage without a stop reason. */
-  | { type: 'message_usage'; usage: MessageUsage }
+  | { type: 'message_usage'; usage: MessageUsage; model?: string }
   | {
       type: 'message_delta'
       /** title 仅在开启标题且生成成功时出现；stop_details 仅在 refusal 时出现 */
@@ -250,6 +257,7 @@ export type MessageStreamEvent =
         title?: string
       }
       usage?: MessageUsage
+      model?: string
     }
   | { type: 'message_stop' }
   | { type: 'ping' }

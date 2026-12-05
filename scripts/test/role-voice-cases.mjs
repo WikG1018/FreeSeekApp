@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict'
 
-/**
- * 角色配音：标记协议与解析器。纯逻辑，不涉及界面。
- * 对应 docs/role-voice-plan.md 第 4.2 节的每一种情况。
- */
+/** 回归覆盖角色配音标记、语音输入与对话内朗读。 */
 export const runRoleVoiceCases = async (run) => {
   await run('ASR retries the same recording and adds the Chinese transcript to the draft', async (page) => {
     const recordings = []

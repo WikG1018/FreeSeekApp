@@ -103,8 +103,8 @@ final class LiveTaskProgress {
         catch (SecurityException unavailable) { return false; }
     }
 
-    static boolean showOutsideApp(Context context) {
-        return supported() && !TaskNotifications.appVisible && enabled(context) && permitted(context);
+    static boolean canShow(Context context) {
+        return supported() && enabled(context) && permitted(context);
     }
 
     static void refreshNotifications() {

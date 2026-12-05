@@ -489,9 +489,16 @@ export const WordLayoutReader = ({
   const scroll = useRef<HTMLDivElement>(null)
   const wordWidth = useRef(816)
   const generation = useRef(0)
+  // iframe descendants report coordinates in the iframe viewport, not in the outer scroller.
+  const wordViewportOffset = (parent: HTMLDivElement, node: HTMLIFrameElement) => {
+    const box = parent.getBoundingClientRect()
+    const scale = parent.offsetHeight ? box.height / parent.offsetHeight : 1
+    return (node.getBoundingClientRect().top - box.top) / (scale || 1) - parent.clientTop
+  }
   const focusPage = (element: HTMLElement) => {
-    if (scroll.current) {
-      scroll.current.scrollTop = element.getBoundingClientRect().top
+    if (scroll.current && frame.current) {
+      const parent = scroll.current
+      parent.scrollTop += wordViewportOffset(parent, frame.current) + element.getBoundingClientRect().top
     }
   }
   useEffect(() => {
@@ -571,7 +578,7 @@ export const WordLayoutReader = ({
       setPhase('ready')
       requestAnimationFrame(() => {
         const target = blocks[between(current, 0, blocks.length - 1)]
-        if (target) {
+        if (target && current > 0) {
           focusPage(target)
         }
       })
@@ -659,9 +666,12 @@ export const WordLayoutReader = ({
         data-preview-zoomed={zoom.zoom > 1.01 || undefined}
         {...zoom.gesture}
         onScroll={(event) => {
-          const top = event.currentTarget.scrollTop
+          if (!frame.current) {
+            return
+          }
+          const offset = wordViewportOffset(event.currentTarget, frame.current)
           const index = sections.findIndex(
-            (section) => section.getBoundingClientRect().bottom > top + 4
+            (section) => section.getBoundingClientRect().bottom + offset > 4
           )
           if (index >= 0) {
             setCurrent(index)

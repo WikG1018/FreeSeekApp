@@ -111,6 +111,12 @@ export const useOptionPanel = (
           node.tabIndex = -1
         }
         document.body.appendChild(snapshot)
+        // Cloning resets scroll offsets. The exiting plan should show the same rows until it disappears.
+        snapshot.scrollTop = element.scrollTop
+        const regions = element.querySelectorAll<HTMLElement>('[data-scroll-edge]')
+        snapshot.querySelectorAll<HTMLElement>('[data-scroll-edge]').forEach((region, index) => {
+          region.scrollTop = regions[index].scrollTop
+        })
         exiting.current = snapshot
         window.setTimeout(() => snapshot.remove(), 135)
       }

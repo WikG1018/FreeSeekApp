@@ -32,6 +32,15 @@ export const replyActivityPhase = (message: AssistantMessage, view?: ReplyView):
     }[message.nativeActivity.phase] as TranslationKey
   }
   if (message.toolInputAt !== undefined) {
+    if (message.toolInputName === 'apply_project_patch') {
+      return 'agentPreparingFiles'
+    }
+    if (message.toolInputName === 'export_project') {
+      return 'agentPreparingOutput'
+    }
+    if (message.toolInputName === 'run_project_script') {
+      return 'agentCheckingResult'
+    }
     return 'replyActivityPreparingTool'
   }
   const recentTool = message.task?.steps.at(-1)
@@ -70,6 +79,9 @@ const livePhase: Partial<Record<TranslationKey, LiveReplyProgress['phase']>> = {
   replyActivitySearch: 'searching',
   replyActivityReading: 'reading',
   replyActivityPreparingTool: 'working',
+  agentPreparingFiles: 'working',
+  agentPreparingOutput: 'working',
+  agentCheckingResult: 'working',
   replyActivityTool: 'working',
   replyActivityAnswer: 'writing',
 }

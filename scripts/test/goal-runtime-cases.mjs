@@ -96,6 +96,97 @@ check(
   }
 )
 
+check('background work preserves long plans and independent parallel steps', () => {
+  const steps = Array.from({ length: 12 }, (_, index) => ({
+    label: '后台步骤 ' + (index + 1),
+    status: index < 6 ? 'done' : index === 6 || index === 8 ? 'working' : 'todo',
+  }))
+  const stage = next(create(['update_task_plan'], ['输出审阅报告']))
+  const updated = next(apply(stage, '', [tool('update_task_plan', { steps })]))
+  assert.deepEqual(view(updated.state).plan, steps)
+})
+
+check('a runtime question survives restart, waits without requests and accepts exactly one answer', () => {
+  const started = next(create(['ask_task_question'], ['Compare amounts']))
+  const question = next(apply(started, '', [tool('ask_task_question', {
+    question: '需要比较哪些金额？', choices: ['含税金额', '未税金额'], multiple: true,
+  })]))
+  assert.equal(question.state.run.status, 'awaiting-input')
+  assert.equal(question.state.run.pendingQuestion.multiple, true)
+  assert.equal(question.effect,undefined)
+  const saved = JSON.stringify(question.state)
+  const id = question.state.run.pendingQuestion.id
+  assert.equal(next(saved,900000).state.run.totalRequests,1)
+  assert.equal(runtime.resume(saved,now+10,JSON.stringify({answer:{id:'old',answer:'含税金额'}})), saved)
+  const action = JSON.stringify({answer:{id,answer:'按含税金额'}})
+  const resumed = runtime.resume(saved,now+10,action)
+  assert.equal(view(resumed).run.answers.length,1)
+  assert.equal(runtime.resume(resumed,now+20,action),resumed)
+  const nextRequest = next(resumed)
+  assert.match(JSON.stringify(nextRequest.effect.body),/按含税金额/)
+})
+
+check('a workbook by itself cannot verify totals or a compound spreadsheet requirement', () => {
+  const criteria=['核对两份清单含税合计','生成 XLSX 并确保各表总额一致','生成 XLSX 和 PDF']
+  const started = next(create(['verify_goal_criteria'], criteria))
+  started.state.artifacts=[{id:'xlsx',name:'清单.xlsx',mimeType:'application/octet-stream',size:20}]
+  const after=next(apply(started,'',[tool('verify_goal_criteria',{
+    checks:criteria.map((_,i)=>({criterion:i+1,evidence:['xlsx']}))
+  })]))
+  assert.deepEqual(after.state.run.met,[])
+})
+
+check('office amount criteria require the cited totals and exact supported comparisons', () => {
+  const expected = [
+    ['清单 A 含税总额应为 120 元', 'mismatch'],
+    ['清单 A 含税总额应为：100.00 元', 'verified'],
+    ['清单 B 含税金额为 1,280.25 元，清单 A 总额为 100 元', 'verified'],
+    ['清单 B 合计为 1,280.25 元，清单 A 合计为 120 元', 'mismatch'],
+    ['两份清单差额为 1,180.25 元', 'verified'],
+    ['A 表减 B 表差额为 -1,180.25 元', 'verified'],
+    ['合计应为 120 元', 'review'],
+    ['清单 A 与 B 合计为 100 元', 'review'],
+    ['清单 C 和清单 B 的差额为 1,180.25 元', 'review'],
+    ['120 是清单 A 的含税金额', 'review'],
+    ['清单 A 含税金额不得超过 120 元', 'review'],
+    ['清单 A 税额为 100', 'review'],
+    ['清单 A 未税金额为 100 元', 'review'],
+    ['List B gross total equals CNY 1,280.25', 'verified'],
+    ['核对两份清单的含税合计', 'verified'],
+  ]
+  const outputs = { xlsx: '1'.repeat(64), docx: '2'.repeat(64), pdf: '3'.repeat(64), pptx: '4'.repeat(64) }
+  const receipt = {
+    version: 1,
+    currency: 'CNY',
+    basis: 'gross',
+    unresolved: 0,
+    differenceCents: 118025,
+    sources: [10000, 128025].map((cents, index) => ({
+      fileId: 'source-' + index,
+      name: ['清单 A.xlsx', '清单 B.xlsx'][index],
+      sha256: 'a'.repeat(64),
+      sheet: '设备表',
+      cell: 'F18',
+      rows: 2,
+      cents,
+    })),
+    outputs,
+  }
+  const artifacts = Object.entries(outputs).map(([kind, sha256]) => ({
+    id: kind, name: '报告.' + kind, sha256, officeReceipt: receipt,
+  }))
+  for (const [criterion, outcome] of expected) {
+    const started = next(create(['verify_goal_criteria'], [criterion]))
+    started.state.artifacts = artifacts
+    started.state.run.met = [1]
+    const after = next(apply(started, '', [tool('verify_goal_criteria', {
+      checks: [{ criterion: 1, evidence: ['xlsx'] }],
+    })]))
+    assert.equal(after.state.run.checks[0]?.outcome, outcome, criterion)
+    assert.deepEqual(after.state.run.met, outcome === 'verified' ? [1] : [], criterion)
+  }
+})
+
 check('an interrupted and unconfirmed model request requires a distinct retry decision', () => {
   const started = next(create([], ['Run the task.']))
   const stopped = runtime.stop(JSON.stringify(started.state), 'interrupted', now + 2)
@@ -260,5 +351,34 @@ check(
     assert.equal(JSON.parse(gemini.content).usageMetadata.promptTokenCount, 30)
   }
 )
+
+check('a native goal with legacy completion flags still requires an actual requested file', () => {
+  const state = JSON.parse(create(['create_document','verify_goal_criteria'], ['交付一个 Word 文件']))
+  state.delivery = { formats:[['docx']], html:{opened:false,motion:false,paused:false,resumed:false,manual:false} }
+  state.run.met=[1]
+  const retry=apply(next(state),'文件已经生成。')
+  assert.equal(view(retry).run.status,'running')
+  assert.deepEqual(view(retry).run.met,[])
+  const stopped=apply(next(retry),'已经完成。')
+  assert.equal(view(stopped).run.reason,'deliverable-missing')
+  assert.equal(view(stopped).answer,'')
+})
+
+check('newer exports with the same name supersede earlier motion checks', () => {
+  const state = JSON.parse(create([], ['交付 HTML，点击按钮后动画会暂停']))
+  state.delivery = { formats:[['html']], html:{ opened:false, motion:true, paused:true, resumed:false, manual:false } }
+  const artifact = (id, createdAt, plays) => ({
+    id, name:'demo.html', sha256:id, createdAt,
+    htmlReceipt:{sha256:id, opened:true, motion:plays, paused:plays, resumed:plays},
+  })
+  state.artifacts = [artifact('first', 1, true), artifact('second', 2, false)]
+  state.run.met=[1]
+  state.run.checks=[{criterion:1, outcome:'verified', evidence:['first']}]
+  const stopped = view(apply(next(state),'网页已保存，暂未验证动画暂停。'))
+  assert.equal(stopped.run.reason,'page-unverified')
+  assert.deepEqual(stopped.run.met,[])
+  assert.equal(stopped.artifacts.length,2)
+  assert.match(stopped.answer,/暂未验证/)
+})
 
 console.log(`${tests}/${tests} passed`)

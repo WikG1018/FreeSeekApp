@@ -4,15 +4,20 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react'
 import clsx from 'clsx'
+import { Capacitor } from '@capacitor/core'
 import { useTranslate } from '../../i18n/index.js'
 import type { ArtifactReading, DocumentPart } from '../../services/tasks/preview.js'
 import type { PreviewSheet } from '../../services/tasks/attachments.js'
+import { htmlEntry } from '../../services/tasks/projectFiles.js'
+import { connectHtmlFrame, previewShell } from '../../services/tasks/htmlFrame.js'
+import { openWorkspacePreview, workspaceDeviceFiles } from '../../services/tasks/workspacePlatform.js'
 import { PagedLayoutReader, ReaderToolbar, WordLayoutReader } from './LayoutReader.js'
 import { toMdAst } from '../../services/markdown/parse.js'
 import {
@@ -316,16 +321,35 @@ const PageBar = ({
 
 const TableReader = ({
   sheets,
+  location,
 }: {
   sheets: Extract<ArtifactReading, { kind: 'table' }>['sheets']
+  location?: { sheet: string; cell: string }
 }) => {
   const t = useTranslate()
-  const [sheet, setSheet] = useState(0)
-  const [page, setPage] = useState(0)
-  const [columnPage, setColumnPage] = useState(0)
+  const target = useMemo(() => {
+    if (!location) {return undefined}
+    const match = /^([A-Z]+)([1-9]\d*)$/.exec(location.cell)
+    const sheet = sheets.findIndex(s => s.name === location.sheet)
+    if (!match || sheet < 0) {return undefined}
+    const source = sheets[sheet]
+    const row = source.rowNumbers?.indexOf(Number(match[2])) ?? Number(match[2]) - 1
+    const column = [...match[1]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
+    if (row < 0 || !source.rows[row] || column >= source.rows[row].length) {return undefined}
+    const pinned = Math.min(COLUMNS_PER_PAGE - 1, source.layout?.freezeColumns ?? 0)
+    const heads = Math.max(1, source.rowNumbers?.filter(n => n <= (source.layout?.freezeRows ?? 0)).length ?? 0)
+    return { sheet, row, column, page: Math.floor(Math.max(0, row - heads) / ROWS_PER_PAGE),
+      columnPage: Math.floor(Math.max(0, column - pinned) / (COLUMNS_PER_PAGE - pinned)) }
+  }, [location, sheets])
+  const [sheet, setSheet] = useState(target?.sheet ?? 0)
+  const [page, setPage] = useState(target?.page ?? 0)
+  const [columnPage, setColumnPage] = useState(target?.columnPage ?? 0)
   const [formula, setFormula] = useState<string>()
-  const [anchor, setAnchor] = useState<{ sheet: number; row: number; column: number }>()
+  const [anchor, setAnchor] = useState<{ sheet: number; row: number; column: number } | undefined>(target)
   const contentRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (target) {contentRef.current?.querySelector('[data-reader-hit="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })}
+  }, [target])
   const current = sheets[sheet]
   const layout = current.layout
   const headers = current.rows[0] ?? []
@@ -338,7 +362,7 @@ const TableReader = ({
     [current]
   )
   const pages = Math.max(1, Math.ceil(bodyCount / ROWS_PER_PAGE))
-  const pinned = Math.min(columns, layout?.freezeColumns ?? 0)
+  const pinned = Math.min(columns, COLUMNS_PER_PAGE - 1, layout?.freezeColumns ?? 0)
   const pageColumns = COLUMNS_PER_PAGE - pinned
   const columnPages = Math.max(1, Math.ceil((columns - pinned) / pageColumns))
   const fromRow = headCount + page * ROWS_PER_PAGE
@@ -368,7 +392,7 @@ const TableReader = ({
       1,
       destination.rowNumbers?.filter((number) => number <= (freezes?.freezeRows ?? 0)).length ?? 0
     )
-    const pins = freezes?.freezeColumns ?? 0
+    const pins = Math.min(COLUMNS_PER_PAGE - 1, freezes?.freezeColumns ?? 0)
     setPage(Math.floor(Math.max(0, target.row - heads) / ROWS_PER_PAGE))
     setColumnPage(Math.floor(Math.max(0, target.column - pins) / (COLUMNS_PER_PAGE - pins)))
     setAnchor(target)
@@ -386,11 +410,12 @@ const TableReader = ({
   }
   const hit = (row: number, column: number) =>
     Boolean(
-      search.needle && anchor?.sheet === sheet && anchor.row === row && anchor.column === column
+      (search.needle || target) && anchor?.sheet === sheet && anchor.row === row && anchor.column === column
     )
 
   return (
     <div className={styles.reader}>
+      {location && <small role="status">{target ? location.sheet + ' · ' + location.cell : t('agentOriginalCellUnavailable')}</small>}
       <ReaderToolbar
         navigation={
           sheets.length > 1 ? (
@@ -851,25 +876,107 @@ const TextReader = ({
   )
 }
 
-const ProjectReader = ({ files }: Pick<Extract<ArtifactReading, { kind: 'project' }>, 'files'>) => {
+const ProjectReader = ({
+  files,
+  fileName,
+  onOpenPage,
+}: Pick<Extract<ArtifactReading, { kind: 'project' }>, 'files'> & {
+  fileName?: string
+  onOpenPage?: () => void
+}) => {
   const t = useTranslate()
-  const [index, setIndex] = useState(0)
+  const entry = useMemo(() => htmlEntry(files), [files])
+  const [index, setIndex] = useState(() => (entry ? files.indexOf(entry) : 0))
+  const [source, setSource] = useState(!entry)
+  const [failed, setFailed] = useState(false)
+  const launched = useRef(false)
+  const disconnect = useRef<() => void>()
+  useEffect(() => () => disconnect.current?.(), [source, index])
   const file = files[index] ?? files[0]
+  const html = /\.html?$/i.test(file.path)
+  const native = workspaceDeviceFiles()
+  const label = fileName && /\.html?$/i.test(fileName) ? fileName : file.path
+  const openNative = useCallback(async () => {
+    setFailed(false)
+    try {
+      await openWorkspacePreview(files, file.path, {
+        label,
+        back: t('agentFileBackChat'),
+        loading: t('taskFileLoading'),
+        failed: t('taskFilePreviewFailed'),
+        dark: document.body.hasAttribute('data-ds-dark-theme'),
+      })
+      onOpenPage?.()
+    } catch {
+      setFailed(true)
+    }
+  }, [files, file, label, t, onOpenPage])
+  useEffect(() => {
+    if (entry && native && !launched.current) {
+      launched.current = true
+      void openNative()
+    }
+  }, [entry, native, openNative])
+  const picker =
+    files.length > 1 ? (
+      <Select
+        pill
+        ariaLabel={t('agentProjectFiles')}
+        value={String(index)}
+        options={files.map(({ path }, index) => ({ value: String(index), label: path }))}
+        onChange={(next) => {
+          setIndex(Number(next))
+          setSource(true)
+          setFailed(false)
+        }}
+      />
+    ) : undefined
+  if (!html) {
+    return <TextReader key={file.path} format="txt" text={file.text} navigation={picker} />
+  }
   return (
-    <TextReader
-      key={file.path}
-      format="txt"
-      text={file.text}
-      navigation={
-        <Select
-          pill
-          ariaLabel={t('agentProjectFiles')}
-          value={String(index)}
-          options={files.map(({ path }, index) => ({ value: String(index), label: path }))}
-          onChange={(next) => setIndex(Number(next))}
+    <div className={styles.reader}>
+      <div className={styles.webActions}>
+        {picker}
+        {(native || !Capacitor.isNativePlatform()) && (
+          <button
+            type="button"
+            aria-pressed={native ? undefined : !source}
+            onClick={() => {
+              setSource(false)
+              if (native) {
+                void openNative()
+              }
+            }}
+          >
+            {t('projectPreviewWeb')}
+          </button>
+        )}
+        {!Capacitor.isNativePlatform() && (
+          <button type="button" aria-pressed={source} onClick={() => setSource(true)}>
+            {t('agentViewSource')}
+          </button>
+        )}
+      </div>
+      {failed && <p role="alert">{t('taskFilePreviewFailed')}</p>}
+      {source || Capacitor.isNativePlatform() ? (
+        <TextReader key={file.path} format="txt" text={file.text} />
+      ) : (
+        <iframe
+          key={file.path}
+          className={styles.webFrame}
+          title={label}
+          referrerPolicy="no-referrer"
+          src={previewShell}
+          onLoad={(event) => {
+            disconnect.current?.()
+            disconnect.current = connectHtmlFrame(event.currentTarget, files, file.path, (result) =>
+              setFailed(result.status === 'error')
+            )
+          }}
         />
-      }
-    />
+      )}
+    </div>
   )
 }
 
@@ -877,10 +984,14 @@ export const ArtifactReader = ({
   value,
   fileId,
   fileName,
+  location,
+  onOpenPage,
 }: {
   value: ArtifactReading
   fileId: string
   fileName?: string
+  location?: { sheet: string; cell: string }
+  onOpenPage?: () => void
 }) => {
   const t = useTranslate()
   if (value.kind === 'pages') {
@@ -893,10 +1004,10 @@ export const ArtifactReader = ({
     return <DocumentReader sections={value.sections} />
   }
   if (value.kind === 'table') {
-    return <TableReader sheets={value.sheets} />
+    return <TableReader sheets={value.sheets} location={location} />
   }
   if (value.kind === 'project') {
-    return <ProjectReader files={value.files} />
+    return <ProjectReader files={value.files} fileName={fileName} onOpenPage={onOpenPage} />
   }
   if (value.kind === 'model') {
     return (

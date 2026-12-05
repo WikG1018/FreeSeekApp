@@ -235,8 +235,8 @@
     border-radius: 100px;
     opacity: 0;
     transition:
-      opacity 0.2s,
-      background-color 0.2s;
+      opacity var(--fs-duration-base) var(--fs-ease-out),
+      background-color var(--fs-duration-base) var(--fs-ease-out);
   }
 
   &.clickable::before {
@@ -325,7 +325,7 @@
   text-decoration-style: dotted;
   text-decoration-color: var(--dsw-alias-label-caption);
   text-underline-offset: 4px;
-  transition: color 0.2s;
+  transition: color var(--fs-duration-base) var(--fs-ease-out);
 }
 
 .pageIcon {
@@ -347,7 +347,7 @@
   .pageText,
   .pageIcon {
     cursor: not-allowed;
-    color: var(--dsw-alias-label-caption);
+    color: var(--dsw-alias-label-secondary);
   }
 }
 
@@ -369,7 +369,7 @@
 }
 
 .chipFailed {
-  color: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-secondary);
   cursor: not-allowed;
 }
 
@@ -391,14 +391,80 @@
 
 .agentArea {
   display: grid;
-  gap: 7px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   margin: 5px 0 10px;
 }
 .agentThinking {
   min-width: 0;
 }
-.agentThinkingToggle,
-.agentThinkingStatus {
+.trace {
+  min-width: 0;
+  width: min(100%, 620px);
+}
+.traceToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 3px 2px 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--fs-secondary-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+.traceToggle > svg {
+  flex: none;
+  transition: transform var(--fs-duration-fast) var(--fs-ease-out);
+}
+.traceToggle > span:first-of-type {
+  flex: none;
+}
+.traceToggle[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+.traceSummary {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.traceToggle:focus-visible,
+.traceBody:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: 2px;
+}
+.traceBody {
+  display: grid;
+  gap: 2px;
+  max-height: min(45vh, 340px);
+  box-sizing: border-box;
+  margin-inline-start: 5px;
+  padding: 3px 8px;
+  border-inline-start: 1px solid var(--fs-line);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.traceTiming {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding-block: 4px;
+  color: var(--fs-secondary-text);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  .traceToggle > svg { transition: none; }
+}
+.agentThinkingToggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -419,8 +485,7 @@
   outline-offset: 1px;
   border-radius: 5px;
 }
-.agentThinkingToggle > svg,
-.agentThinkingStatus > svg {
+.agentThinkingToggle > svg {
   flex: none;
 }
 .agentThinkingIcon {

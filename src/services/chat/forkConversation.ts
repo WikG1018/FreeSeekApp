@@ -33,6 +33,7 @@ const copyVisibleHistory = (history: Message[], copiedIds: Map<string, string>):
       usageHistory: undefined,
       nativeActivity: undefined,
       toolInputAt: undefined,
+      toolInputName: undefined,
       task: task
         ? {
             plan: task.plan,

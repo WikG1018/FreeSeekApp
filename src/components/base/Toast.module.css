@@ -1,13 +1,14 @@
 .toast {
   position: fixed;
+  zoom: var(--fs-overlay-scale);
   top: calc(var(--fs-safe-top) + 40px);
   right: 0;
   left: 0;
-  z-index: 2000;
+  z-index: 2100;
   box-sizing: border-box;
   width: fit-content;
-  max-width: calc(100vw - var(--fs-safe-left) - var(--fs-safe-right) - 28px);
-  max-width: min(calc(100vw - var(--fs-safe-left) - var(--fs-safe-right) - 28px), 480px);
+  max-width: calc((100vw - var(--fs-safe-left) - var(--fs-safe-right) - 28px) / var(--fs-overlay-scale));
+  max-width: min(calc((100vw - var(--fs-safe-left) - var(--fs-safe-right) - 28px) / var(--fs-overlay-scale)), calc(480px / var(--fs-overlay-scale)));
   margin: 0 auto;
   padding: 12px 18px;
   border-radius: 12px;

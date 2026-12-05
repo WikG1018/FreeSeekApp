@@ -5,7 +5,8 @@ const scope = new URL(self.registration.scope)
 const prefix = 'freeseek-shell-v2:' + scope.href + '|'
 const cacheName = prefix + BUILD
 const shell = scope.href
-const icons = ['./manifest.webmanifest', './startup-mark.png', './icons/icon-192.png']
+const previewPage = scope.pathname + 'static/artifact-preview.html'
+const icons = ['./manifest.webmanifest', './startup-mark.png', './icons/icon-192.png', './static/artifact-preview.html']
 const optional = new Set(icons.map((path) => new URL(path, scope).pathname))
 const assetPath = scope.pathname + 'static/'
 const staticAsset = /\.(?:js|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|wasm|mjs|json)$/
@@ -123,11 +124,11 @@ self.addEventListener('fetch', (event) => {
     optional.has(url.pathname) ||
     (url.pathname.startsWith(assetPath) && staticAsset.test(url.pathname))
   if (
-    navigation ? !isShell : !asset || request.cache === 'no-store' || request.cache === 'reload'
+    navigation ? !isShell && url.pathname !== previewPage : !asset || request.cache === 'no-store' || request.cache === 'reload'
   ) {
     return
   }
-  const result = navigation ? navigate(request) : loadAsset(request)
+  const result = navigation && isShell ? navigate(request) : loadAsset(request)
   event.respondWith(result.then(({ response }) => response))
   event.waitUntil(result.then(({ saved }) => saved).catch(() => undefined))
 })

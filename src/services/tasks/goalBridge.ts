@@ -8,6 +8,7 @@ import type { GoalInput } from './goalKernel.js'
 import type { AgentTaskRun } from './runState.js'
 import type { ProviderProfile } from '../providers.js'
 import type { CacheCounts } from '../api/types.js'
+import type { GenerationTiming } from '../chat/types.js'
 
 export type GoalWire = {
   protocol: ProviderProfile['protocol']
@@ -23,6 +24,7 @@ export type GoalSnapshot = Required<Pick<TaskProgress, 'plan' | 'steps' | 'artif
   blockCount?: number
   blockOffset?: number
   activity?: { phase: 'waiting' | 'thinking' | 'tool-input' | 'writing'; updatedAt: number }
+  generation?: GenerationTiming
   usageEntries?: NonNullable<import('../chat/types.js').AssistantMessage['usageHistory']>
   usage?: {
     input: number

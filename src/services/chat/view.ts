@@ -66,7 +66,7 @@ export type ReadLinkStep = { type: 'read_link'; links: PageItem[] }
 export type ThinkingStep = { type: 'thinking'; key: string; blocks: ThinkingPart[] }
 
 /** 工具调用前输出的说明文字 */
-export type PreambleStep = { type: 'text'; key: string; markdown: string }
+export type PreambleStep = { type: 'text'; key: string; markdown: string; deliveryUnverified?: boolean }
 
 export type AgentSteps = { type: 'agent-steps'; key: string; steps: TaskStep[] }
 
@@ -275,6 +275,11 @@ export const buildReplyView = (
       mergedThinking = null
     }
     if (block.type === 'text') {
+      if (agentMode && block.deliveryUnverified) {
+        flushPreamble()
+        steps.push({ type: 'text', key: 'unchecked-' + index, markdown: block.text, deliveryUnverified: true })
+        return
+      }
       pendingText.push({ index, text: block.text, citations: block.citations })
       return
     }

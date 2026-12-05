@@ -42,12 +42,9 @@ body {
 
   --ds-font-size-m: 14px;
 
-  --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 
   --ds-font-family-code: var(--dsw-font-family);
 
-  --ds-transition-duration: 0.2s;
-  --ds-transition-duration-slow: 0.3s;
 }
 
 body {

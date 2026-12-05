@@ -5,6 +5,32 @@ import { unzipSync } from 'fflate'
 const desktop = (page) => page.setViewportSize({ width: 1366, height: 900 })
 
 export async function runDesktopCases(run) {
+  await run('desktop web shortcuts focus conversation search and respect composition and overlays', async (page) => {
+    await desktop(page)
+    await page.evaluate(async () => {
+      const a = window.__audit
+      a.settings.setSiderCollapsed(true)
+      await a.seed([a.fixtures.session({ id: 'shortcuts-chat', title: '键盘测试' })])
+    })
+    await page.keyboard.press('Control+f')
+    const search = page.locator('[data-sider-search]')
+    await page.waitForFunction(() => document.activeElement?.hasAttribute('data-sider-search'))
+    await search.fill('键盘测试')
+
+    // A native menu command and a key event must both leave an active IME sequence alone.
+    await search.dispatchEvent('compositionstart')
+    await page.keyboard.press('Control+n')
+    assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().activeId), 'shortcuts-chat')
+    await search.dispatchEvent('compositionend')
+    await page.keyboard.press('Control+,')
+    await page.getByTestId('settings-rail').waitFor()
+    await page.keyboard.press('Control+n')
+    assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().activeId), 'shortcuts-chat')
+    await page.keyboard.press('Escape')
+    await page.getByTestId('settings-rail').waitFor({ state: 'hidden' })
+    await page.keyboard.press('Control+n')
+    await page.waitForFunction(() => window.__audit.store.useChatStore.getState().activeId === null)
+  })
   await run('desktop large backup staging survives opening a second tab', async (page) => {
     await desktop(page)
     await page.evaluate(async () => {

@@ -166,7 +166,7 @@ const startOptions = (id, route, options = {}) => ({
 const launch = async (appStage = stage, testEnv = {}) => {
   app = await electron.launch({
     args: [path.join(appStage, 'desktop', 'main.cjs'), '--user-data-dir=' + profile],
-    env: { ...process.env, ...testEnv },
+    env: { ...process.env, ...testEnv, FREESEEK_GOAL_SMOKE: '1' },
     timeout: 20_000,
   })
   page = await app.firstWindow()

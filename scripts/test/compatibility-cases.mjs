@@ -712,6 +712,73 @@ export const runCompatibilityCases = async (run) => {
   )
 
   await run(
+    'startup keeps the ready home visible after a WebView layout notification',
+    async (page) => {
+      await page.waitForFunction(() => window.__startupNotificationSent === true)
+      assert.equal(
+        await page.evaluate(() => window.__layoutWarningLeftStartupRunning),
+        true,
+        'The layout notification should leave the startup guard active'
+      )
+      await page.locator('#fs-startup').waitFor({ state: 'hidden', timeout: 3500 })
+      assert.equal(await page.locator('#fs-startup-failure').isVisible(), false)
+      await page.getByPlaceholder('发消息', { exact: true }).waitFor({ state: 'visible' })
+    },
+    async (context) => {
+      await context.addInitScript(() => {
+        Object.defineProperty(window, '__FreeSeekStartup', {
+          configurable: true,
+          set(guard) {
+            const notify = () => {
+              window.dispatchEvent(
+                new ErrorEvent('error', {
+                  message: 'ResizeObserver loop completed with undelivered notifications.',
+                })
+              )
+            }
+            const ready = guard.ready
+            guard.ready = (handoff) =>
+              ready((reveal) => {
+                notify()
+                window.__startupNotificationSent = true
+                handoff(reveal)
+              })
+            Object.defineProperty(window, '__FreeSeekStartup', { value: guard, configurable: true })
+            notify()
+            window.__layoutWarningLeftStartupRunning =
+              document.getElementById('fs-startup-failure').style.display === 'none'
+          },
+        })
+      })
+    }
+  )
+  await run(
+    'startup defers to explicit failures after entering the home transition',
+    async (page) => {
+      await page.waitForFunction(() => window.__startupNotificationSent === true)
+      await page.locator('#fs-startup').waitFor({ state: 'hidden', timeout: 3500 })
+      await page.evaluate(() => window.__FreeSeekStartup.fail('render', new TypeError('Render failed')))
+      await page.getByRole('heading', { name: 'FreeSeek 界面显示异常', exact: true }).waitFor()
+    },
+    async (context) => {
+      await context.addInitScript(() => {
+        Object.defineProperty(window, '__FreeSeekStartup', {
+          configurable: true,
+          set(guard) {
+            const ready = guard.ready
+            guard.ready = (handoff) =>
+              ready((reveal) => {
+                window.dispatchEvent(new ErrorEvent('error', { message: 'Unclassified browser event' }))
+                window.__startupNotificationSent = true
+                handoff(reveal)
+              })
+            Object.defineProperty(window, '__FreeSeekStartup', { value: guard, configurable: true })
+          },
+        })
+      })
+    }
+  )
+  await run(
     'startup recovery can export metadata without exposing raw exception content',
     async (page) => {
       await page.evaluate(() => {

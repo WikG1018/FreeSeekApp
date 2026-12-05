@@ -1,0 +1,60 @@
+// Bundled as source text for the Android and browser offline preview checks.
+(function observePage(report) {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const facts = { motion: false, paused: false, resumed: false }
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 12
+  const painter = canvas.getContext('2d', { willReadFrequently: true })
+  const elements = []
+  const nodes = document.body.querySelectorAll('*')
+  for (let i = 0; i < Math.min(nodes.length, 1200) && elements.length < 160; i++) {
+    const node = nodes[i]
+    if (node.closest('button,input,[role="button"],script,style,defs,template')) {
+      continue
+    }
+    const rect = node.getBoundingClientRect()
+    const style = getComputedStyle(node)
+    if (rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none') { elements.push(node) }
+  }
+  const sample = node => {
+    const r = node.getBoundingClientRect()
+    const style = getComputedStyle(node)
+    let pixels = ''
+    if (painter && node instanceof HTMLCanvasElement && node.width && node.height) {
+      try {
+        painter.clearRect(0, 0, 12, 12)
+        painter.drawImage(node, 0, 0, 12, 12)
+        pixels = painter.getImageData(0, 0, 12, 12).data.join(',')
+      } catch { /* Pixel access is optional. Geometry can still be observed. */ }
+    }
+    return [r.x, r.y, r.width, r.height, style.transform, style.opacity, style.backgroundPosition,
+      style.fill, style.strokeDashoffset, node.getAttribute('d'), pixels].join('|')
+  }
+  const control = pattern => Array.from(document.querySelectorAll('button,[role="button"],input[type="button"]')).find(node =>
+    !node.disabled && node.getBoundingClientRect().width > 0 && pattern.test(
+      [node.getAttribute('aria-label'), node.getAttribute('title'), node.textContent, node.value].filter(Boolean).join(' ')
+    ))
+  async function inspect() {
+    const first = elements.map(sample)
+    await wait(160)
+    const moving = elements.filter((node, index) => first[index] !== sample(node))
+    facts.motion = moving.length > 0
+    const pause = control(/暂停|\bpause\b/i)
+    if (!facts.motion || !pause) { return }
+    pause.click()
+    await wait(90)
+    const stopped = moving.map(sample)
+    const still = () => moving.every((node, index) => node.isConnected && stopped[index] === sample(node))
+    await wait(135)
+    if (!still()) { return }
+    await wait(145)
+    if (!still()) { return }
+    facts.paused = true
+    const resume = control(/继续|恢复|播放|\b(?:play|resume)\b/i)
+    if (!resume) { return }
+    resume.click()
+    await wait(180)
+    facts.resumed = moving.some((node, index) => node.isConnected && stopped[index] !== sample(node))
+  }
+  inspect().catch(() => {}).then(() => report(facts))
+})

@@ -1,6 +1,7 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useEffect, useId, useState, type ReactNode } from 'react'
+import { httpLink } from '../../utils/openExternal.js'
+import { memo, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,
   IconBrowseWarningOutline16,
@@ -35,8 +36,16 @@ import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { replyActivityPhase } from '../../services/chat/activity.js'
+import { unresolvedTaskSteps } from '../../services/tasks/runState.js'
 import { ReplyActivity } from './ReplyActivity.js'
-import { AgentInlineToolSteps } from './AssistantTask.js'
+import { useToolApprovals } from '../../services/tasks/extensions.js'
+import {
+  AgentInlineToolSteps,
+  AgentProcessAction,
+  AgentRunDetails,
+  agentActionSummary,
+  agentToolDuration,
+} from './AssistantTask.js'
 import styles from './ReplyArea.module.css'
 import './thinking.markdown.css'
 
@@ -63,7 +72,9 @@ export const ReplyArea = memo(function ReplyArea({
   view,
   streaming,
   hasResponse,
-  agentMode = false,
+  agent,
+  children,
+  revealTrace = false,
   activityPaused = false,
   voiceControl,
   voiceDetails,
@@ -72,86 +83,198 @@ export const ReplyArea = memo(function ReplyArea({
   view: ReplyView
   streaming: boolean
   hasResponse: boolean
-  agentMode?: boolean
+  agent?: { sessionId: string; current: boolean; busy: boolean; quickRecovery: boolean }
+  children?: ReactNode
+  revealTrace?: boolean
   activityPaused?: boolean
   voiceControl?: ReactNode
   voiceDetails?: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
+  const t = useTranslate()
+  const agentMode = Boolean(agent)
+  const task = message.task
+  const unfinished = useMemo(
+    () => (task?.steps ? unresolvedTaskSteps(task.steps) : []),
+    [task?.steps]
+  )
+  const needsApproval = useToolApprovals(
+    (state) =>
+      !!agent?.current &&
+      streaming &&
+      state.requests.some((request) => request.sessionId === agent.sessionId)
+  )
+  const revealMatch = agentMode && revealTrace && view.steps.some((step) => step.type === 'text')
+  const [open, setOpen] = useState(revealMatch)
   const id = useId()
   const live = streaming && !activityPaused
   const visibleSteps = view.steps
-  const phase = replyActivityPhase(message, view)
+  const phase = needsApproval ? 'agentWaitingToolApproval' : replyActivityPhase(message, view)
   const writing = streaming && (hasResponse || phase === 'replyActivityAnswer')
   useEffect(() => {
-    if (writing) {
+    if (revealMatch) {
+      setOpen(true)
+    } else if (writing && !agentMode) {
       setOpen(false)
     }
-  }, [writing])
-  if (visibleSteps.length === 0 && !live && !voiceControl) {
+  }, [writing, agentMode, revealMatch])
+  if (!agent && visibleSteps.length === 0 && !live && !voiceControl) {
     return null
   }
-  if (agentMode) {
+  if (agent) {
+    const run = task?.run
+    const active = live && (!run || run.status === 'running' || run.status === 'planning')
     const last = visibleSteps.at(-1)
     const activeThought =
-      live &&
-      last?.type === 'thinking' &&
-      phase === 'agentThinkingActive'
-        ? last
+      active && last?.type === 'thinking' && phase === 'agentThinkingActive' ? last : undefined
+    const note =
+      !hasResponse && (active || !task?.artifacts.length)
+        ? visibleSteps.findLast((step) => step.type === 'text' && !step.deliveryUnverified)
         : undefined
+    const working = active
+      ? task?.steps.findLast((step) => step.status === 'working' && step.kind !== 'clarification')
+      : undefined
+    const failed = unfinished.at(-1)
+    const history: Step[] = []
+    for (const step of visibleSteps) {
+      if (step === activeThought || step === note) {
+        continue
+      }
+      if (step.type !== 'agent-steps') {
+        history.push(step)
+        continue
+      }
+      const steps = step.steps.filter(
+        (item) => item.kind !== 'clarification' && item.id !== working?.id && item.id !== failed?.id
+      )
+      if (steps.length) {
+        history.push({ ...step, steps })
+      }
+    }
+    const earlierTools = history.flatMap((step) => step.type === 'agent-steps' ? step.steps : [])
+    const actions = agentActionSummary(earlierTools, t)
+    const measured = open ? earlierTools.filter((step) => step.elapsedMs !== undefined) : []
+    const thinkingSeconds = open && history.filter((step) => step.type === 'thinking').length > 1
+      ? getTotalThinkingSeconds(history, Date.now())
+      : null
+    const toolDuration = measured.length
+      ? agentToolDuration(measured.reduce((time, step) => time + (step.elapsedMs ?? 0), 0), t)
+      : null
+    const details =
+      task && (run || task.warning || task.artifactSyncPending) ? (
+        <AgentRunDetails
+          task={task}
+          sessionId={agent.sessionId}
+          replyId={message.id}
+          current={agent.current}
+          busy={agent.busy}
+          streaming={active}
+          quickRecovery={agent.quickRecovery}
+        />
+      ) : undefined
+    const renderStep = (step: Step, index: number) => {
+      if (step.type === 'thinking') {
+        return <AgentThinking key={step.key} step={step} message={message} active={false} />
+      }
+      if (step.type === 'agent-steps') {
+        return <AgentInlineToolSteps key={step.key} steps={step.steps} />
+      }
+      if (step.type === 'text') {
+        return (
+          <Markdown
+            key={step.key}
+            className="ds-assistant-message-main-content"
+            content={step.markdown}
+            loading={false}
+            cacheKey={message.id + '-' + step.key}
+            disableLink={false}
+            sources={view.sources}
+          />
+        )
+      }
+      return (
+        <StepItem
+          key={stepKey(step, index)}
+          step={step}
+          message={message}
+          sources={view.sources}
+          streaming={streaming}
+          isLast={index === visibleSteps.length - 1}
+        />
+      )
+    }
+    const traceTitle = active && earlierTools.length
+      ? t(earlierTools.length === 1 ? 'agentPreviousAction' : 'agentPreviousActions', { count: earlierTools.length })
+      : t(active && !history.length ? 'agentRunDetails' : 'agentTrace')
+    const showTrace = history.length > 0 || (!!details && (!active || !!activeThought))
     return (
       <div className={styles.agentArea}>
-        {visibleSteps.map((step, index) => {
-          if (step.type === 'thinking') {
-            return (
-              <AgentThinking
-                key={step.key}
-                step={step}
-                message={message}
-                active={step === activeThought}
-                writing={writing}
-              />
+        {note && renderStep(note, history.length)}
+        {children}
+        {active && (
+          activeThought
+            ? <AgentThinking key={activeThought.key} step={activeThought} message={message} active />
+            : (
+              <AgentProcessAction key={working?.id ?? phase} step={working} phase={phase}>
+                {!showTrace && details}
+              </AgentProcessAction>
             )
-          }
-          if (step.type === 'agent-steps') {
-            return <AgentInlineToolSteps key={step.key} steps={step.steps} />
-          }
-          if (step.type === 'text') {
-            return (
-              <Markdown
-                key={step.key}
-                className="ds-assistant-message-main-content"
-                content={step.markdown}
-                loading={false}
-                cacheKey={message.id + '-' + step.key}
-                disableLink={false}
-                sources={view.sources}
-              />
-            )
-          }
-          return (
-            <StepItem
-              key={stepKey(step, index)}
-              step={step}
-              message={message}
-              sources={view.sources}
-              streaming={streaming}
-              isLast={index === visibleSteps.length - 1}
-            />
-          )
-        })}
+        )}
+        {failed && <AgentProcessAction key={failed.id} step={failed} phase={phase} failed />}
+        {showTrace && (
+          <div className={styles.trace}>
+            <button
+              type="button"
+              className={styles.traceToggle}
+              data-testid="agent-trace-toggle"
+              aria-expanded={open}
+              aria-controls={open ? id : undefined}
+              onClick={() => setOpen((value) => !value)}
+            >
+              <IconChevronRightOutline14 />
+              <span>{traceTitle}</span>
+              {!open && actions && <span className={styles.traceSummary}>{actions}</span>}
+            </button>
+            {open && (
+              <div
+                id={id}
+                className={styles.traceBody}
+                data-testid="agent-trace"
+                role="region"
+                aria-label={traceTitle}
+                tabIndex={0}
+              >
+                {(thinkingSeconds !== null || toolDuration) && (
+                  <div className={styles.traceTiming}>
+                    {thinkingSeconds !== null && (
+                      <span>{t('agentTraceThinkingTime', { seconds: thinkingSeconds })}</span>
+                    )}
+                    {toolDuration && <span>{t('agentTraceToolTime', { duration: toolDuration })}</span>}
+                  </div>
+                )}
+                {history.map(renderStep)}
+                {details}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     )
   }
-  const lastThought = visibleSteps.findLast((step): step is ThinkingStep => step.type === 'thinking')
+  const lastThought = visibleSteps.findLast(
+    (step): step is ThinkingStep => step.type === 'thinking'
+  )
   const title = lastThought ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
   const expanded = open && !writing
   const thinking = live && !writing && phase === 'agentThinkingActive'
   const preview = thinking && !expanded && lastThought
-  const shownSteps = expanded ? visibleSteps : visibleSteps.filter((step) => step.type !== 'thinking')
-  const label = live
-    ? <ReplyActivity message={message} view={view} />
-    : <span className={styles.titleText}>{title}</span>
+  const shownSteps = expanded
+    ? visibleSteps
+    : visibleSteps.filter((step) => step.type !== 'thinking')
+  const label = live ? (
+    <ReplyActivity message={message} view={view} />
+  ) : (
+    <span className={styles.titleText}>{title}</span>
+  )
   return (
     <div className={styles.area}>
       {(title || live || voiceControl) && (
@@ -170,7 +293,8 @@ export const ReplyArea = memo(function ReplyArea({
                 <IconThinkOutline16 />
               </span>
               {label}
-              {!writing && (expanded ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />)}
+              {!writing &&
+                (expanded ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />)}
             </button>
           ) : (
             <div className={styles.summaryStatus}>
@@ -211,22 +335,14 @@ const AgentThinking = ({
   step,
   message,
   active,
-  writing,
 }: {
   step: ThinkingStep
   message: AssistantMessage
   active: boolean
-  writing: boolean
 }) => {
   const t = useTranslate()
   const [open, setOpen] = useState(false)
   const id = useId()
-  const expanded = open && !writing
-  useEffect(() => {
-    if (writing) {
-      setOpen(false)
-    }
-  }, [writing])
   const duration = getTotalThinkingSeconds([step], Date.now())
   const title = active
     ? t('agentThinkingActive')
@@ -242,9 +358,8 @@ const AgentThinking = ({
       <button
         type="button"
         className={styles.agentThinkingToggle}
-        aria-expanded={expanded}
-        disabled={writing}
-        aria-controls={id}
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
         onClick={() => setOpen((value) => !value)}
       >
         <span className={styles.agentThinkingIcon}>
@@ -253,10 +368,10 @@ const AgentThinking = ({
         <span className={styles.agentThinkingText} role={active ? 'status' : undefined}>
           {title}
         </span>
-        {!writing && (expanded ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />)}
+        {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
       </button>
-      {active && !writing && !expanded && <ThoughtPreview step={step} />}
-      {expanded && (
+      {active && !open && <ThoughtPreview step={step} />}
+      {open && (
         <div id={id} className={styles.agentThinkingBody}>
           <Markdown
             className="ds-think-content"
@@ -451,7 +566,7 @@ const PageLink = ({ page, failedTip }: { page: PageItem; failedTip?: string }) =
         <span className={styles.pageText}>{page.title}</span>
       </Tooltip>
     ) : (
-      <a className={styles.pageText} href={page.url} target="_blank" rel="noreferrer">
+      <a className={styles.pageText} href={httpLink(page.url)} target="_blank" rel="noopener noreferrer">
         {page.title}
       </a>
     )}

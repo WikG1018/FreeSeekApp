@@ -155,7 +155,11 @@ final class HistoryVault implements AutoCloseable {
                 }
             }
             db.execSQL("PRAGMA synchronous=EXTRA");
-            if (scalar("PRAGMA synchronous", null) != 3) {
+            if (scalar("PRAGMA synchronous", null) < 2) {
+                // Older system SQLite builds do not recognize EXTRA.
+                db.execSQL("PRAGMA synchronous=FULL");
+            }
+            if (scalar("PRAGMA synchronous", null) < 2) {
                 throw new IOException("Could not enable durable history transactions");
             }
             int version = db.getVersion();
@@ -705,6 +709,38 @@ final class HistoryVault implements AutoCloseable {
         } catch (ErrnoException failure) {
             throw new IOException("Could not install verified history object", failure);
         }
+    }
+
+    static void quarantine(File directory, File destination) throws IOException {
+        File parent = directory.getCanonicalFile().getParentFile();
+        if (parent == null || !parent.equals(destination.getCanonicalFile().getParentFile())
+                || !directory.isDirectory() || destination.exists()) {
+            throw new IOException("Invalid private history quarantine path");
+        }
+        replaceObject(directory, destination);
+        syncDirectory(parent);
+    }
+
+    static void deleteQuarantine(File root, File directory) throws IOException {
+        File parent = root.getCanonicalFile();
+        if (!directory.getName().startsWith("history-vault-damaged-") ||
+                !parent.equals(directory.getCanonicalFile().getParentFile())) {
+            throw new IOException("Invalid private history quarantine path");
+        }
+        deleteRetainedTree(new File(parent, directory.getName()), parent.getPath() + File.separator);
+        syncDirectory(parent);
+    }
+
+    private static void deleteRetainedTree(File file, String root) throws IOException {
+        if (!file.getCanonicalPath().startsWith(root) || !file.getCanonicalFile().equals(file.getAbsoluteFile())) {
+            throw new IOException("Invalid retained history path");
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children == null) throw new IOException("Could not read retained history");
+            for (File child : children) deleteRetainedTree(child, root);
+        }
+        if (!file.delete()) throw new IOException("Could not remove retained history");
     }
 
     @Override public void close() {

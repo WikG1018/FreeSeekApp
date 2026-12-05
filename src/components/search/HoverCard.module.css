@@ -1,8 +1,10 @@
 .card {
   position: fixed;
+  zoom: var(--fs-overlay-scale);
+  /* 聊天正文里的引用卡留在全屏设置之下。 */
   z-index: 950;
   box-sizing: border-box;
-  max-width: 355px;
+  max-width: min(355px, calc((100vw - 16px) / var(--fs-overlay-scale)));
   padding: 16px;
   border-radius: 12px;
   border: 1px solid var(--dsw-alias-border-inverted);

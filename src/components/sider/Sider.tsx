@@ -244,6 +244,7 @@ export const Sider = ({
             <input
               className={styles.searchInput}
               type="search"
+              data-sider-search=""
               aria-label={t('siderSearchPlaceholder')}
               placeholder={t('siderSearchShort')}
               enterKeyHint="search"
@@ -357,7 +358,7 @@ export const Sider = ({
             )}
             {groups.map((group) => (
               <section key={group.key} className={styles.section} data-session-group={group.key}>
-                <h3 className={styles.sectionHeader}>{group.label}</h3>
+                <h2 className={styles.sectionHeader}>{group.label}</h2>
                 {group.sessions.map((session) => {
                   const matches = search.matches?.get(session.id)
                   return (

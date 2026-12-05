@@ -23,6 +23,7 @@ import type {
  */
 export type FileAttachment = {
   id: string
+  /** A local:pdf: reference reads the saved original after an interrupted upload. */
   serverId: string | null
   name: string
   size: number
@@ -69,6 +70,8 @@ export type TextPart = {
   citations?: TextCitation[]
   /** 服务端提示文案，仅用于展示，不作为模型回答参与上下文或续写。 */
   isTemplate?: boolean
+  /** A file delivery claim that was checked and could not be substantiated. Retained in the execution trace. */
+  deliveryUnverified?: boolean
 }
 
 /** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果 */
@@ -79,6 +82,15 @@ export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
  * done：收到 message_stop；stopped：用户停止或页面关闭；error：请求或流出错
  */
 export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
+
+export type GenerationTiming = { elapsedMs: number; tokens: number }
+
+export type ReplyTiming = {
+  /** Time spent actively handling this reply, including model and tool waits. */
+  elapsedMs: number
+  /** Only tokens for which a corresponding stream interval could be measured. */
+  generation?: GenerationTiming
+}
 
 export type AssistantMessage = MessageBranch & {
   id: string
@@ -98,6 +110,7 @@ export type AssistantMessage = MessageBranch & {
   task?: TaskProgress
   /** 当前模型正在发送工具调用参数。回复结束时清除。 */
   toolInputAt?: number
+  toolInputName?: string
   nativeActivity?: { phase: 'waiting' | 'thinking' | 'tool-input' | 'writing'; updatedAt: number }
   /** 请求时是否开启深度思考 */
   thinking?: boolean
@@ -113,10 +126,11 @@ export type AssistantMessage = MessageBranch & {
   blocks: ReplyBlock[]
   stopReason?: StopReason
   stopDetails?: StopDetails
+  timing?: ReplyTiming
   /** 本条回复历次请求的累计用量；逐次明细见 usageHistory。 */
   usage?: MessageUsage
   /** 每次请求分别保存用量与时间，续写不覆盖已产生的费用。 */
-  usageHistory?: { createdAt: number; usage: MessageUsage; model?: string }[]
+  usageHistory?: ReplyUsageEntry[]
   /** 本轮未能读取的附件提示；原始消息与原件仍保留。 */
   contextWarnings?: TranslationMessage[]
   error?: {
@@ -170,11 +184,20 @@ export type ContextSummary = {
   historyEstimate?: { before: number; after: number }
 }
 
+export type ReplyUsageEntry = {
+  createdAt: number
+  usage: MessageUsage
+  model?: string
+  providerId?: string | null
+  requestedModel?: string
+}
+
 export type CompressionCharge = {
   createdAt: number
   model: string
   connection: ConnectionRef
   usage: MessageUsage
+  source?: 'memory'
   /** Absent on charges saved before compression tracked individual requests. */
   requestId?: string
   /** Metadata only; never stores source conversation text. */

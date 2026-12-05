@@ -39,14 +39,19 @@
   box-shadow: var(--fs-floating-shadow);
   pointer-events: auto;
 }
+.titleHeading {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
 .title {
   display: flex;
   align-items: center;
   flex: 0 1 auto;
   min-width: 0;
   height: 44px;
-  margin-left: 10px;
-  margin-right: 10px;
+  margin: 0 10px;
   box-sizing: border-box;
   padding: 0 14px;
   border-radius: 999px;
@@ -88,7 +93,7 @@ button.title:focus:not(:focus-visible) {
   gap: 8px;
   margin-left: auto;
 }
-@media (max-width: 359px) {
+@media (max-width: 360px) {
   .header[data-artifacts] .title,
   .header[data-voices] .title,
   .header[data-branch-source] .title {

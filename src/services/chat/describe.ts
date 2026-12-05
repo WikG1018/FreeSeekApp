@@ -2,18 +2,30 @@ import { isTranslationKey, translate, type TranslationMessage } from '../../i18n
 import { classifyStatus, describeKnownApiError } from '../api/errors.js'
 import { contextWasRejected, isCompressionFailure } from './contextCompression.js'
 import type { AssistantMessage } from './types.js'
+import { supportsOfficialChatExtensions } from '../api/types.js'
 
 export type Notice = {
   text: string
   /** 模板答复使用正文样式；其余统一为红色错误提示。 */
   presentation?: 'response'
   /** 需要用户处理的问题附带的操作 */
-  action?: 'apiKey' | 'topUp' | 'newChat' | 'compression'
+  action?: 'apiKey' | 'topUp' | 'openCodeConsole' | 'newChat' | 'compression'
 }
 
 export const contextReplyWasRejected = (message?: TranslationMessage) =>
   contextWasRejected(message) ||
   (message?.key === 'compressionRefusalTooLong' && message.params?.recoverContext === 1)
+
+/** Old releases saved the official single-turn rejection as a full context-window error. */
+export const previousOfficialTurnLimit = (reply: AssistantMessage) => {
+  const local = reply.error?.localMessage
+  const params = local?.params
+  return reply.status === 'error' && (!reply.connection || reply.connection.providerId === 'deepseek') &&
+    supportsOfficialChatExtensions(reply.model ?? reply.responseModel ?? '') &&
+    (local?.key === 'compressionStillTooLong' || local?.key === 'compressionInputLarge' || local?.key === 'replyContextTooLong') &&
+    (local?.key === 'replyContextTooLong' || params?.rejectionKey === 'replyContextTooLong') &&
+    Number(params?.contextLimitTokens) === 32768 && Number(params?.requestedTokens) > 32768
+}
 
 // 导入的历史可能来自旧版本，计数不一定是数字；非数字原样展示，避免出现 NaN。
 const formatCount = (value: unknown) =>
@@ -33,6 +45,9 @@ const localizeErrorText = (text: string) => {
 export const describeReply = (reply: AssistantMessage): Notice | null => {
   if (reply.status === 'error' && reply.error) {
     const { kind, status, localMessage } = reply.error
+    if (previousOfficialTurnLimit(reply)) {
+      return { text: translate('replyTurnLegacy') }
+    }
     // 导入的历史可能来自不同版本；不识别的文案沿用保存时的原文。
     const message =
       localMessage && isTranslationKey(localMessage.key)
@@ -47,6 +62,14 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
     }
     if (kind === 'network') {
       return { text: localMessage ? message : translate('commonNetworkErrorToast') }
+    }
+    if (kind === 'interrupted' && !message) {
+      return { text: translate('providerInterrupted') }
+    }
+    if (localMessage?.key === 'providerOpenCodeGoQuota' ||
+      localMessage?.key === 'providerOpenCodeGoForbidden' ||
+      localMessage?.key === 'providerOpenCodeGoUnauthorized') {
+      return { text: message, action: 'openCodeConsole' }
     }
     if (
       localMessage &&
@@ -81,11 +104,13 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
         action: lengthWithoutRecovery ? undefined : 'newChat',
       }
     }
-    switch (classifyStatus(status)) {
+    switch (localMessage?.key === 'replyInsufficientBalance' ? 'insufficientBalance' : classifyStatus(status)) {
       case 'unauthorized':
         return { text: translate('replyInvalidApiKey'), action: 'apiKey' }
       case 'insufficientBalance':
-        return { text: translate('replyInsufficientBalance'), action: 'topUp' }
+        return reply.connection && reply.connection.providerId !== 'deepseek'
+          ? { text: translate('providerInsufficientBalance') }
+          : { text: translate('replyInsufficientBalance'), action: 'topUp' }
       case 'rateLimited':
         return { text: translate('replyRateLimited') }
       case 'serverBusy':

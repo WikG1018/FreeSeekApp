@@ -186,6 +186,7 @@ export const ProviderConnectionPage = ({
     setForm((previous) => ({ ...previous, [key]: value }))
   const access = providerAccess(initial.preset?.id, initial.preset?.access)
   const preset = providerPreset(initial.preset?.id)
+  const fixedEndpoint = access?.fixedEndpoint === true
   const usePresetUrl = access && form.url.trim().replace(/\/+$/, '') === access.url
   const presetDescription =
     preset && preset.access.length === 1 && usePresetUrl
@@ -255,33 +256,37 @@ export const ProviderConnectionPage = ({
               onChange={(event) => update('name', event.target.value)}
             />
           </Field>
-          <Field label={t('providerUrl')}>
-            <input
-              inputMode="url"
-              autoCapitalize="none"
-              spellCheck={false}
-              placeholder="https://"
-              value={form.url}
-              maxLength={4096}
-              required
-              onChange={(event) => update('url', event.target.value)}
-            />
-          </Field>
-          <div className={styles.field}>
-            <span>{t('providerProtocol')}</span>
-            <Select
-              ariaLabel={t('providerProtocol')}
-              options={protocolOptions.map((option) =>
-                option.value === 'openai'
-                  ? { ...option, shortLabel: t('providerOpenAiCompatible') }
-                  : option
+          {!fixedEndpoint && (
+            <>
+              <Field label={t('providerUrl')}>
+                <input
+                  inputMode="url"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="https://"
+                  value={form.url}
+                  maxLength={4096}
+                  required
+                  onChange={(event) => update('url', event.target.value)}
+                />
+              </Field>
+              <div className={styles.field}>
+                <span>{t('providerProtocol')}</span>
+                <Select
+                  ariaLabel={t('providerProtocol')}
+                  options={protocolOptions.map((option) =>
+                    option.value === 'openai'
+                      ? { ...option, shortLabel: t('providerOpenAiCompatible') }
+                      : option
+                  )}
+                  value={form.protocol}
+                  onChange={(value) => update('protocol', value)}
+                />
+              </div>
+              {form.url.trim().toLowerCase().startsWith('http:') && (
+                <p className={styles.hint}>{t('providerHttpHint')}</p>
               )}
-              value={form.protocol}
-              onChange={(value) => update('protocol', value)}
-            />
-          </div>
-          {form.url.trim().toLowerCase().startsWith('http:') && (
-            <p className={styles.hint}>{t('providerHttpHint')}</p>
+            </>
           )}
         </div>
       </Section>
@@ -303,18 +308,22 @@ export const ProviderConnectionPage = ({
         <h2 className={styles.groupHeading}>{t('providerMore')}</h2>
         <SettingsDisclosure
           title={t('providerConnectionAdvanced')}
-          description={t('providerConnectionAdvancedHint')}
+          description={t(
+            fixedEndpoint ? 'providerFixedConnectionAdvancedHint' : 'providerConnectionAdvancedHint'
+          )}
         >
           <div className={styles.fields}>
-            <Field label={t('providerModelsUrl')}>
-              <input
-                type="url"
-                inputMode="url"
-                spellCheck={false}
-                value={form.modelListUrl}
-                onChange={(event) => update('modelListUrl', event.target.value)}
-              />
-            </Field>
+            {!fixedEndpoint && (
+              <Field label={t('providerModelsUrl')}>
+                <input
+                  type="url"
+                  inputMode="url"
+                  spellCheck={false}
+                  value={form.modelListUrl}
+                  onChange={(event) => update('modelListUrl', event.target.value)}
+                />
+              </Field>
+            )}
             <Field label={t('providerHeaders')}>
               <textarea
                 rows={3}

@@ -23,6 +23,7 @@ import {
   selectMessageVersion,
   useChatStore,
 } from '../../services/chat/store.js'
+import { buildReplyView } from '../../services/chat/view.js'
 import type { Session } from '../../services/chat/types.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
@@ -30,6 +31,7 @@ import { AssistantMessage } from './AssistantMessage.js'
 import { ReplyBranchDialog } from './ReplyBranchDialog.js'
 import { ScrollToBottomContext } from './scrollContext.js'
 import { UserMessage } from './UserMessage.js'
+import { useMessageActions } from './useMessageActions.js'
 import type { Message } from '../../services/chat/types.js'
 
 /**
@@ -68,15 +70,15 @@ export const MessageList = ({
   streaming,
   footer,
   onScrolledChange,
-  onPlanReply,
   scrollToTopRef,
+  onShareMessages,
 }: {
   session: Session
   rounds?: ReadonlyMap<string, number>
   streaming: boolean
   footer?: React.ReactNode
-  onPlanReply: () => void
   scrollToTopRef?: Ref<() => void>
+  onShareMessages: (id: string, messages: readonly Message[]) => void
   /** 滚动超过阈值时上报，供悬浮顶栏决定是否浮现渐隐 */
   onScrolledChange?: (scrolled: boolean) => void
 }) => {
@@ -98,6 +100,7 @@ export const MessageList = ({
   const scrolledRef = useRef(false)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
   const allMessages = useMemo(() => getVisibleMessages(session), [session])
+  const messageActions = useMessageActions(session.id, allMessages, streaming, onShareMessages)
   const [historyWindow, setHistoryWindow] = useState<HistoryWindow>({
     sessionId: session.id,
     count: HISTORY_PAGE_SIZE,
@@ -163,6 +166,33 @@ export const MessageList = ({
     (lastReply.status === 'pending' || lastReply.status === 'streaming')
       ? lastReply.id
       : undefined
+  const observedReply = useRef<{ sessionId: string; messageId: string }>()
+  const [replyAnnouncement, setReplyAnnouncement] = useState<{ sessionId: string; text: string }>()
+  useEffect(() => {
+    setReplyAnnouncement(undefined)
+  }, [session.id])
+  useEffect(() => {
+    if (activeReply && !manualCompression) {
+      if (observedReply.current?.sessionId !== session.id ||
+          observedReply.current?.messageId !== activeReply) {
+        observedReply.current = { sessionId: session.id, messageId: activeReply }
+        setReplyAnnouncement(undefined)
+      }
+      return
+    }
+    const observed = observedReply.current
+    observedReply.current = undefined
+    if (
+      observed?.sessionId === session.id && lastReply?.id === observed.messageId &&
+      lastReply.role === 'assistant' && lastReply.status === 'done' && lastReply.stopReason !== 'refusal'
+    ) {
+      const text = buildReplyView(lastReply, false, Boolean(lastReply.task)).answer?.text?.trim()
+      if (text) {
+        setReplyAnnouncement({ sessionId: session.id, text })
+      }
+    }
+  }, [activeReply, lastReply, manualCompression, session.id])
+
   const turnQuestionId = activeReply
     ? allMessages.findLast((message) => message.role === 'user')?.id
     : undefined
@@ -505,6 +535,7 @@ export const MessageList = ({
           ref={scrollRef}
           className={styles.scroll}
           data-testid="message-scroll"
+          {...messageActions.triggers}
         >
           {/* 会话正文不做回弹：跟随式阅读时内容回弹会干扰输入框附近的视线 */}
           <div ref={contentRef} className={styles.column}>
@@ -524,6 +555,7 @@ export const MessageList = ({
                   sessionId={session.id}
                   message={message}
                   retryUploadId={uploadRetryId}
+                  onMessageActions={messageActions.openFromButton}
                   isFirst={visibleStart + index === 0}
                   isLast={visibleStart + index >= latestIndex - 1}
                   busy={streaming}
@@ -535,14 +567,15 @@ export const MessageList = ({
                   key={message.id}
                   sessionId={session.id}
                   message={message}
+                  revealTrace={target === message.id}
                   round={rounds?.get(message.id)}
                   isLast={visibleStart + index === latestIndex}
                   streaming={streaming && !manualCompression && visibleStart + index === latestIndex}
                   busy={streaming}
                   versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                   onSelectVersion={selectVersion}
-                  onPlanReply={onPlanReply}
                   onBranchReply={requestBranch}
+                  onMessageActions={messageActions.openFromButton}
                 />
               )
             )}
@@ -557,7 +590,13 @@ export const MessageList = ({
             )}
           </div>
         </div>
+        <div className={styles.announcement} data-testid="reply-announcement" role="status" aria-atomic="true">
+          {replyAnnouncement?.sessionId === session.id
+            ? t('replyAnnouncement', { text: replyAnnouncement.text })
+            : ''}
+        </div>
         {footer}
+        {messageActions.menu}
         {branchTarget && <ReplyBranchDialog {...branchTarget} onClose={closeBranch} />}
         {messages.length > 0 && (showingEarlier || !atBottom) ? (
           <button

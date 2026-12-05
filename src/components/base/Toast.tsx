@@ -1,4 +1,5 @@
 import clsx from 'clsx'
+import { createPortal } from 'react-dom'
 import type { CSSProperties } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { IconToastError16 } from './icons.js'
@@ -14,34 +15,31 @@ export const Toast = () => {
   // 到时前 180ms 开始渐隐（与 toastState 的卸载计时对齐）
   const exitDelay = Math.max(0, duration - 180)
   const exitStyle = { '--toast-exit-delay': `${exitDelay}ms` } as CSSProperties
-  if (typeof message === 'string') {
-    return (
-      <div key={id} className={styles.toast} role="status" style={exitStyle}>
-        {message}
-      </div>
-    )
-  }
-  const error = message.type === 'error'
-  return (
+  const info = typeof message === 'string' ? undefined : message
+  const error = info?.type === 'error'
+  return createPortal(
     <div
       key={id}
       className={clsx(styles.toast, error && styles.error)}
       role="status"
       style={exitStyle}
     >
-      {error ? (
-        <span className={styles.icon}>
+      {error && (
+        <span className={styles.icon} aria-hidden="true">
           <IconToastError16 />
         </span>
-      ) : null}
-      <span className={styles.content}>
-        {t(message.key, message.params)}
-        {message.link ? (
-          <a className={styles.link} href={message.link.href} target="_blank" rel="noreferrer">
-            {t(message.link.key)}
-          </a>
-        ) : null}
-      </span>
-    </div>
+      )}
+      {typeof message === 'string' ? message : (
+        <span className={styles.content}>
+          {t(message.key, message.params)}
+          {message.link && (
+            <a className={styles.link} href={message.link.href} target="_blank" rel="noreferrer">
+              {t(message.link.key)}
+            </a>
+          )}
+        </span>
+      )}
+    </div>,
+    document.body
   )
 }

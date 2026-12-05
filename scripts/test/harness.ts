@@ -11,6 +11,8 @@ import * as personas from '../../src/services/personas.js'
 import * as assistantLibrary from '../../src/services/assistants/library.js'
 import * as assistantMemory from '../../src/services/assistants/memory.js'
 import * as taskArtifacts from '../../src/services/tasks/artifacts.js'
+import * as agentExtensions from '../../src/services/tasks/extensions.js'
+import * as deviceRuntime from '../../src/services/tasks/deviceRuntime.js'
 import * as workspaces from '../../src/services/tasks/workspaces.js'
 import { normalizeProviderUsage } from '../../src/services/api/providerUsage.js'
 import { en } from '../../src/i18n/en.js'
@@ -112,6 +114,7 @@ import * as store from '../../src/services/chat/store.js'
 import * as settings from '../../src/services/settings.js'
 import * as providers from '../../src/services/providers.js'
 import * as providerClient from '../../src/services/api/providerClient.js'
+import { testProviderTools } from './toolProbe.js'
 import * as providerContent from '../../src/services/api/providerContent.js'
 import * as providerTransport from '../../src/services/api/providerTransport.js'
 import * as diagnosticShare from '../../src/services/shareDiagnostics.js'
@@ -158,7 +161,7 @@ Object.assign(window, {
     store,
     settings,
     providers,
-    providerClient,
+    providerClient: { ...providerClient, testProviderTools },
     providerContent,
     providerTransport,
     diagnosticShare,
@@ -202,6 +205,8 @@ Object.assign(window, {
     historyVault,
     assistantMemory,
     taskArtifacts,
+    agentExtensions,
+    deviceRuntime,
     workspaces,
     normalizeProviderUsage,
     messages: { en, zh },

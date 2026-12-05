@@ -55,7 +55,8 @@ export type TaskToolset = {
   failedCall?: (reason: string) => void
   waiting?: () => boolean
   finish?: () => void
-  continueGoal?: () => string | undefined
+  followupAfterAnswer?: (text: string) => Promise<string | undefined>
+  useForeground?: () => void
   rememberForegroundResult?: (id: string, value: SearchOutput) => void
   abandonPendingMcp?: () => void
 }
@@ -185,7 +186,6 @@ const TASK_ARGUMENT_LIMIT = 160_000
 const TASK_BATCH_LIMIT = 24
 const TASK_FALLBACK_ROUNDS = 40
 const TASK_TOOL_TIMEOUT_MS = 25_000
-const TASK_MODEL_IDLE_MS = 300_000
 
 /** Keep the useful parts of prior results in the request, with complete evidence in the run. */
 export async function* streamWithTaskTools(
@@ -195,8 +195,7 @@ export async function* streamWithTaskTools(
   signal: AbortSignal,
   stream: (
     body: Json,
-    collector?: SearchTurnCollector,
-    requestSignal?: AbortSignal
+    collector?: SearchTurnCollector
   ) => AsyncGenerator<MessageStreamEvent, ProviderToolTurn | undefined>
 ): AsyncGenerator<MessageStreamEvent> {
   let request = announceClientTools(body, protocol, tools.definitions)
@@ -219,21 +218,10 @@ export async function* streamWithTaskTools(
     let turn: ProviderToolTurn | undefined
     let outputLimited = false
     let text = ''
-    const requestController = new AbortController()
-    const abort = () => requestController.abort(signal.reason)
-    signal.addEventListener('abort', abort, { once: true })
-    let idleTimer: ReturnType<typeof setTimeout> | undefined
-    const armIdle = () => {
-      clearTimeout(idleTimer)
-      idleTimer = setTimeout(() => requestController.abort(), TASK_MODEL_IDLE_MS)
-    }
-    armIdle()
     try {
-      const iterator = stream(
-        request,
-        collectProviderSearchTurn(request, protocol, TASK_ARGUMENT_LIMIT),
-        requestController.signal
-      )
+      // The transport owns its header, byte and model-progress deadlines. A second timer
+      // here can abort right before it reports a recoverable interruption.
+      const iterator = stream(request, collectProviderSearchTurn(request, protocol, TASK_ARGUMENT_LIMIT))
       try {
         for (;;) {
           const result = await iterator.next()
@@ -242,14 +230,6 @@ export async function* streamWithTaskTools(
             break
           }
           const event = result.value
-          if (
-            event.type === 'message_start' ||
-            event.type === 'content_block_start' ||
-            event.type === 'content_block_delta' ||
-            event.type === 'agent_tool_input'
-          ) {
-            armIdle()
-          }
           if (event.type === 'content_block_start' && event.content_block.type === 'text') {
             text += event.content_block.text
           } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
@@ -272,10 +252,6 @@ export async function* streamWithTaskTools(
       if (signal.aborted) {
         signal.throwIfAborted()
       }
-      if (requestController.signal.aborted) {
-        tools.limited('provider-timeout')
-        return
-      }
       if (
         error instanceof ApiError &&
         (error.localMessage?.key === 'providerSearchToolRejected' ||
@@ -285,16 +261,13 @@ export async function* streamWithTaskTools(
         return
       }
       throw error
-    } finally {
-      clearTimeout(idleTimer)
-      signal.removeEventListener('abort', abort)
     }
     if (outputLimited) {
       tools.limited('output-limit')
       return
     }
     if (!turn) {
-      const followup = tools.continueGoal?.()
+      const followup = await tools.followupAfterAnswer?.(text)
       if (followup) {
         request = continueGoalConversation(request, protocol, text, followup)
         continue

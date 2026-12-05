@@ -48,7 +48,7 @@
   margin-bottom: 6px;
   padding: 12px;
   border-radius: 12px;
-  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+  transition: background-color var(--fs-duration-base) var(--fs-ease-out);
 
   &:hover {
     background: var(--dsw-alias-interactive-bg-hover);

@@ -42,6 +42,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CustomHttpPlugin.class);
         registerPlugin(PublicWebPlugin.class);
         registerPlugin(AgentGoalsPlugin.class);
+        registerPlugin(DeviceRuntimePlugin.class);
         registerPlugin(DiagnosticSharePlugin.class);
         registerPlugin(PhotoCapturePlugin.class);
         registerPlugin(PdfPreviewPlugin.class);
@@ -109,7 +110,7 @@ public class MainActivity extends BridgeActivity {
                 DiagnosticsLog.warnBeforeRendererExit(MainActivity.this, info);
                 rendererLost = true;
                 if (webViewHealth != null) webViewHealth.stop();
-                if (startupSplash != null) startupSplash.destroy();
+                releaseStartupSplash();
                 if (view.getParent() instanceof ViewGroup parent) parent.removeView(view);
                 view.destroy();
                 showStartupRecovery(info.put("phase", "render").put("reason", "renderer-exited"));
@@ -124,6 +125,13 @@ public class MainActivity extends BridgeActivity {
             DiagnosticsLog.record(this, "app", "webview.paintable", new JSObject()
                 .put("elapsedMs", SystemClock.elapsedRealtime() - createdAt));
         }
+    }
+
+    private void releaseStartupSplash() {
+        if (startupSplash == null) return;
+        getBridge().removeWebViewListener(startupSplash);
+        startupSplash.destroy();
+        startupSplash = null;
     }
 
     @Override
@@ -141,7 +149,6 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         TaskNotifications.appVisible = false;
-        LiveTaskProgress.refreshNotifications();
         DiagnosticsLog.record(this, "app", "activity.paused", new JSObject());
         if (webViewHealth != null) webViewHealth.stop();
         super.onPause();
@@ -210,7 +217,7 @@ public class MainActivity extends BridgeActivity {
         BackgroundReplyService.releaseWebView();
         TaskNotifications.viewing(this, null);
         if (webViewHealth != null) webViewHealth.stop();
-        if (startupSplash != null) startupSplash.destroy();
+        releaseStartupSplash();
         if (recovery != null) recovery.dismiss();
         recovery = null;
         super.onDestroy();

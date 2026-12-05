@@ -6,6 +6,31 @@ import { taskFileMime, taskFileName } from './artifacts.js'
 export type ProjectFile = { path: string; text: string }
 export type SourceProject = ProjectFile[]
 
+export const htmlEntry = (files: SourceProject) => {
+  const pages = files.filter(({ path }) => /\.html?$/i.test(path))
+  return (
+    pages.find(({ path }) => /^index\.html?$/i.test(path)) ??
+    (pages.length === 1 ? pages[0] : undefined)
+  )
+}
+
+export const exportsHtml = (input: Record<string, unknown>, files: SourceProject) => {
+  const name = typeof input.file_name === 'string' ? input.file_name : ''
+  if (input.format === 'zip') {
+    return false
+  }
+  if (input.format === 'html' || input.content !== undefined || /\.html?$/i.test(name)) {
+    return true
+  }
+  if (/\.zip$/i.test(name)) {
+    return false
+  }
+  if (typeof input.path === 'string') {
+    return /\.html?$/i.test(input.path)
+  }
+  return files.length === 1 && /\.html?$/i.test(files[0].path)
+}
+
 export class ProjectSourceError extends Error {
   constructor(
     readonly reason: 'limits' | 'encoding' | 'paths',
@@ -19,6 +44,7 @@ export class ProjectSourceError extends Error {
 const draftLimits = { files: 48, fileBytes: 96 * 1024, totalBytes: 512 * 1024 }
 export const workspaceLimits = { files: 256, fileBytes: 256 * 1024, totalBytes: 4 * 1024 * 1024 }
 
+export const projectInstructionNames = ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md']
 export const validProjectPath = (path: string) =>
   path.length <= 150 &&
   path

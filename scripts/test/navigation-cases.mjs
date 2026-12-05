@@ -1111,6 +1111,7 @@ export const runNavigationCases = async ({ run }) => {
     // navigator.standalone 仅 iOS Safari 提供，主屏幕 PWA 模式下为 true。
     async (context) => {
       await context.addInitScript(() => {
+        Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone)' })
         Object.defineProperty(navigator, 'standalone', { value: true, configurable: true })
       })
     }
@@ -1135,7 +1136,32 @@ export const runNavigationCases = async ({ run }) => {
     },
     async (context) => {
       await context.addInitScript(() => {
-        Object.defineProperty(navigator, 'standalone', { value: true, configurable: true })
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
+        Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 })
+        const match = window.matchMedia.bind(window)
+        window.matchMedia = (query) => query === '(display-mode: standalone)'
+          ? { matches: true }
+          : match(query)
+      })
+    }
+  )
+  await run(
+    'Android standalone PWA keeps history guards for the Back button',
+    async (page) => {
+      await page.waitForFunction(() => history.state?.depth === 2)
+      await page.evaluate(() => window.__audit.settingsDialog.openSettings('home'))
+      await page.getByTestId('settings-directory').waitFor()
+      await page.evaluate(() => history.back())
+      await page.waitForFunction(() => !window.__audit.settingsDialog.useSettingsDialog.getState().open)
+      await page.waitForFunction(() => history.state?.depth === 2)
+    },
+    async (context) => {
+      await context.addInitScript(() => {
+        Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Linux; Android 15)' })
+        const match = window.matchMedia.bind(window)
+        window.matchMedia = (query) => query === '(display-mode: standalone)'
+          ? { matches: true }
+          : match(query)
       })
     }
   )

@@ -19,7 +19,7 @@ import {
 } from '../components/settings/settingsDialogState.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Capacitor,
   registerPlugin,
@@ -40,6 +40,7 @@ import { bindNativeGoalActivity, reportViewedConversation } from '../services/ta
 import { useScreenTimeMilestones } from '../services/screenTimeMilestones.js'
 import { useAutomaticScreenTimeMilestones } from './useScreenTimeMilestones.js'
 import { useTheme } from './theme.js'
+import { useAppShortcuts } from './useAppShortcuts.js'
 import { installWebBack, registerWebBack } from './webBack.js'
 import { logEvent } from '../services/diagnostics/log.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
@@ -77,6 +78,7 @@ import { hasChatConnection } from '../services/providers.js'
 import { bindEdgeFeedback } from './edgeFeedback.js'
 import { ChatSaveNotice } from './ChatSaveNotice.js'
 import {
+  HistoryVaultExport,
   HistoryVaultOutcome,
   HistoryVaultRestore,
   type HistoryVaultResult,
@@ -90,6 +92,14 @@ const FontScale = registerPlugin<{ setFontScale(options: { scale: number }): Pro
 const Appearance = registerPlugin<{ setTheme(options: { dark: boolean }): Promise<void> }>(
   'Appearance'
 )
+
+const StableSider = memo(Sider)
+const ActiveConversation = ({ id, streaming, siderCollapsed }: {
+  id: string; streaming: boolean; siderCollapsed: boolean
+}) => {
+  const session = useChatStore((state) => state.sessionCache[id])
+  return session ? <SessionView session={session} streaming={streaming} siderCollapsed={siderCollapsed} /> : null
+}
 
 export const App = () => {
   const t = useTranslate()
@@ -133,7 +143,7 @@ export const App = () => {
   }, [roleVoiceIntro])
   const [donationOpen, setDonationOpen] = useState(false)
   const [donationFullscreen, setDonationFullscreen] = useState(false)
-  const openDonation = () => setDonationOpen(true)
+  const openDonation = useCallback(() => setDonationOpen(true), [])
   const milestone = useScreenTimeMilestones((state) => state.playing)
   const initError = useChatStore((state) => state.initError)
   const historyUpgradeBlocked = useChatStore((state) => state.historyUpgradeBlocked)
@@ -145,10 +155,10 @@ export const App = () => {
   const canUseVault = historyVaultAvailable()
   const saveError = useChatStore((state) => Object.keys(state.sessionSaveErrors).length > 0)
   const importingHistory = useChatStore((state) => state.importingHistory)
-  const session = useChatStore((state) =>
+  const loadedChatId = useChatStore((state) =>
     state.activeId !== null && Object.hasOwn(state.sessionCache, state.activeId)
-      ? state.sessionCache[state.activeId]
-      : undefined
+      ? state.activeId
+      : null
   )
   const sessionLoadError = useChatStore((state) =>
     state.activeId === null ? false : state.sessionLoadErrors[state.activeId] === true
@@ -180,7 +190,7 @@ export const App = () => {
     !donationOpen &&
     !onboarding &&
     roleVoiceIntro !== 'open'
-      ? (session?.id ?? null)
+      ? loadedChatId
       : null
 
   useLayoutEffect(() => setScreenTimeChat(visibleChat), [visibleChat])
@@ -232,10 +242,15 @@ export const App = () => {
   // 系统栏图标跟随当前覆盖层。应用配色单独持久化，打开弹窗时无需重设。
   const theme = useTheme()
   const previewImage = useImageViewer((state) => state.image)
+  useAppShortcuts(
+    ready && !onboarding && roleVoiceIntro !== 'open' && !donationOpen && milestone === null && !previewImage,
+    isMobile,
+    locale
+  )
   const canOpenRoleVoiceIntro =
     roleVoiceIntro === 'pending' &&
     ready &&
-    (activeId === null || !!session) &&
+    (activeId === null || loadedChatId !== null) &&
     !onboarding &&
     !importingHistory &&
     !sessionLoadError &&
@@ -342,7 +357,12 @@ export const App = () => {
     // iOS 主屏幕 PWA 没有返回键，只有左边缘右滑：那是 Safari 的历史后退，滑动时 iOS 会画上
     // 一条记录的快照，守卫记录没渲染过，画出来就是白屏。所以这类环境完全不压历史记录，
     // 手势无事可做，层级改用设置页的 ‹ 和弹窗的 × 关闭。
-    const homeScreenPwa = (navigator as Navigator & { standalone?: boolean }).standalone === true
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    const homeScreenPwa = ios && (
+      (navigator as Navigator & { standalone?: boolean }).standalone === true ||
+      window.matchMedia('(display-mode: standalone)').matches
+    )
     installWebBack(
       () => showToast({ key: 'pressBackAgainToExit' }),
       homeScreenPwa ? 'stay' : 'exit',
@@ -389,13 +409,13 @@ export const App = () => {
             onDonate={openDonation}
           />
         ) : siderCollapsed ? null : (
-          <Sider listPosition={siderListPosition} donationOpen={donationOpen} onDonate={openDonation} />
+          <StableSider listPosition={siderListPosition} donationOpen={donationOpen} onDonate={openDonation} />
         )}
         <main className={styles.main} aria-hidden={siderOpen || undefined}>
           {saveError && <ChatSaveNotice />}
           <div className={styles.content}>
             {siderCollapsed ? <CollapsedSider /> : null}
-            {!ready || (activeId !== null && !session) ? (
+            {!ready || (activeId !== null && loadedChatId === null) ? (
               <div className={styles.loadingView}>
                 {isMobile ? <MobileHeader /> : null}
                 <div className={styles.loadingState} role="status" aria-live="polite">
@@ -468,14 +488,13 @@ export const App = () => {
                       {t('historyStartWithoutRestore')}
                     </Button>
                   )}
+                  {!ready && initError && canUseVault && (
+                    <HistoryVaultExport disabled={importingHistory || restoringVault} />
+                  )}
                 </div>
               </div>
-            ) : session ? (
-              <SessionView
-                session={session}
-                streaming={streaming}
-                siderCollapsed={siderCollapsed}
-              />
+            ) : loadedChatId !== null ? (
+              <ActiveConversation id={loadedChatId} streaming={streaming} siderCollapsed={siderCollapsed} />
             ) : (
               <Welcome
                 motionActive={

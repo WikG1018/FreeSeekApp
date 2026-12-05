@@ -36,7 +36,7 @@ final class RetainedClientLog {
         + "count sourceCount requestCount searchAttempts standaloneSearches inputTokens cachedInputTokens outputTokens "
         + "requestedTokens contextTokens limit maxTokens messageCount omittedFiles segments segment completedSegments step maxSteps "
         + "size width height versionCode percent pendingCount streamingCount resultCount uploadedBytes "
-        + "retryAt rangeStart rangeEnd segmentRequests budgetRequests dropped "
+        + "retryAt rangeStart rangeEnd segmentRequests budgetRequests dropped exitCode "
         + "windowTokens previousWindowTokens contextLimitTokens estimatedWindowTokens estimatedInputTokens reportedInputTokens "
         + "requestedOutputTokens previousOutputTokens receivedOutputTokens targetTokens reportedOutputLimit outputEscalations "
         + "segmentChars summaryChars processedChars totalChars retainedRounds coveredRounds historyTokensBefore historyTokensAfter");
@@ -60,9 +60,11 @@ final class RetainedClientLog {
         + "blocked dns redirect browser rate-limit empty md xlsx docx calculate table data "
         + "tool plan files verification search running awaiting-review working paused partial "
         + "budget-time budget-requests host-busy host-unavailable notification-permission system-timeout "
-        + "tools-unavailable provider-error source-failed waiting-browser waiting-foreground criteria-unmet no-progress storage user "
+        + "tools-unavailable provider-error source-failed execution-failed waiting-browser waiting-foreground criteria-unmet deliverable-missing page-unverified no-progress storage user "
         + "project script model3d project-patch-rejected project-archive-invalid project-script-error project-timeout "
-        + "project-runtime-unavailable model-invalid artifact-save-failed "
+        + "project-runtime-unavailable project-html-invalid project-export-failed model-invalid artifact-save-failed "
+        + "runtime-provider-unavailable runtime-provider-denied runtime-invalid-request runtime-interrupted runtime-dependency-conflict runtime-output "
+        + "node python edit reading writing packages executing testing opened syntax-only "
         + "project-workspace-missing project-outdated external-denied external-failed delegate integration "
         + "replyContextTooLong replyOutputLimitInvalid backupEmptyHistory backupIncomplete backupUnrecognized backupStorageFull "
         + "backupOtherTabBusy backupJsonTooLarge backupNewerVersion providerFileUnsupported providerFileTooLarge "
@@ -70,7 +72,7 @@ final class RetainedClientLog {
         + "compressionFailedSave compressionFailedPaused compressionFailedServer compressionFailedContext compressionFailedOutput "
         + "compressionFailedOutputParameter compressionFailedRefused compressionFailedIncomplete compressionFailedEmpty compressionFailedNoSavings "
         + "compressionFailedMissingTerminal compressionFailedResponseLimit compressionFailedConflict");
-    private static final Set<String> codeKeys = fields("name kind toolKind reason stage status stopReason protocol format action failureKey localKey source");
+    private static final Set<String> codeKeys = fields("name kind toolKind reason stage status stopReason protocol format action operation htmlCheck failureKey localKey source");
     private static final Set<String> correlationKeys = fields("requestId upstreamRequestId operationId replyId runId stepId");
     private static final Set<String> limitKeys = fields("contextLimitTokens requestedTokens outputLimitTokens");
     private static final Set<String> startupSources = fields("native database legacy");

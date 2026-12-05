@@ -24,12 +24,15 @@ export const closeTopModal = (): boolean => {
   return true
 }
 
-export const useModalStack = (close: () => void) => {
+export const useModalStack = (close: () => void, open = true) => {
   const closeRef = useRef(close)
   closeRef.current = close
   const entry = useRef(() => closeRef.current())
   const isTop = useCallback(() => openModals.at(-1) === entry.current && !hasTransientPanel(), [])
   useEffect(() => {
+    if (!open) {
+      return
+    }
     const dismiss = entry.current
     openModals.push(dismiss)
     const onEscape = (event: KeyboardEvent) => {
@@ -43,7 +46,7 @@ export const useModalStack = (close: () => void) => {
       openModals.splice(openModals.indexOf(dismiss), 1)
       document.removeEventListener('keydown', onEscape)
     }
-  }, [isTop])
+  }, [isTop, open])
   return isTop
 }
 

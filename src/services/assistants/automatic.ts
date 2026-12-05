@@ -2,7 +2,8 @@ import { streamMessage } from '../api/client.js'
 import { streamProviderMessage } from '../api/providerClient.js'
 import type { MessageUsage } from '../api/types.js'
 import { loadSession } from '../chat/db.js'
-import type { UserMessage } from '../chat/types.js'
+import type { CompressionCharge, UserMessage } from '../chat/types.js'
+import { createId } from '../../utils/id.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { resolveConnection, type Connection, type ConnectionRef } from '../providers.js'
 import { customReasoning, disabledReasoning } from '../reasoning.js'
@@ -92,6 +93,7 @@ type MaintenanceInput = {
   agentId?: string
   questions: UserMessage[]
   allowed: () => boolean
+  recordUsage?: (charge: CompressionCharge) => Promise<void>
 }
 const maintenancePrompt =
   'Extract only stable preferences asserted by this user in AT LEAST TWO of the messages provided. ' +
@@ -101,7 +103,9 @@ const maintenancePrompt =
   '"evidence":[{"message":0,"quote":"exact substring"},{"message":1,"quote":"exact substring"}]}]}. ' +
   'Use zero-based message indexes and copy the exact evidence. When evidence is weak return {"items":[]}.'
 
-const readMaintenance = async (connection: Connection, input: string, signal: AbortSignal) => {
+const readMaintenance = async (connection: Connection, input: string, signal: AbortSignal, job: MaintenanceInput) => {
+  const createdAt = Date.now()
+  const requestId = createId()
   const events =
     connection.kind === 'deepseek'
       ? streamMessage(
@@ -163,7 +167,23 @@ const readMaintenance = async (connection: Connection, input: string, signal: Ab
     return undefined
   } finally {
     if (usage) {
-      await recordMemoryMaintenance(usage.input_tokens, usage.output_tokens)
+      const saved = await Promise.allSettled([
+        recordMemoryMaintenance(
+          usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
+          usage.output_tokens
+        ),
+        job.recordUsage?.({
+          requestId, createdAt, model: connection.model, usage, source: 'memory',
+          connection: connection.kind === 'deepseek'
+            ? { providerId: 'deepseek' }
+            : { providerId: connection.profile.id, revision: connection.profile.revision },
+        }),
+      ])
+      for (const item of saved) {
+        if (item.status === 'rejected') {
+          logEvent('storage', 'assistant.memory-usage-save-failed', diagnosticError(item.reason), 'warn')
+        }
+      }
     }
   }
 }
@@ -237,7 +257,8 @@ const maintain = async (job: MemoryJob) => {
     const result = await readMaintenance(
       connection,
       JSON.stringify(sources.map(({ evidence }) => evidence)),
-      controller.signal
+      controller.signal,
+      job
     )
     if (!result || !granted(await readAssistantLibrary())) {
       logEvent('chat', 'assistant.memory-maintenance.skipped', {

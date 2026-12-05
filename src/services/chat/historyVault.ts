@@ -1,12 +1,14 @@
 import { create } from 'zustand'
 import { blobBase64 } from '../../utils/blobBase64.js'
 import { createId } from '../../utils/id.js'
-import { logEvent } from '../diagnostics/log.js'
+import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import * as db from './db.js'
 import { readJsonEntry } from './history/readJson.js'
-import { remapArchivedAttachments } from './history/nativeArchive.js'
+import { planNativeArchive, remapArchivedAttachments } from './history/nativeArchive.js'
 import { BackupError } from './history/errors.js'
-import { checkDiskOriginal, removeDiskOriginals } from './historyFiles.js'
+import { checkDiskOriginal, removeDiskOriginals, type DiskOriginal } from './historyFiles.js'
+import { canSaveHistoryArchive, saveHistoryArchive } from '../saveBackup.js'
+import { formatDate } from '../../utils/format.js'
 import {
   historyVaultAvailable,
   NativeVault,
@@ -27,6 +29,7 @@ type VaultState = {
   protectedBytes: number | null
   missingOriginals: number | null
   totalSessions: number | null
+  retainedCopies?: number
   processed: number
   total: number
   lastVerifiedAt?: number
@@ -67,6 +70,7 @@ const applyStatus = (state: VaultStatus) =>
     missingOriginals: state.missingOriginalCount,
     lastVerifiedAt: state.verifiedAt,
     protectedBytes: state.bytes,
+    ...(state.retainedCopies !== undefined && { retainedCopies: state.retainedCopies }),
   })
 const failed = (error: unknown, stage: string) => {
   failureStage = stage
@@ -443,6 +447,60 @@ export const protectAllHistory = (force = true): Promise<boolean> => {
   return scan
 }
 
+export const rebuildHistoryVault = async () => {
+  if (!historyVaultAvailable() || scan || restore) {
+    return false
+  }
+  const { useChatStore } = await import('./store.js')
+  const canReadPrimary = () => {
+    const main = useChatStore.getState()
+    return main.ready && !main.historyMissing && !main.importingHistory && main.sessions.length > 0
+  }
+  try {
+    const rebuilt = await serial(async () => {
+      if (!canReadPrimary() || scan || restore) {
+        return false
+      }
+      const index = await db.vaultSessionIndex()
+      if (index.length !== useChatStore.getState().sessions.length) {
+        return false
+      }
+      for (const row of index) {
+        if (!canReadPrimary() || (await db.vaultSession(row.id, false))?.revision !== row.revision) {
+          return false
+        }
+      }
+      if (!canReadPrimary()) {
+        return false
+      }
+      applyStatus(await NativeVault.rebuild({ confirmed: true }))
+      return true
+    })
+    return rebuilt && await protectAllHistory()
+  } catch (error) {
+    failed(error, 'rebuild-index')
+    return false
+  }
+}
+
+export const canDiscardDamagedHistoryVaultCopies = (state: VaultState) =>
+  state.phase === 'idle' && state.totalSessions !== null &&
+  state.protectedSessions === state.totalSessions && state.missingOriginals === 0
+
+export const discardDamagedHistoryVaultCopies = async () => {
+  try {
+    const result = await serial(async () => canDiscardDamagedHistoryVaultCopies(useHistoryVault.getState())
+      ? NativeVault.discardDamaged({ confirmed: true }) : undefined)
+    if (!result) {
+      return false
+    }
+    set({ retainedCopies: result.retainedCopies })
+    return result.retainedCopies === 0
+  } catch {
+    return false
+  }
+}
+
 const protectMutation = <T>(
   mode: 'merge' | 'replace',
   stage: (batch: Batch) => Promise<void>,
@@ -526,7 +584,7 @@ export const protectStagedChange = <T>(
     apply
   )
 
-type RestoreResult = { sessions: number; originals: number; kept: number; missing: number }
+type RestoreResult = { sessions: number; originals: number; kept: number; missing: number; skipped?: number }
 async function* readBody(generation: number, sessionId: string, bytes: number) {
   let offset = 0
   while (offset < bytes) {
@@ -545,6 +603,80 @@ async function* readBody(generation: number, sessionId: string, bytes: number) {
     offset = part.nextOffset
   }
 }
+
+const readVaultSession = async (generation: number, { id, size }: { id: string; size: number }) => {
+  const session = (await readJsonEntry(
+    { path: 'session.json', size, stream: readBody(generation, id, size) },
+    undefined, 'local'
+  )) as Session
+  if (!session || session.id !== id || !Array.isArray(session.messages)) {
+    throw new Error('Invalid recovery conversation')
+  }
+  return session
+}
+
+/** Export the committed native copy even if the WebView database cannot be opened. */
+export const saveHistoryVaultCopy = () => db.withHistoryReplacement(() => serial(async () => {
+  if (!canSaveHistoryArchive()) {
+    throw new BackupError('historyVaultExportFailed')
+  }
+  const state = await NativeVault.status()
+  if (state.pendingId) {
+    // Without the primary database's receipt it is unsafe to choose either version.
+    throw new BackupError('historyVaultExportPending')
+  }
+  if (!state.sessionCount) {
+    throw new BackupError('historyVaultEmpty')
+  }
+  const created: string[] = []
+  const originals = new Map<string, VaultOriginalEntry>()
+  const missing = new Set<string>()
+  let seen = 0
+  async function* sessions() {
+    for await (const row of pages(state.generation, (args) => NativeVault.listSessions(args))) {
+      const session = await readVaultSession(state.generation, row)
+      seen++
+      yield session
+    }
+    if (seen !== state.sessionCount) {
+      throw new Error('Incomplete recovery index')
+    }
+  }
+  const original = async (id: string): Promise<DiskOriginal | undefined> => {
+    const row = originals.get(id)
+    if (!row) {
+      missing.add(id)
+      return undefined
+    }
+    const key = createId()
+    created.push(key)
+    const file = await NativeVault.restoreOriginal({ generation: state.generation, fileId: id, key })
+    if (file.key !== key || file.size !== row.size || file.sha256 !== row.sha256) {
+      throw new Error('Incomplete recovered original')
+    }
+    return { key, size: file.size, type: file.type }
+  }
+  try {
+    for await (const item of pages(state.generation, (args) => NativeVault.listOriginals(args))) {
+      originals.set(item.id, item)
+    }
+    if (originals.size !== state.originalCount) {
+      throw new Error('Incomplete original index')
+    }
+    const entries = await planNativeArchive(
+      sessions(), original,
+      () => missing.size ? { kind: 'unreadable', skippedSessions: 0, missingOriginals: missing.size } : { kind: 'recovery' },
+      undefined, { includeWorkspaces: false }
+    )
+    const saved = await saveHistoryArchive('freeseek-recovery-' + formatDate(new Date()) + '.zip', entries)
+    logEvent('backup', 'export.vault-copy', {
+      sessionCount: seen, missingOriginals: missing.size, saved,
+    })
+    return saved ? { missing: missing.size } : undefined
+  } finally {
+    await removeDiskOriginals(created).catch(db.reportStorageError('clear exported recovery originals'))
+  }
+}))
 export const restoreHistoryVault = ({ automatic = false } = {}): Promise<RestoreResult | null> => {
   if (!historyVaultAvailable()) {
     return Promise.resolve(null)
@@ -570,9 +702,7 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
         issue: undefined,
       })
       const { mergeHistory } = await import('./store.js')
-      let savedCount = 0,
-        kept = 0,
-        originals = 0
+      let savedCount = 0, kept = 0, skipped = 0, originals = 0
       const required = new Map<string, string>()
       const keptMissing = new Map<string, string | null>()
       const repairs = new Map<string, string | null>()
@@ -588,13 +718,28 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
             for await (const row of pages(state.generation, (args) =>
               NativeVault.listSessions(args)
             )) {
-              if (existing.has(row.id)) {
-                kept++
-                const current = await db.vaultSession(row.id, false)
-                if (!current) {
-                  throw new Error('Existing chat changed during recovery')
+              const keep = existing.has(row.id)
+              let session: Session
+              try {
+                if (keep) {
+                  const current = await db.vaultSession(row.id, false)
+                  if (!current) {
+                    throw new Error('Existing chat changed during recovery')
+                  }
+                  session = current.session
+                } else {
+                  session = await readVaultSession(state.generation, row)
                 }
-                for (const id of sessionOriginalIds(current.session)) {
+              } catch (error) {
+                skipped++
+                set({ processed: savedCount + kept + skipped })
+                logEvent('storage', 'history.vault-chat-unreadable', {
+                  ...diagnosticError(error), source: keep ? 'primary' : 'backup',
+                }, 'warn')
+                continue
+              }
+              if (keep) {
+                for (const id of sessionOriginalIds(session)) {
                   if (keptMissing.has(id)) {
                     continue
                   }
@@ -609,19 +754,8 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
                     }
                   }
                 }
+                kept++
               } else {
-                const session = (await readJsonEntry(
-                  {
-                    path: 'session.json',
-                    size: row.size,
-                    stream: readBody(state.generation, row.id, row.size),
-                  },
-                  undefined,
-                  'local'
-                )) as Session
-                if (!session || session.id !== row.id || !Array.isArray(session.messages)) {
-                  throw new Error('Invalid recovery conversation')
-                }
                 for (const id of sessionOriginalIds(session)) {
                   if (!required.has(id)) {
                     required.set(id, reserved.has(id) ? createId() : id)
@@ -630,10 +764,13 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
                 await db.addStagingSession(remapArchivedAttachments(session, (id) => required.get(id) ?? id))
                 savedCount++
               }
-              set({ processed: savedCount + kept })
+              set({ processed: savedCount + kept + skipped })
             }
-            if (savedCount + kept !== state.sessionCount) {
+            if (savedCount + kept + skipped !== state.sessionCount) {
               throw new Error('Incomplete recovery index')
+            }
+            if (skipped && !savedCount && !kept) {
+              throw Object.assign(new Error('No readable chats in the recovery copy'), { code: 'UNREADABLE' })
             }
             let listed = 0
             for await (const row of pages(state.generation, (args) =>
@@ -687,6 +824,7 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
         originals,
         kept: kept + restored.kept,
         missing: wanted.size - supplied.size,
+        ...(skipped > 0 && { skipped }),
       }
       recovered = true
       set({ phase: 'idle', totalSessions: restored.summaries.length, issue: undefined })

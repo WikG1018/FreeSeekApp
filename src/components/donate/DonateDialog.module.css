@@ -116,9 +116,9 @@
   font-size: 14px;
   font-weight: 600;
   transition:
-    background-color 140ms,
-    border-color 140ms,
-    color 140ms;
+    background-color var(--fs-duration-quick) var(--fs-ease-out),
+    border-color var(--fs-duration-quick) var(--fs-ease-out),
+    color var(--fs-duration-quick) var(--fs-ease-out);
 }
 .channelFace > svg {
   flex: none;
@@ -242,7 +242,7 @@
   font-weight: 650;
   cursor: pointer;
   box-shadow: 0 3px 9px rgba(143, 27, 69, 0.13);
-  transition: transform 140ms var(--fs-ease-out);
+  transition: transform var(--fs-duration-quick) var(--fs-ease-out);
 }
 .pay:active:enabled {
   transform: translateY(1px);
@@ -259,7 +259,7 @@
 .thanks[role='dialog'] {
   --surface-travel: 0px;
   width: 100%;
-  height: var(--fs-viewport-height, 100vh);
+  height: calc(var(--fs-viewport-height, 100vh) / var(--fs-overlay-scale));
   max-width: none;
   max-height: none;
   padding: calc(22px + var(--fs-safe-top)) calc(22px + var(--fs-safe-right))

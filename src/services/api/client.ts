@@ -1,6 +1,5 @@
-import { agentProbePrompt, agentProbeSystem, verifyAgentTools } from './toolProbe.js'
 import { createId } from '../../utils/id.js'
-import { ApiError } from './errorTypes.js'
+import { ApiError, retryAfterDelay } from './errorTypes.js'
 import { postMultipart, type UploadProgress } from './multipart.js'
 import { diagnosticError, logEvent, registerLogSecret } from '../diagnostics/log.js'
 export { ApiError } from './errorTypes.js'
@@ -12,6 +11,7 @@ import {
   ChatStreamProgress,
   StreamIdleTimeoutError,
   StreamReadError,
+  chatIdleTimeout,
   readServerSentEvents,
 } from './sse.js'
 import {
@@ -22,9 +22,9 @@ import {
   type TaskToolset,
 } from './searchTool.js'
 import {
+  MAX_OFFICIAL_REQUEST_BYTES,
   supportsOfficialChatExtensions,
   type ApiErrorBody,
-  type ChatModel,
   type CreateMessageRequest,
   type FileObject,
   type FilePurpose,
@@ -94,13 +94,14 @@ const readErrorResponse = async (
     // 非 JSON 响应体直接展示原文
   }
   // 原文保留在 error.message 里供匹配，界面展示用本地文案
-  return new ApiError(kind, message, response.status, describeKnownApiError(message, code))
+  return new ApiError(kind, message, response.status, describeKnownApiError(message, code),
+    retryAfterDelay(response.headers.get('retry-after')))
 }
-
 export const request = async (
   url: string,
   init: RequestInit,
-  requestId = createId()
+  requestId = createId(),
+  headersTimeoutMs = 120_000
 ): Promise<Response> => {
   const started = performance.now()
   const headers = new Headers(init.headers)
@@ -126,7 +127,7 @@ export const request = async (
     init.signal?.addEventListener('abort', forwardAbort, { once: true })
   }
   const timeoutMs =
-    (globalThis as { __FS_REQUEST_HEADERS_MS__?: number }).__FS_REQUEST_HEADERS_MS__ ?? 120_000
+    (globalThis as { __FS_REQUEST_HEADERS_MS__?: number }).__FS_REQUEST_HEADERS_MS__ ?? headersTimeoutMs
   let timedOut = false
   const timer = setTimeout(() => {
     timedOut = true
@@ -296,9 +297,15 @@ export async function* streamMessage(
   task?: TaskToolset
 ): AsyncGenerator<MessageStreamEvent> {
   const payload = officialRequestForModel(body)
+  if (payload.messages.some((message) => message.role === 'user' && Array.isArray(message.content) &&
+    message.content.some((part) => part.type !== 'text' && part.source.type === 'file' &&
+      part.source.file_id.startsWith('local:')))) {
+    throw new ApiError('protocol', { key: 'replyTurnFileUnreadable' })
+  }
   const includeFiles = hasFile(payload)
+  const extendedStreamIdle = Boolean(task || payload.thinking?.type === 'enabled')
   if (!task && (!search || payload.model !== 'deepseek-v4-pro')) {
-    yield* streamMessageRound(apiKey, payload, signal, requestId, includeFiles)
+    yield* streamMessageRound(apiKey, payload, signal, requestId, includeFiles, { extendedStreamIdle })
     return
   }
   if (
@@ -316,14 +323,14 @@ export async function* streamMessage(
   let nextRequestId: string | undefined = requestId
   const runRound = (
     round: Record<string, unknown>,
-    collector?: SearchTurnCollector,
-    requestSignal = signal
+    collector?: SearchTurnCollector
   ) => {
     const id = nextRequestId ?? createId()
     nextRequestId = undefined
-    return streamMessageRound(apiKey, round, requestSignal, id, includeFiles, {
+    return streamMessageRound(apiKey, round, signal, id, includeFiles, {
       collector,
       answerOnly: !collector,
+      extendedStreamIdle,
     })
   }
   if (task) {
@@ -339,8 +346,14 @@ async function* streamMessageRound(
   signal: AbortSignal,
   requestId: string,
   includeFiles: boolean,
-  { collector, answerOnly }: { collector?: SearchTurnCollector; answerOnly?: boolean } = {}
+  { collector, answerOnly, extendedStreamIdle = false }: {
+    collector?: SearchTurnCollector; answerOnly?: boolean; extendedStreamIdle?: boolean;
+  } = {}
 ): AsyncGenerator<MessageStreamEvent, ReturnType<SearchTurnCollector['finish']>> {
+  const body = JSON.stringify({ ...payload, stream: true })
+  if (body.length > MAX_OFFICIAL_REQUEST_BYTES / 3 && new Blob([body]).size > MAX_OFFICIAL_REQUEST_BYTES) {
+    throw new ApiError('protocol', { key: 'replyTurnPayloadLarge' })
+  }
   const response = await request(
     `${ANTHROPIC_BASE_URL}/messages`,
     {
@@ -350,25 +363,29 @@ async function* streamMessageRound(
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
       },
-      body: JSON.stringify({ ...payload, stream: true }),
+      body,
       signal,
     },
-    requestId
+    requestId,
+    chatIdleTimeout(extendedStreamIdle)
   )
   const contentType = response.headers.get('Content-Type') ?? ''
   if (!response.body || !contentType.includes('text/event-stream')) {
     throw await readErrorResponse(response, 'protocol', '')
   }
   const progress = new ChatStreamProgress()
+  let usageAtEnd = false
+  let discardedData = false
   try {
     const readUsage = createProviderUsageReader('anthropic', true)
     let pendingToolUse: Extract<MessageStreamEvent, { type: 'message_delta' }> | undefined
     for await (const { event: eventName, data } of readServerSentEvents(
       response.body,
       signal,
-      (globalThis as { __FS_STREAM_IDLE_MS__?: number }).__FS_STREAM_IDLE_MS__,
+      (globalThis as { __FS_STREAM_IDLE_MS__?: number }).__FS_STREAM_IDLE_MS__ ?? chatIdleTimeout(extendedStreamIdle),
       undefined,
-      progress
+      progress,
+      () => { discardedData = true }
     )) {
       let payload: unknown
       try {
@@ -405,15 +422,21 @@ async function* streamMessageRound(
       if (event.type === 'message_delta') {
         pendingToolUse = event.delta.stop_reason === 'tool_use' ? event : undefined
         if (pendingToolUse) {
+          usageAtEnd = false
           // Commit the tool round once after any final usage-only frames.
           if (event.usage) {
             yield { type: 'message_usage', usage: event.usage }
           }
           continue
         }
+        usageAtEnd ||= Boolean(event.usage)
         progress.finish()
-      } else if (event.type === 'message_usage' && pendingToolUse) {
-        pendingToolUse = { ...pendingToolUse, usage: event.usage }
+      } else if (event.type === 'message_usage') {
+        if (pendingToolUse) {
+          pendingToolUse = { ...pendingToolUse, usage: event.usage }
+        } else if (progress.waitingForUsage) {
+          usageAtEnd = true
+        }
       } else if (event.type === 'message_stop' && pendingToolUse) {
         yield pendingToolUse
         if (collector || answerOnly) {
@@ -447,36 +470,17 @@ async function* streamMessageRound(
         { requestId, receivedBytes: error.receivedBytes, reason: 'timeout' },
         'warn'
       )
-      throw new ApiError('network', { key: stalled ? 'streamProgressTimeout' : 'streamIdleTimeout' })
+      throw new ApiError('network', { key: 'streamProgressTimeout' })
     }
     throw error
   }
   if (progress.waitingForUsage) {
-    logEvent('api', 'response.stop-marker-missing', { requestId }, 'warn')
+    logEvent('api', 'response.stop-marker-missing', { requestId, usageAtEnd, discardedData }, 'warn')
+    // A chat can keep a confirmed answer. Consumers requiring the actual stop event
+    // (such as compression) still see that it was absent.
+    if (usageAtEnd && !discardedData) {
+      return undefined
+    }
   }
-  // 服务端没有提供错误内容时保持为空，不推测断流原因。
-  throw new ApiError('interrupted', '')
-}
-
-export const testOfficialAgentTools = (apiKey: string, model: ChatModel, signal: AbortSignal) => {
-  const identity = { id: 'deepseek', revision: 'official', model, protocol: 'anthropic' }
-  return verifyAgentTools(
-    identity,
-    (task) =>
-      streamMessage(
-        apiKey,
-        {
-          model,
-          system: agentProbeSystem,
-          messages: [{ role: 'user', content: agentProbePrompt }],
-          max_tokens: 512,
-          thinking: { type: 'disabled' },
-        },
-        signal,
-        undefined,
-        undefined,
-        task
-      ),
-    signal
-  )
+  throw new ApiError('interrupted', { key: 'providerInterrupted' })
 }

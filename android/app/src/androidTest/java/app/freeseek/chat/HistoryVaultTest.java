@@ -59,6 +59,30 @@ public class HistoryVaultTest {
 
     private static List<String> ids(String... values) { return Arrays.asList(values); }
 
+    @Test public void preservesAnUnreadableDirectoryUntilExplicitDiscard() throws Exception {
+        String batch = store.begin("merge", 0L, this);
+        String digest = addSession(batch, "retained-chat", "revision-1", NONE, NONE);
+        store.commit(batch);
+        byte[] bytes = readBytes(stored(digest));
+        store.close();
+        store = null;
+        try (SQLiteDatabase old = SQLiteDatabase.openDatabase(new File(root, "history.sqlite").getAbsolutePath(),
+                null, SQLiteDatabase.OPEN_READWRITE)) {
+            old.setVersion(123456);
+        }
+        assertThrows(HistoryVault.Fault.class, this::open);
+        File damaged = new File(sandbox, "history-vault-damaged-fixture");
+        HistoryVault.quarantine(root, damaged);
+        assertFalse(root.exists());
+        open();
+        assertEquals(0, store.status().sessions);
+        File retained = new File(new File(new File(damaged, "objects"), digest.substring(0, 2)), digest.substring(2));
+        assertArrayEquals(bytes, readBytes(retained));
+        HistoryVault.deleteQuarantine(sandbox, damaged);
+        assertFalse(damaged.exists());
+        assertTrue(root.isDirectory());
+    }
+
     private String addSession(String batch, String id, String revision, List<String> present, List<String> missing)
         throws IOException {
         byte[] bytes = ("{\"id\":\"" + id + "\",\"messages\":[{\"content\":\"旧内容与附件 ☀\"}]}")

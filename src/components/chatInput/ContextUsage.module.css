@@ -78,6 +78,10 @@
 .ringTrack {
   stroke: var(--fs-accent-line);
 }
+.ringEmpty {
+  fill: var(--fs-accent-text);
+  opacity: 0.65;
+}
 .ringFill {
   stroke: var(--context-fill);
   transition: stroke-dashoffset var(--fs-duration-base) var(--fs-ease-out);

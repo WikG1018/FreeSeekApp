@@ -1,7 +1,7 @@
 import { createId } from '../../utils/id.js'
 import { ApiError } from './errorTypes.js'
 import { describeKnownApiError } from './knownErrors.js'
-import { diagnosticError, logEvent, registerLogSecret } from '../diagnostics/log.js'
+import { diagnosticError, diagnosticId, logEvent, registerLogSecret } from '../diagnostics/log.js'
 import { apiRequestRoute } from './windowsTransport.js'
 
 export const uploadPolicy = {
@@ -23,6 +23,16 @@ type Options = {
   onProgress?: (progress: UploadProgress) => void
 }
 
+const responseRequestId = (xhr: XMLHttpRequest, message = '') => {
+  const header = /^(?:x-ds-request-id|x-request-id|request-id):[ \t]*([^\r\n]+)/im.exec(
+    xhr.getAllResponseHeaders()
+  )?.[1]
+  return (
+    diagnosticId(header?.trim()) ??
+    diagnosticId(/\brequest[_ -]id:\s*([\da-f-]{36})\b/i.exec(message)?.[1])
+  )
+}
+
 /** 上传进度重置闲置计时；大文件只要持续上传就不会被“等待响应头 120 秒”误杀。 */
 export const postMultipart = (url: string, options: Options): Promise<unknown> =>
   new Promise((resolve, reject) => {
@@ -31,7 +41,9 @@ export const postMultipart = (url: string, options: Options): Promise<unknown> =
       started = performance.now()
     let settled = false,
       timer: ReturnType<typeof setTimeout> | undefined,
-      lastPercent = -10
+      lastPercent = -10,
+      stage = 'connecting',
+      desktopRelay = false
     const auth =
       options.headers['x-api-key'] ?? options.headers.Authorization?.replace(/^Bearer\s+/i, '')
     registerLogSecret(auth)
@@ -39,7 +51,7 @@ export const postMultipart = (url: string, options: Options): Promise<unknown> =
       clearTimeout(timer)
       options.signal?.removeEventListener('abort', abort)
     }
-    const fail = (error: unknown) => {
+    const fail = (error: unknown, details: Record<string, string | undefined> = {}) => {
       if (settled) {
         return
       }
@@ -51,7 +63,10 @@ export const postMultipart = (url: string, options: Options): Promise<unknown> =
         {
           requestId,
           operation: options.operation,
+          transport: desktopRelay ? 'windows' : 'direct',
+          stage,
           elapsedMs: Math.round(performance.now() - started),
+          ...details,
           ...diagnosticError(error),
         },
         'error'
@@ -62,6 +77,7 @@ export const postMultipart = (url: string, options: Options): Promise<unknown> =
       if (settled) {
         return
       }
+      stage = phase
       clearTimeout(timer)
       timer = setTimeout(() => {
         fail(
@@ -83,9 +99,13 @@ export const postMultipart = (url: string, options: Options): Promise<unknown> =
     options.signal?.addEventListener('abort', abort, { once: true })
     try {
       const route = apiRequestRoute(url, options.headers)
+      desktopRelay = route.url !== url
       xhr.open('POST', route.url)
       xhr.timeout = uploadPolicy.totalTimeoutMs
       new Headers(route.headers).forEach((value, key) => xhr.setRequestHeader(key, value))
+      if (desktopRelay) {
+        xhr.setRequestHeader('x-freeseek-request-id', requestId)
+      }
     } catch (error) {
       fail(error)
       return
@@ -147,6 +167,29 @@ export const postMultipart = (url: string, options: Options): Promise<unknown> =
       if (settled) {
         return
       }
+      const transportCode =
+        desktopRelay && xhr.status === 502 && xhr.getResponseHeader('x-freeseek-transport-error')
+      if (
+        transportCode &&
+        /^(?:ERR_[A-Z0-9_]{1,64}|ENOENT|EACCES|EPERM|EBUSY|UNKNOWN)$/.test(transportCode)
+      ) {
+        const sourceUnavailable =
+          /^(?:ENOENT|EACCES|EPERM|EBUSY|ERR_FILE_NOT_FOUND|ERR_UPLOAD_FILE_CHANGED)$/.test(
+            transportCode
+          )
+        fail(
+          new ApiError(
+            'network',
+            'Windows upload connection failed',
+            undefined,
+            options.operation === 'upload' && sourceUnavailable
+              ? { key: 'uploadSourceUnavailable' }
+              : undefined
+          ),
+          { transportCode }
+        )
+        return
+      }
       let body: unknown
       try {
         body = JSON.parse(xhr.responseText)
@@ -154,10 +197,21 @@ export const postMultipart = (url: string, options: Options): Promise<unknown> =
         /* HTTP 状态优先；成功但非 JSON 则按协议错误。 */
       }
       if (xhr.status < 200 || xhr.status >= 300) {
-        const apiBody = body as { error?: { message?: unknown } } | undefined
+        const apiBody = body as
+          | { error?: { message?: unknown; code?: unknown; type?: unknown } }
+          | undefined
         const message =
           typeof apiBody?.error?.message === 'string' ? apiBody.error.message : 'HTTP ' + xhr.status
-        fail(new ApiError('http', message, xhr.status, describeKnownApiError(message)))
+        const code = apiBody?.error?.code ?? apiBody?.error?.type
+        fail(
+          new ApiError(
+            'http',
+            message,
+            xhr.status,
+            describeKnownApiError(message, typeof code === 'string' ? code : undefined)
+          ),
+          { upstreamRequestId: responseRequestId(xhr, message) }
+        )
         return
       }
       if (!body || typeof body !== 'object') {
@@ -172,7 +226,7 @@ export const postMultipart = (url: string, options: Options): Promise<unknown> =
         status: xhr.status,
         elapsedMs: Math.round(performance.now() - started),
         responseBytes: xhr.responseText.length,
-        upstreamRequestId: xhr.getResponseHeader('x-ds-request-id') ?? undefined,
+        upstreamRequestId: responseRequestId(xhr),
       })
       resolve(body)
     }

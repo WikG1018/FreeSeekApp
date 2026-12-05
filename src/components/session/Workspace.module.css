@@ -16,16 +16,16 @@
   min-width: 0;
   max-width: 100%;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-height: 34px;
-  padding: 4px 9px;
+  padding: 4px 7px;
   border: 1px solid var(--fs-line);
   border-radius: 999px;
   background: var(--fs-floating-surface);
   font-size: 13px;
   transition:
-    background var(--fs-duration-fast),
-    color var(--fs-duration-fast);
+    background var(--fs-duration-fast) var(--fs-ease-out),
+    color var(--fs-duration-fast) var(--fs-ease-out);
 }
 .pill[data-linked='true'],
 .pill[aria-expanded='true'] {
@@ -158,8 +158,8 @@
   font-size: 14px;
   font-weight: 600;
   transition:
-    color var(--fs-duration-fast),
-    background var(--fs-duration-fast);
+    color var(--fs-duration-fast) var(--fs-ease-out),
+    background var(--fs-duration-fast) var(--fs-ease-out);
 }
 .tabs button[aria-pressed='true'] {
   background: var(--fs-accent-wash);

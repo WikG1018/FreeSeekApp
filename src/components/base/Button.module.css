@@ -16,8 +16,8 @@
   user-select: none;
   outline: none;
   transition:
-    background-color var(--ds-transition-duration) var(--ds-ease-in-out),
-    opacity var(--ds-transition-duration) var(--ds-ease-in-out),
+    background-color var(--fs-duration-base) var(--fs-ease-out),
+    opacity var(--fs-duration-base) var(--fs-ease-out),
     transform var(--fs-duration-fast) var(--fs-ease-out);
 
   &:focus-visible {

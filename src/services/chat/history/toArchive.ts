@@ -134,6 +134,7 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
   let response: { type: 'RESPONSE' | 'TEMPLATE_RESPONSE'; content: string } | undefined
   for (const block of blocks) {
     if (block.type === 'text') {
+      if (block.deliveryUnverified) { continue }
       const type = block.isTemplate ? 'TEMPLATE_RESPONSE' : 'RESPONSE'
       if (!response || response.type !== type) {
         response = { type, content: '' }

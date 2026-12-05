@@ -58,14 +58,15 @@ export const MobileHeader = ({
             <SessionTitle
               title={title}
               className={styles.title}
+              headingClassName={styles.titleHeading}
               textClassName={styles.titleText}
               onTop={onTop}
               onAssistant={openAssistant}
             />
           ) : (
-            <div className={styles.title}>
+            <h1 className={styles.title}>
               <span className={styles.titleText}>{title}</span>
-            </div>
+            </h1>
           )}
           <div className={styles.right}>
             {openBranchSource && (

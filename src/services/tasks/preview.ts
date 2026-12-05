@@ -132,9 +132,17 @@ export const readArtifact = async (
   textOnly = false
 ): Promise<ArtifactReading> => {
   const kind = taskFileKind(file.name)
+  if (kind === 'html') {
+    if (blob.size > FILE_LIMIT) {
+      throw new Error('HTML exceeds the reading preview limit')
+    }
+    const text = await blob.text()
+    signal.throwIfAborted()
+    return { kind: 'project', files: [{ path: 'index.html', text }] }
+  }
   if (kind === 'zip') {
-    const { openProjectArchive } = await import('./projectFiles.js')
-    const files = await openProjectArchive(blob, signal)
+    const { openProjectArchive, workspaceLimits } = await import('./projectFiles.js')
+    const files = await openProjectArchive(blob, signal, workspaceLimits)
     if (!files.length) {
       throw new Error('No project files')
     }

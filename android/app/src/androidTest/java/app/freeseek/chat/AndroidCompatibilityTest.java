@@ -4,6 +4,7 @@ import static org.junit.Assert.*;
 import android.content.Intent;
 import android.os.Build;
 import android.webkit.WebView;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.json.JSONObject;
@@ -127,5 +128,32 @@ public class AndroidCompatibilityTest {
             assertEquals("true", evaluate(activity, "(function(){var b=document.querySelector('[aria-controls=mobile-sider]'),t=document.querySelector('textarea');return (!b||b.getBoundingClientRect().top>=" + expected[0] + "-1)&&(!t||t.getBoundingClientRect().bottom<=innerHeight-" + expected[1] + "+1)})()"));
             verifyNativeDiagnosticArchive(activity);
         } finally { activity.runOnUiThread(activity::finish); }
+    }
+
+    @Test public void lateStartupPaintDoesNotReuseDestroyedWebView() {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        Intent intent = new Intent(instrumentation.getTargetContext(), MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) instrumentation.startActivitySync(intent);
+        try {
+            instrumentation.runOnMainSync(() -> {
+                int[] requests = {0};
+                WebView web = new WebView(activity) {
+                    @Override public void postVisualStateCallback(long id, VisualStateCallback callback) {
+                        requests[0]++;
+                        throw new IllegalStateException("The test WebView is closed");
+                    }
+                };
+                StartupSplash splash = new StartupSplash(SplashScreen.installSplashScreen(activity), web, activity);
+                splash.destroy();
+                web.destroy();
+                splash.markPaintable();
+                assertEquals("A disposed splash must ignore a queued first-paint request", 0, requests[0]);
+                assertFalse(StartupSplash.requestVisualState(web, () -> fail("A closed WebView cannot render")));
+                assertEquals(1, requests[0]);
+            });
+        } finally {
+            activity.runOnUiThread(activity::finish);
+        }
     }
 }

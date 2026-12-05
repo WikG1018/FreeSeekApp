@@ -40,15 +40,9 @@
 .summary > div + div {
   border-top: 1px solid var(--fs-line);
 }
-.summary [data-tone='blue'] {
+.summary .today {
   color: var(--time-blue);
   background: var(--time-blue-surface);
-}
-.summary [data-tone='teal'] {
-  color: var(--time-teal);
-}
-.summary [data-tone='amber'] {
-  color: var(--time-amber);
 }
 .summary dt {
   font-size: 13px;

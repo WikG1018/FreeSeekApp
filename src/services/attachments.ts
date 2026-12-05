@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { LinkedMessage, TranslationMessage } from '../i18n/index.js'
-import { uploadFile } from './api/client.js'
+import { ApiError, uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableUploadError } from './api/errors.js'
 import type { UploadProgress } from './api/multipart.js'
 import { diagnosticError, logEvent } from './diagnostics/log.js'
@@ -18,8 +18,9 @@ import { abortReason } from '../utils/abort.js'
 export const ACCEPTED_EXTS = ACCEPT_FILE_EXTS
 /** 选择文件对话框的过滤条件 */
 export const ACCEPT = ACCEPTED_EXTS.map((ext) => `.${ext}`).join(',')
-/** 单文件大小上限与 Files API 一致 */
+/** Files API limits depend on the upload purpose. */
 export const MAX_SIZE_MB = 64
+export const MAX_LAYOUT_SIZE_MB = 100
 /** 按 user_data 上传的文件（纯文本、代码、表格、电子书）原文件上限更小 */
 export const MAX_USER_DATA_SIZE_MB = 32
 export const MAX_COUNT = 50
@@ -47,9 +48,10 @@ export const getUploadPurpose = (name: string, isImage: boolean): FilePurpose | 
 
 /** 文件允许的最大体积（MB），按上传时的 purpose 区分 */
 const getMaxSizeMB = (file: File) =>
-  getUploadPurpose(file.name, isImage(resolveMimeType(file))) === 'user_data'
-    ? MAX_USER_DATA_SIZE_MB
-    : MAX_SIZE_MB
+  isImage(resolveMimeType(file)) ? MAX_SIZE_MB
+    : LAYOUT_RECOGNITION_EXTS.has(getFileExt(file.name)) ? MAX_LAYOUT_SIZE_MB : MAX_USER_DATA_SIZE_MB
+
+export const localPdfRef = (id: string) => 'local:pdf:' + id
 
 /** 添加前校验：格式 → 大小 → 数量，任一不满足即整批不添加 */
 export const validateFiles = (files: File[], currentCount: number): TranslationMessage | null => {
@@ -83,6 +85,9 @@ export const describeUploadError = (error: unknown): TranslationMessage => {
   if (error && typeof error === 'object' && 'localMessage' in error && error.localMessage) {
     return error.localMessage as TranslationMessage
   }
+  if (getUploadErrorInfo(error)?.code === 'parseFailed') {
+    return { key: 'uploadParseFailed' }
+  }
   // 逐类给出可操作的原因；一律「上传失败」会让用户以为是文件问题，实际可能是 Key 或网络
   switch (classifyApiError(error)) {
     case 'unauthorized':
@@ -94,14 +99,18 @@ export const describeUploadError = (error: unknown): TranslationMessage => {
     case 'rateLimited':
       return { key: 'uploadRateLimited' }
     case 'serverBusy':
-      return { key: 'uploadServerBusy' }
+      switch (error instanceof ApiError && error.status) {
+        case 503:
+          return { key: 'uploadServerBusy' }
+        case 504:
+          return { key: 'uploadProcessingTimeout' }
+        default:
+          return { key: 'uploadServiceError' }
+      }
     case 'network':
       return { key: 'uploadNetworkError' }
     default:
       break
-  }
-  if (getUploadErrorInfo(error)?.code === 'parseFailed') {
-    return { key: 'uploadParseFailed' }
   }
   return { key: 'uploadFileStatusFailed' }
 }
@@ -281,7 +290,7 @@ export const uploadAttachment = (
       })
       return serverId
     })
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
       logEvent(
         'upload',
         controller.signal.aborted ? 'cancelled' : 'failed',
@@ -297,6 +306,20 @@ export const uploadAttachment = (
           setTask(id, null)
         }
       } else if (ownsTask()) {
+        // A failed gateway can reject the binary transfer even when ordinary chat still works.
+        // Keep the original locally and prepare it when the message is actually sent.
+        const canReadPdf = !isImage && getFileExt(name) === 'pdf' && error instanceof ApiError &&
+          (error.status === 502 || (error.kind === 'network' && !error.localMessage))
+        const localPdf = canReadPdf && (await blob.slice(0, 1024).text().catch(() => '')).includes('%PDF-')
+        if (!ownsTask() || controller.signal.aborted) {
+          throw abortReason(controller.signal)
+        }
+        if (localPdf) {
+          const serverId = localPdfRef(id)
+          setTask(id, { status: 'done', serverId })
+          logEvent('upload', 'pdf.local-ready', { fileId: id, bytes: blob.size })
+          return serverId
+        }
         setTask(id, {
           status: 'error',
           error: describeUploadError(error),

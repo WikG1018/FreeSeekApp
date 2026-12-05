@@ -4,6 +4,7 @@ import { logEvent, registerLogSecret } from './diagnostics/log.js'
 import { cachedProviderLimits } from './providerCatalogLimits.js'
 import { useSettings } from './settings.js'
 import {
+  DEEPSEEK_MODELS,
   GLM_53_CONTEXT_WINDOW,
   GLM_53_OUTPUT_LIMIT,
   isOfficialGlm53,
@@ -81,7 +82,7 @@ export type Connection =
   | { kind: 'custom'; model: string; profile: ProviderProfile }
 
 const KEY = 'freeseek:providers'
-export const OFFICIAL_MODELS = ['deepseek-flash', 'deepseek-v4-pro'] as const
+export const OFFICIAL_MODELS = DEEPSEEK_MODELS
 export const OFFICIAL_CONTEXT_WINDOW = 1_048_576
 export const OFFICIAL_OUTPUT_LIMIT = 393_216
 const fallback: ModelSelection = { providerId: 'deepseek', model: 'deepseek-flash' }
@@ -160,12 +161,24 @@ export const modelSettingsFor = (profile: ProviderProfile | undefined, model: st
 const smallerLimit = (a?: number, b?: number) =>
   a === undefined ? b : b === undefined ? a : Math.min(a, b)
 
+const deepseekModelLimits = {
+  totalWindow: OFFICIAL_CONTEXT_WINDOW,
+  outputLimit: OFFICIAL_OUTPUT_LIMIT,
+}
 const mimoModelLimits = { totalWindow: MIMO_V26_CONTEXT_WINDOW, outputLimit: MIMO_V26_OUTPUT_LIMIT }
 const glm53ModelLimits = { totalWindow: GLM_53_CONTEXT_WINDOW, outputLimit: GLM_53_OUTPUT_LIMIT }
-const providerReferenceLimits = ({ url, protocol }: ProviderProfile, model: string) =>
-  isOfficialMiMoV26(url, model) ? mimoModelLimits
+const isDeepSeekPresetModel = (profile: ProviderProfile, model: string) =>
+  profile.preset?.id === 'deepseek' && OFFICIAL_MODELS.some((id) => id === model)
+
+const providerReferenceLimits = (profile: ProviderProfile, model: string) => {
+  if (isDeepSeekPresetModel(profile, model)) {
+    return deepseekModelLimits
+  }
+  const { url, protocol } = profile
+  return isOfficialMiMoV26(url, model) ? mimoModelLimits
     : isOfficialGlm53(url, model, protocol) ? glm53ModelLimits
       : undefined
+}
 
 export const providerModelContextLimits = (profile: ProviderProfile, model: string) => {
   const configured = Object.hasOwn(profile.contextWindows ?? {}, model)
@@ -227,10 +240,11 @@ export const providerModelParameters = (
   const defaults = defaultModelParameters(profile)
   const options = modelSettingsFor(profile, model)
   const mimo = isOfficialMiMoV26(profile.url, model)
-  const modelDefault = mimo ? MIMO_V26_OUTPUT_LIMIT : defaults.maxOutputTokens
+  const deepseek = isDeepSeekPresetModel(profile, model)
+  const modelDefault = mimo ? MIMO_V26_OUTPUT_LIMIT : deepseek ? 65_536 : defaults.maxOutputTokens
   const { totalWindow: context } = providerModelContextLimits(profile, model)
   // If a user sets a smaller total window, leave space for input as well as model output.
-  const defaultOutput = mimo && context !== undefined && context <= modelDefault
+  const defaultOutput = (mimo || deepseek) && context !== undefined && context <= modelDefault
     ? Math.floor(context / 2) : modelDefault
   return {
     maxOutputTokens: options?.maxOutputTokens ?? Math.min(
@@ -241,7 +255,8 @@ export const providerModelParameters = (
     tokenParameter: options?.tokenParameter ?? (mimo ? 'max_completion_tokens' : defaults.tokenParameter),
     stream: options?.stream ?? defaults.stream,
     streamUsage: options?.streamUsage ?? defaults.streamUsage,
-    vision: options?.vision ?? (mimo && profile.protocol === 'openai'),
+    vision: options?.vision ?? ((mimo && profile.protocol === 'openai') ||
+      (deepseek && model === 'deepseek-flash')),
     pdf: options?.pdf ?? defaults.pdf,
   }
 }
@@ -284,8 +299,12 @@ export const validateProfile = (
   input: ProviderProfileInput,
   requireModel = true
 ): ProviderProfile => {
+  const preset = providerPreset(input.preset?.id)
+  const access = providerAccess(input.preset?.id, input.preset?.access)
+  const fixedEndpoint = access?.fixedEndpoint ? access : undefined
+  const protocol = fixedEndpoint?.protocol ?? input.protocol
   if (
-    !protocols.includes(input.protocol) ||
+    !protocols.includes(protocol) ||
     typeof input.model !== 'string' ||
     ((requireModel || input.model.trim()) && !validModel(input.model))
   ) {
@@ -341,7 +360,8 @@ export const validateProfile = (
   ) {
     throw new ProviderConfigError('parameters')
   }
-  const url = validateProviderUrl(input.url)
+  const url = validateProviderUrl(fixedEndpoint?.url ?? input.url)
+  const modelListUrl = (fixedEndpoint ? fixedEndpoint.modelListUrl ?? '' : input.modelListUrl).trim()
   const {
     maxOutputTokens,
     temperature,
@@ -383,16 +403,15 @@ export const validateProfile = (
     }
     headers[name] = value
   }
-  const preset = providerPreset(input.preset?.id)
-  const access = providerAccess(input.preset?.id, input.preset?.access)
   const profile = {
     ...connection,
     url,
+    protocol,
     apiKey: input.apiKey.trim(),
     model: input.model.trim(),
     name: input.name.trim().slice(0, 80) || new URL(url).hostname,
     preset: preset && access ? { id: preset.id, access: access.id } : undefined,
-    modelListUrl: input.modelListUrl.trim() ? validateProviderUrl(input.modelListUrl) : '',
+    modelListUrl: modelListUrl ? validateProviderUrl(modelListUrl) : '',
     models: [...new Set(input.models.filter(validModel).map((model) => model.trim()))].slice(
       0,
       MODEL_LIMIT
@@ -660,7 +679,8 @@ export const modelLabel = (model: string) =>
       : model
 
 export const providerModelLabel = (model: string, profile?: ProviderProfile) =>
-  modelSettingsFor(profile, model)?.name ?? (profile ? model : modelLabel(model))
+  modelSettingsFor(profile, model)?.name ??
+    (profile && profile.preset?.id !== 'deepseek' ? model : modelLabel(model))
 
 export const modelInputCapabilities = (model: string, profile?: ProviderProfile) => {
   if (profile) {

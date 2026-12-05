@@ -54,7 +54,9 @@ Web endpoints need to accept cross-origin requests from the FreeSeek website. Us
 
 The ring above the composer estimates how much of the model window the current request may use, including historical context and space reserved for the reply. DeepSeek lists a 1M-token window for Flash and V4 Pro. A custom model uses its configured or known limit. Conversation usage totals sum requests over time. [DeepSeek context limits](https://api-docs.deepseek.com/quick_start/pricing/)
 
-Use **Organize and compress context** from the conversation menu or enable automatic compression under Chat preferences. Compression summarizes earlier turns and keeps the pending message and attachments for the request that comes next. The recent turns and full original history remain available locally. The selected model creates the summary and may charge for it. If a segment is refused, usable completed summaries are retained. The option to continue with recent chat can send the current message in the same conversation. Restore full context later from the conversation's compression menu. If a single attachment exceeds an input or parsing limit, use smaller sections or a compatible model.
+Use **Organize and compress context** from the conversation menu or enable automatic compression under Chat preferences. Compression summarizes earlier turns and keeps the pending message and attachments for the request that comes next. The recent turns and full original history remain available locally. The selected model creates the summary and may charge for it. If a segment is refused, usable completed summaries are retained. The option to continue with recent chat can send the current message in the same conversation. Restore full context later from the conversation's compression menu.
+
+If the official Flash service reports its 32K limit for one message, FreeSeek reads the input in parts and answers using the conversation history. It extracts PDF text locally and includes page images for charts and scans. Press Send once. Reading parts uses your model allowance. The original message and attachment stay in the chat.
 
 ## Voice and character voices
 

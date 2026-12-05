@@ -1,5 +1,6 @@
 import type { FileAttachment, Message, Session } from './types.js'
 import type { VoiceRole } from '../speech/roleMarkers.js'
+import type { OfficeReceipt } from '../tasks/officeReceipt.js'
 
 export const messageFiles = (message: Message): FileAttachment[] =>
   message.role === 'user' ? message.files : (message.task?.artifacts ?? [])
@@ -13,8 +14,12 @@ export const allSessionMessages = (session: Session): Message[] => [
 export const sessionOriginalIds = (session: Session): string[] => [
   ...new Set([
     ...allSessionMessages(session).flatMap((message) => messageFiles(message).map(({ id }) => id)),
-    ...(session.voiceRoles ?? []).flatMap((role) => role.voiceSample ? [role.voiceSample.id] : []),
-    ...(session.inherited?.voiceRoles ?? []).flatMap((role) => role.voiceSample ? [role.voiceSample.id] : []),
+    ...(session.voiceRoles ?? []).flatMap((role) =>
+      role.voiceSample ? [role.voiceSample.id] : []
+    ),
+    ...(session.inherited?.voiceRoles ?? []).flatMap((role) =>
+      role.voiceSample ? [role.voiceSample.id] : []
+    ),
   ]),
 ]
 
@@ -44,29 +49,56 @@ export const mapSessionFileIds = (session: Session, mapId: (id: string) => strin
     if (message.role === 'user' && message.files.length) {
       return { ...message, files: mapFiles(message.files) }
     }
-    if (message.role === 'assistant' && message.task?.artifacts.length) {
-      return { ...message, task: { ...message.task, artifacts: mapFiles(message.task.artifacts) } }
+    if (message.role === 'assistant' && message.task) {
+      const artifacts = mapFiles(message.task.artifacts).map((file) => {
+        const receipt = file.officeReceipt
+        if (!receipt) {
+          return file
+        }
+        const sources = receipt.sources.map((source) => ({
+          ...source,
+          fileId: mapId(source.fileId),
+        })) as OfficeReceipt['sources']
+        if (sources.every((s, i) => s.fileId === receipt.sources[i].fileId)) {
+          return file
+        }
+        changed = true
+        return { ...file, officeReceipt: { ...receipt, sources } }
+      })
+      const usedPackages = message.task.usedPackages?.map((entry) => {
+        const fileId = mapId(entry.fileId)
+        if (fileId === entry.fileId) {
+          return entry
+        }
+        changed = true
+        return { ...entry, fileId }
+      })
+      return { ...message, task: { ...message.task, artifacts, usedPackages } }
     }
     return message
   })
-  const mapRoles = (roles?: VoiceRole[]) => roles?.map((role) => {
-    if (!role.voiceSample) {
-      return role
-    }
-    const id = mapId(role.voiceSample.id)
-    if (id === role.voiceSample.id) {
-      return role
-    }
-    changed = true
-    return { ...role, voiceSample: { ...role.voiceSample, id } }
-  })
+  const mapRoles = (roles?: VoiceRole[]) =>
+    roles?.map((role) => {
+      if (!role.voiceSample) {
+        return role
+      }
+      const id = mapId(role.voiceSample.id)
+      if (id === role.voiceSample.id) {
+        return role
+      }
+      changed = true
+      return { ...role, voiceSample: { ...role.voiceSample, id } }
+    })
   const voiceRoles = mapRoles(mapped.voiceRoles)
   const inheritedRoles = mapRoles(mapped.inherited?.voiceRoles)
-  return changed ? {
-    ...mapped,
-    ...(voiceRoles && { voiceRoles }),
-    ...(mapped.inherited && inheritedRoles && {
-      inherited: { ...mapped.inherited, voiceRoles: inheritedRoles },
-    }),
-  } : session
+  return changed
+    ? {
+        ...mapped,
+        ...(voiceRoles && { voiceRoles }),
+        ...(mapped.inherited &&
+          inheritedRoles && {
+            inherited: { ...mapped.inherited, voiceRoles: inheritedRoles },
+          }),
+      }
+    : session
 }

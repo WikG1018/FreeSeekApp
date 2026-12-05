@@ -28,6 +28,10 @@ export class ServerSentEventDecoder {
 
   constructor(private readonly maxEventChars = 2 * 1024 * 1024) {}
 
+  get hasPendingData() {
+    return this.hasData || Boolean(this.buffer && !this.buffer.startsWith(':'))
+  }
+
   /** 输入一段已解码的文本，返回其中完整的事件 */
   push(text: string): ServerSentEvent[] {
     this.buffer += text
@@ -123,9 +127,13 @@ export class ServerSentEventDecoder {
 export const streamIdle = {
   /** 测试可注入较小的值；生产用 120 秒（搜索等服务器端工具可能让事件间隔较长） */
   timeoutMs: 120_000,
+  longTimeoutMs: 300_000,
   progressTimeoutMs: 300_000,
   finishGraceMs: 5_000,
 }
+
+export const chatIdleTimeout = (extended: boolean) =>
+  extended ? streamIdle.longTimeoutMs : streamIdle.timeoutMs
 
 /** Chat protocols decide which events advance a reply and which explicitly end it. */
 export class ChatStreamProgress {
@@ -243,6 +251,11 @@ export async function* readServerSentEvents(
       receivedBytes += chunk.value?.byteLength ?? 0
       yield* decoder.push(textDecoder.decode(chunk.value, { stream: true }))
     }
+  } catch (error) {
+    if (error instanceof StreamReadError && (decoder.hasPendingData || textDecoder.decode())) {
+      onDiscardedData?.()
+    }
+    throw error
   } finally {
     clearIdle()
     signal?.removeEventListener('abort', onAbort)

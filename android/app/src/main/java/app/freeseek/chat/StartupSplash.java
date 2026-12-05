@@ -87,17 +87,30 @@ final class StartupSplash extends WebViewListener {
     }
 
     void markPaintable() {
-        if (frameReady || requested) return;
+        if (removed || frameReady || requested) return;
         requested = true;
-        webView.postVisualStateCallback(0, new WebView.VisualStateCallback() {
-            @Override
-            public void onComplete(long requestId) {
-                allowExit();
-            }
-        });
+        if (!requestVisualState(webView, this::allowExit)) {
+            DiagnosticsLog.warn(activity, "app", "startup.splash.visual-callback-unavailable", new JSObject());
+            allowExit();
+        }
+    }
+
+    static boolean requestVisualState(WebView view, Runnable onReady) {
+        try {
+            view.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                @Override
+                public void onComplete(long requestId) {
+                    onReady.run();
+                }
+            });
+            return true;
+        } catch (IllegalStateException detached) {
+            return false;
+        }
     }
 
     private void allowExit() {
+        if (removed) return;
         frameReady = true;
         exitWhenReady();
     }

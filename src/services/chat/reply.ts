@@ -85,20 +85,20 @@ export const applyEvent = (
     reply.status === 'streaming' ? reply : { ...reply, status: 'streaming' }
   switch (event.type) {
     case 'message_start':
-      return { ...next, toolInputAt: undefined, usage: event.message.usage ?? next.usage }
+      return { ...next, toolInputAt: undefined, toolInputName: undefined, usage: event.message.usage ?? next.usage }
     case 'agent_tool_input':
-      return next.task ? { ...next, toolInputAt: now } : next
+      return next.task ? { ...next, toolInputAt: now, toolInputName: event.name ?? next.toolInputName } : next
     case 'content_block_start': {
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
       if (!block) {
         // 客户端工具内容不保存；未完成的工具往返也不能作为续写前缀。
         return event.content_block.type === 'tool_use'
-          ? { ...next, prefix: false, ...(next.task && { toolInputAt: now }) }
+          ? { ...next, prefix: false, ...(next.task && { toolInputAt: now, toolInputName: event.content_block.name }) }
           : next
       }
       blockIndexes.set(event.index, next.blocks.length)
-      return { ...next, toolInputAt: undefined, blocks: [...next.blocks, block] }
+      return { ...next, toolInputAt: undefined, toolInputName: undefined, blocks: [...next.blocks, block] }
     }
     case 'content_block_delta': {
       const index = blockIndexes.get(event.index)
@@ -145,6 +145,7 @@ export const applyEvent = (
       return {
         ...next,
         toolInputAt: undefined,
+        toolInputName: undefined,
         stopReason: event.delta.stop_reason,
         stopDetails: event.delta.stop_details,
         usage: event.usage ?? next.usage,
@@ -168,6 +169,7 @@ export const settleReply = (
   status,
   error,
   toolInputAt: undefined,
+  toolInputName: undefined,
   ...(reply.task && {
     task: {
       ...reply.task,
@@ -190,10 +192,10 @@ export const settleReply = (
 
 /** 回复里所有文本块拼起来，用于复制与判断是否有回答 */
 export const getReplyText = (reply: AssistantMessage) =>
-  reply.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
+  reply.blocks.map((block) => (block.type === 'text' && !block.deliveryUnverified ? block.text : '')).join('')
 
 /**
- * 只有正常达到输出上限或被停止的回复可续写，报错回复不能续写。
+ * 达到输出上限、手动停止或提前结束且已保存正文时可以续写。
  * 末条限制由调用方判断，拒绝和客户端工具调用不能续写。
  * 本轮含服务端工具调用或结果（含 READ_LINK 和孤立结果块）的回复不能续写。
  * 服务端模板提示不能作为续写前缀。
@@ -214,7 +216,9 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
     return false
   }
   return (
-    reply.status === 'stopped' || (reply.status === 'done' && reply.stopReason === 'max_tokens')
+    reply.status === 'stopped' ||
+    (reply.status === 'done' && reply.stopReason === 'max_tokens') ||
+    (reply.status === 'error' && reply.error?.kind === 'interrupted' && Boolean(getReplyText(reply).trim()))
   )
 }
 
@@ -274,6 +278,7 @@ const toAssistantParam = (
       continue
     }
     if (block.type === 'text') {
+      if (block.deliveryUnverified) { continue }
       if (text) {
         text.text += block.text
       } else {

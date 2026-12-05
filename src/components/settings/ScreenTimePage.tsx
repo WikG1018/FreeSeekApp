@@ -134,42 +134,47 @@ export const ScreenTimePage = () => {
     )
   }
   const { overall } = snapshot
+  const week = weekDuration(overall.days, dates)
   const maxDay = Math.max(1, ...dates.map(({ key }) => overall.days[key] ?? 0))
   return (
     <div className={styles.page}>
       <dl className={styles.summary}>
-        <div data-tone="blue">
+        <div className={styles.today}>
           <dt>{t('screenTimeToday')}</dt>
           <dd data-testid="screen-time-today">{formatDuration(overall.days[today] ?? 0, t)}</dd>
         </div>
-        <div data-tone="teal">
+        <div>
           <dt>{t('screenTimeWeek')}</dt>
           <dd data-testid="screen-time-week">
-            {formatDuration(weekDuration(overall.days, dates), t)}
+            {formatDuration(week, t)}
           </dd>
         </div>
-        <div data-tone="amber">
+        <div>
           <dt>{t('screenTimeTotal')}</dt>
           <dd data-testid="screen-time-total">{formatDuration(overall.totalMs, t)}</dd>
         </div>
       </dl>
       <Section title={t('screenTimeDaily')}>
-        <ol className={styles.trend} data-testid="screen-time-days">
-          {dates.map(({ date, key }) => {
-            const ms = overall.days[key] ?? 0
-            return (
-              <li key={key} className={styles.day} data-today={key === today || undefined}>
-                <time dateTime={key}>
-                  {key === today ? t('usageToday') : dateFormat.format(date)}
-                </time>
-                <span className={styles.track} aria-hidden="true">
-                  <span className={styles.fill} style={{ width: `${(ms / maxDay) * 100}%` }} />
-                </span>
-                <span>{formatDuration(ms, t)}</span>
-              </li>
-            )
-          })}
-        </ol>
+        {week > 0 ? (
+          <ol className={styles.trend} data-testid="screen-time-days">
+            {dates.map(({ date, key }) => {
+              const ms = overall.days[key] ?? 0
+              return (
+                <li key={key} className={styles.day} data-today={key === today || undefined}>
+                  <time dateTime={key}>
+                    {key === today ? t('usageToday') : dateFormat.format(date)}
+                  </time>
+                  <span className={styles.track} aria-hidden="true">
+                    <span className={styles.fill} style={{ width: `${(ms / maxDay) * 100}%` }} />
+                  </span>
+                  <span>{formatDuration(ms, t)}</span>
+                </li>
+              )
+            })}
+          </ol>
+        ) : (
+          <p className={styles.empty}>{t('screenTimeTrendEmpty')}</p>
+        )}
       </Section>
       <Section title={t('screenTimeRanking')}>
         <div className={styles.ranges} role="group" aria-label={t('screenTimeRange')}>

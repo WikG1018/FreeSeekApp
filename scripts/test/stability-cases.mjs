@@ -259,6 +259,60 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
     )
   }
 
+  await run('Android update releases an offline transfer and automatically resumes from its saved bytes', async (page) => {
+    await page.evaluate(async () => {
+      const { update } = window.__audit
+      window.androidBridge = {}
+      const tag = 'v99.0.0'
+      const file = 'freeseek-v99.0.0-release.apk'
+      const url = `https://github.com/WikG1018/FreeSeekApp/releases/download/${tag}/${file}`
+      const release = { tag_name: tag, assets: [{ name: file, size: 1000, browser_download_url: url, digest: 'sha256:' + 'a'.repeat(64) }] }
+      const trace = window.updateOfflineTrace = []
+      let partialBytes = 0
+      let interrupt
+      let begin
+      const started = new Promise((resolve) => { begin = resolve })
+      window.Capacitor.nativeCallback = () => 'progress-listener'
+      window.Capacitor.nativePromise = async (_, method) => {
+        if (method === 'get') return { status: 200, body: JSON.stringify(release) }
+        if (method === 'hasFile') return { exists: false, partialBytes }
+        if (method === 'cancel') {
+          trace.push('cancel')
+          interrupt(new Error('Network disconnected'))
+        }
+        if (method === 'download') {
+          trace.push(partialBytes)
+          if (partialBytes) return { path: '/verified.apk', size: 1000 }
+          partialBytes = 420
+          return new Promise((_, reject) => { interrupt = reject; begin() })
+        }
+      }
+      await update.checkForUpdate({ force: true })
+      await started
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+      window.dispatchEvent(new Event('offline'))
+    })
+    await page.waitForFunction(() => {
+      const status = window.__audit.update.useUpdate.getState()
+      return status.status === 'available' && status.percent === 42
+    })
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
+      window.dispatchEvent(new Event('online'))
+    })
+    await page.waitForFunction(() => window.__audit.update.useUpdate.getState().status === 'ready')
+    assert.deepEqual(await page.evaluate(() => window.updateOfflineTrace), [0, 'cancel', 420])
+  }, async (context) => {
+    await context.addInitScript(() => {
+      window.Capacitor = {
+        PluginHeaders: [{ name: 'Update', methods: [
+          ...['get', 'hasFile', 'download', 'cancel', 'removeListener'].map((name) => ({ name, rtype: 'promise' })),
+          { name: 'addListener', rtype: 'callback' },
+        ] }],
+      }
+    })
+  })
+
   for (const [mode, body, key] of [
     ['network', {}, 'uploadNetworkError'],
     ['raw', '<html>upstream failure</html>', 'uploadResponseInvalid'],
@@ -330,7 +384,17 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
     }
   )
 
-  for (const status of [401, 402, 408, 413, 429, 500, 503]) {
+  for (const [status, errorKey] of [
+    [401, 'uploadUnauthorized'],
+    [402, 'uploadInsufficientBalance'],
+    [408, 'uploadNetworkError'],
+    [413, 'uploadTooLarge'],
+    [429, 'uploadRateLimited'],
+    [500, 'uploadServiceError'],
+    [502, 'uploadServiceError'],
+    [503, 'uploadServerBusy'],
+    [504, 'uploadProcessingTimeout'],
+  ]) {
     await run(`upload HTTP ${status} has actionable recovery`, async (page) => {
       behavior({ status, body: { error: { message: 'Test failure' } } })
       const result = await page.evaluate(async () => {
@@ -350,6 +414,7 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
       })
       assert.equal(result.status, 'error')
       assert.equal(result.retryable, status !== 413)
+      assert.equal(result.error.key, errorKey)
       assert.equal(uploads().length, 1)
       if ([401, 402].includes(status)) {
         assert.equal(
@@ -384,6 +449,47 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
       }
     })
   }
+
+  await run(
+    'document upload reports an incomplete parsing result and saves the upstream ID',
+    async (page) => {
+      const upstreamRequestId = '44d0d86b-ecd2-4e4a-b458-651dd33edc1a'
+      behavior({
+        status: 500,
+        body: {
+          error: {
+            message: 'The parsing result is incomplete (request_id: ' + upstreamRequestId + ')',
+          },
+        },
+      })
+      const result = await page.evaluate(async () => {
+        const a = window.__audit
+        await a.uploads
+          .uploadAttachment(
+            'fake-upload-key',
+            'incomplete-layout',
+            new Blob(['synthetic document'], { type: 'application/pdf' }),
+            'layout.pdf',
+            false
+          )
+          .catch(() => {})
+        const { events } = await a.diagnostics.readDiagnosticLogs()
+        return {
+          task: a.uploads.useUploads.getState().tasks['incomplete-layout'],
+          failure: events.find((event) => event.event === 'multipart.failed')?.details,
+        }
+      })
+      assert.deepEqual(result.task, {
+        status: 'error',
+        retryable: true,
+        error: { key: 'uploadParseFailed' },
+      })
+      assert.equal(result.failure.transport, 'direct')
+      assert.equal(result.failure.status, 500)
+      assert.equal(result.failure.upstreamRequestId, upstreamRequestId)
+      assert.doesNotMatch(JSON.stringify(result.failure), /incomplete|fake-upload-key/)
+    }
+  )
 
   await run('upload malformed success never becomes a completed attachment', async (page) => {
     behavior({ body: { success: true } })

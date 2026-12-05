@@ -36,16 +36,18 @@ export const BranchSwitcher = ({
       data-message-version={ids[index]}
     >
       <IconButton
+        hitArea="layout"
         icon={<IconChevronRightOutline14 />}
         className={styles.previous}
         aria-label={t('previousVersion')}
         disabled={disabled || index <= 0}
         onClick={() => select(ids[index - 1])}
       />
-      <span className={styles.count}>
+      <span className={styles.count} aria-live="polite" aria-atomic="true">
         {index + 1} / {ids.length}
       </span>
       <IconButton
+        hitArea="layout"
         icon={<IconChevronRightOutline14 />}
         aria-label={t('nextVersion')}
         disabled={disabled || index >= ids.length - 1}

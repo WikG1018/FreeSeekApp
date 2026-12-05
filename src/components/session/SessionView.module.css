@@ -95,7 +95,15 @@
   }
 }
 
+.titleHeading {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+
 .title {
+  min-width: 0;
   max-width: 480px;
   padding: 8px 0;
   overflow: hidden;
@@ -136,6 +144,10 @@
     calc(16px + var(--fs-safe-left));
   pointer-events: none;
   background: transparent;
+}
+
+.view[data-composer-expanded] .dock {
+  z-index: 32;
 }
 
 .dockInner {

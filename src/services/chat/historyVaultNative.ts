@@ -11,6 +11,7 @@ export type VaultStatus = {
   bytes: number
   verifiedAt?: number
   pendingId?: string
+  retainedCopies?: number
 }
 type SessionEntry = { id: string; size: number; sha256: string; revision: string }
 export type VaultOriginalEntry = {
@@ -24,6 +25,8 @@ type PageArgs = { generation: number; after?: string; limit: number }
 type Part = { id: string }
 export const NativeVault = registerPlugin<{
   status(): Promise<VaultStatus>
+  rebuild(options: { confirmed: true }): Promise<VaultStatus>
+  discardDamaged(options: { confirmed: true }): Promise<{ retainedCopies: number }>
   begin(options: { mode: 'merge' | 'replace'; generation: number }): Promise<Part>
   putSession(
     options: Part & {

@@ -183,11 +183,7 @@ public class StartupHandoffPlugin extends Plugin {
         layer.postDelayed(action, 80);
         WebView web = getBridge().getWebView();
         if (web != null && web.isAttachedToWindow()) {
-            web.postVisualStateCallback(0, new WebView.VisualStateCallback() {
-                @Override public void onComplete(long requestId) {
-                    action.run();
-                }
-            });
+            StartupSplash.requestVisualState(web, action);
         }
     }
 

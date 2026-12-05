@@ -1,21 +1,19 @@
 import type { MessageUsage } from '../api/types.js'
-import type { AssistantMessage } from './types.js'
+import type { AssistantMessage, ReplyUsageEntry } from './types.js'
 import { addCacheCounts, recordedCache } from '../api/providerUsage.js'
 
-export const usageEntries = (message: AssistantMessage) =>
-  (message.usageHistory?.length
+export const usageEntries = (message: AssistantMessage): ReplyUsageEntry[] => {
+  const entries: ReplyUsageEntry[] = message.usageHistory?.length
     ? message.usageHistory
-    : message.usage
-      ? [{ createdAt: message.createdAt, usage: message.usage }]
-      : []
-  ).map((entry) => ({
+    : message.usage ? [{ createdAt: message.createdAt, usage: message.usage }] : []
+  return entries.map((entry) => ({
     ...entry,
-    model:
-      ('model' in entry ? entry.model : undefined) ??
-      message.responseModel ??
-      message.model ??
-      undefined,
+    model: entry.model ?? message.responseModel ?? message.model ?? undefined,
+    providerId: entry.providerId === undefined ? message.connection?.providerId : entry.providerId,
+    requestedModel: entry.requestedModel ?? (entry.providerId === undefined ||
+      entry.providerId === message.connection?.providerId ? message.model ?? undefined : undefined),
   }))
+}
 
 export const sumMessageUsage = (
   base: MessageUsage | undefined,

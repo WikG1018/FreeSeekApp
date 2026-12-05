@@ -73,6 +73,7 @@ import { AccountPage } from './AccountPage.js'
 import { AppearancePage, ChatPreferencesPage } from './PreferencesPages.js'
 import { SettingsShell } from './SettingsShell.js'
 import { HistoryVaultSettings } from './HistoryVaultSettings.js'
+import { StorageUsage } from './StorageUsage.js'
 import { AboutLinks } from './AboutLinks.js'
 import type { Persona } from '../../services/personas.js'
 import { PersonaEditor, PersonaLibrary } from '../personas/PersonaLibrary.js'
@@ -90,6 +91,7 @@ export const SettingsDialog = ({ onVaultResult }: VaultResultProps) =>
 import type { AgentProfile } from '../../services/assistants/library.js'
 import { MemoryActivityPage } from './MemoryActivityPage.js'
 import { AgentDetailsPage, AgentToolsPage } from './AssistantWorkflowPages.js'
+import { DeviceRuntimePage } from './DeviceRuntimePage.js'
 import { AgentExtensionsPage } from './AgentExtensionsPage.js'
 import {
   AgentEditor,
@@ -267,6 +269,8 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
               return <AgentDetailsPage />
             case 'agentTools':
               return <AgentToolsPage open={open} />
+            case 'agentRuntime':
+              return <DeviceRuntimePage />
             case 'agentExtensions':
               return <AgentExtensionsPage />
             case 'memories':
@@ -395,6 +399,7 @@ const DataPage = ({
   const showTutorial = useSettingsDialog((state) => state.showTutorial)
   return (
     <>
+      <StorageUsage />
       <Section title={t('settingsBackupGroup')}>
         <ImportHistory historyImport={historyImport} disabled={importDisabled} />
         {hasHistory && <ExportHistory disabled={disabled} />}
@@ -842,6 +847,8 @@ const ImportConfirm = ({
   const showingProgress = busy && !preview
   const hasConflicts = Boolean(preview?.conflicts.length)
   const branchFailure = errorKey === 'backupInvalidBranches'
+  const legacyStaging = errorKey === 'backupLegacyStaging'
+  const unresolved = errorKey === 'backupUnresolvedHistory'
   const percent =
     progress && progress.total > 0
       ? Math.min(
@@ -871,7 +878,9 @@ const ImportConfirm = ({
     ? hasConflicts
       ? 'historyImportMerge'
       : 'historyImportAvailableAction'
-    : errorKey
+    : legacyStaging
+      ? 'backupClearStagingAndImport'
+      : errorKey
       ? 'historyImportRetry'
       : 'importStart'
   return (
@@ -907,14 +916,14 @@ const ImportConfirm = ({
                 <Button variant="outlined" size="m" onClick={historyImport.cancel}>
                   {t(errorKey ? 'close' : 'cancel')}
                 </Button>
-                {!branchFailure && (
+                {!branchFailure && !unresolved && (
                   <Button
                     size="m"
                     onClick={() => {
                       if (preview) {
                         historyImport.acceptChoices()
                       } else {
-                        void historyImport.confirm()
+                        void historyImport.confirm(legacyStaging)
                       }
                     }}
                   >
@@ -974,7 +983,8 @@ const ImportConfirm = ({
         <div className={styles.importErrorBox} role="alert">
           <div className={styles.importErrorBody}>{t(errorKey)}</div>
           <div className={styles.importErrorHint}>
-            {t(branchFailure ? 'historyImportPreserved' : 'historyImportFailedHint')}
+            {t(branchFailure || legacyStaging || unresolved
+              ? 'historyImportPreserved' : 'historyImportFailedHint')}
           </div>
         </div>
       )}
@@ -1067,7 +1077,7 @@ const useHistoryImport = () => {
     resolve?.(ids)
   }
 
-  const confirm = async () => {
+  const confirm = async (discardLegacyStaging = false) => {
     if (!file || importing.current) {
       return
     }
@@ -1088,7 +1098,8 @@ const useHistoryImport = () => {
             pendingChoice.current = resolve
             setUseBackup(new Set())
             setPreview(preview)
-          })
+          }),
+        discardLegacyStaging
       )
       setFile(null)
       if (result) {

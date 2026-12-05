@@ -13,7 +13,7 @@
   --sea-glow: rgba(38, 119, 134, 0.15);
   --sea-loop: 6400ms;
   width: 100%;
-  height: var(--fs-viewport-height, 100vh);
+  height: calc(var(--fs-viewport-height, 100vh) / var(--fs-overlay-scale));
   max-width: none;
   max-height: none;
   border-radius: 0;

@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { formatSize } from '../../services/attachments.js'
 import {
+  canDiscardDamagedHistoryVaultCopies,
+  discardDamagedHistoryVaultCopies,
   protectAllHistory,
+  rebuildHistoryVault,
   refreshHistoryVault,
   useHistoryVault,
 } from '../../services/chat/historyVault.js'
@@ -13,6 +16,8 @@ import {
   useHistoryVaultRestore,
   type HistoryVaultResult,
 } from '../session/HistoryVaultRecovery.js'
+import { Button } from '../base/Button.js'
+import { Modal } from '../base/Modal.js'
 import { Row, Section } from './SettingsRows.js'
 import styles from './HistoryVaultSettings.module.css'
 
@@ -30,6 +35,9 @@ export const HistoryVaultSettings = ({
   const { working, failed: restoreFailed, restore, clearFailure } = useHistoryVaultRestore(onResult)
   const [check, setCheck] = useState<'protect' | 'status' | null>(null)
   const [checked, setChecked] = useState(false)
+  const [confirmRepair, setConfirmRepair] = useState<'rebuild' | 'discard'>()
+  const [repairing, setRepairing] = useState<typeof confirmRepair>()
+  const [repairResult, setRepairResult] = useState<{ key: 'historyVaultRebuilt' | 'historyVaultRebuildFailed' | 'historyVaultDamagedCleared' | 'historyVaultDamagedClearFailed'; error?: boolean }>()
   useEffect(() => {
     void refreshHistoryVault()
   }, [])
@@ -40,7 +48,7 @@ export const HistoryVaultSettings = ({
   const isChecking = vault.phase === 'checking' || check === 'status'
   const isProtecting = vault.phase === 'protecting' || check === 'protect'
   const isRestoring = vault.phase === 'restoring' || working
-  const busy = isChecking || isProtecting || isRestoring
+  const busy = isChecking || isProtecting || isRestoring || !!repairing
   const canCompare =
     totalSessions !== null &&
     totalSessions > 0 &&
@@ -49,12 +57,15 @@ export const HistoryVaultSettings = ({
   const canProtect = ready && totalSessions !== null && totalSessions > 0
   const canRestore = hasCopy
   const checkFailed = vault.phase === 'error' && !restoreFailed
+  const canRebuild = ready && vault.issue === 'unreadable' && vault.phase === 'error'
+  const retainedCopies = vault.retainedCopies ?? 0
+  const canDiscard = canDiscardDamagedHistoryVaultCopies(vault)
   const showCheck = canProtect || checkFailed || check !== null
   const checkBusy = isChecking || isProtecting
   const status = canCompare
     ? t('historyVaultProtectedSessions', { count: protectedSessions, total: totalSessions })
     : protectedSessions !== null && protectedSessions > 0
-      ? t('historyVaultStoredSessions', { count: protectedSessions })
+      ? t(protectedSessions === 1 ? 'historyVaultOneStoredSession' : 'historyVaultStoredSessions', { count: protectedSessions })
       : protectedSessions === 0 && !isChecking && !checkFailed
         ? t('historyVaultEmpty')
         : undefined
@@ -153,7 +164,7 @@ export const HistoryVaultSettings = ({
           )}
         </div>
       </Section>
-      {(showCheck || canRestore || restoreFailed) && (
+      {(showCheck || canRestore || restoreFailed || repairing || repairResult || retainedCopies > 0) && (
         <Section title={t('historyVaultActions')}>
           {showCheck && (
             <Row
@@ -178,6 +189,31 @@ export const HistoryVaultSettings = ({
               }}
             />
           )}
+          {(canRebuild || repairing === 'rebuild') && (
+            <Row
+              icon={<IconRefreshOutline16 />}
+              label={t('historyVaultRebuild')}
+              description={t(repairing === 'rebuild' ? 'historyVaultProtecting' : 'historyVaultRebuildHelp')}
+              busy={repairing === 'rebuild'}
+              disabled={disabled || busy}
+              onClick={() => setConfirmRepair('rebuild')}
+            />
+          )}
+          {(retainedCopies > 0 || repairing === 'discard') && (
+            <Row
+              icon={<IconFileOutline16 />}
+              label={t('historyVaultClearDamaged')}
+              description={t(canDiscard ? 'historyVaultRetainedCount' : 'historyVaultRetainedWait', { count: retainedCopies })}
+              busy={repairing === 'discard'}
+              disabled={disabled || busy || !canDiscard}
+              onClick={() => setConfirmRepair('discard')}
+            />
+          )}
+          {repairResult && !repairing && (
+            <p className={repairResult.error ? styles.restoreError : styles.note} role={repairResult.error ? 'alert' : 'status'}>
+              {t(repairResult.key)}
+            </p>
+          )}
           {restoreFailed && !isRestoring && (
             <p className={styles.restoreError} role="alert">
               {t('historyVaultRestoreFailed')} {t(historyVaultIssueMessage(vault.issue))}
@@ -192,6 +228,35 @@ export const HistoryVaultSettings = ({
           <p className={styles.note}>{t('historyVaultDeletionHelp')}</p>
         </div>
       </Section>
+      {confirmRepair && (
+        <Modal
+          centered
+          title={t(confirmRepair === 'rebuild' ? 'historyVaultRebuild' : 'historyVaultClearDamaged')}
+          onClose={() => setConfirmRepair(undefined)}
+          footer={<>
+            <Button variant="outlined" onClick={() => setConfirmRepair(undefined)}>{t('cancel')}</Button>
+            <Button onClick={async () => {
+              const action = confirmRepair
+              setConfirmRepair(undefined)
+              setRepairing(action)
+              setRepairResult(undefined)
+              try {
+                if (action === 'rebuild') {
+                  const ok = await rebuildHistoryVault()
+                  setRepairResult({ key: ok ? 'historyVaultRebuilt' : 'historyVaultRebuildFailed', error: !ok })
+                } else {
+                  const ok = await discardDamagedHistoryVaultCopies()
+                  setRepairResult({ key: ok ? 'historyVaultDamagedCleared' : 'historyVaultDamagedClearFailed', error: !ok })
+                }
+              } finally {
+                setRepairing(undefined)
+              }
+            }}>{t(confirmRepair === 'rebuild' ? 'historyVaultRebuild' : 'delete')}</Button>
+          </>}
+        >
+          <p>{t(confirmRepair === 'rebuild' ? 'historyVaultRebuildConfirm' : 'historyVaultClearDamagedConfirm')}</p>
+        </Modal>
+      )}
     </>
   )
 }

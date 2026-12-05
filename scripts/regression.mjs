@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { unzipSync } from 'fflate'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { resolve, dirname } from 'node:path'
@@ -16,6 +16,7 @@ import { runNavigationCases } from './test/navigation-cases.mjs'
 import { runConversationBranchCases } from './test/conversation-branch-cases.mjs'
 import { runRoleVoiceCases } from './test/role-voice-cases.mjs'
 import { runInterfaceCases } from './test/interface-cases.mjs'
+import { runComposeAndShareCases } from './test/compose-and-share-cases.mjs'
 import { runCompressionCases } from './test/compression-cases.mjs'
 import { runCompressionEntryCases } from './test/compression-entry-cases.mjs'
 import { runCompressionQueueCases } from './test/compression-queue-cases.mjs'
@@ -38,7 +39,17 @@ import { runDiagnosticRetentionCases } from './test/diagnostic-retention-cases.m
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const port = Number(process.env.FREESEEK_TEST_PORT) || 8187
 const base = `http://127.0.0.1:${port}`
+const filterInput = process.env.FREESEEK_TEST_FILTER
+const filter = filterInput ? new RegExp(filterInput) : null
+const commit = (() => {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
+  } catch {
+    return null
+  }
+})()
 const results = []
+let registered = 0
 let uploadBehavior = { status: 200, body: { id: 'file-api-new' }, mode: 'normal', delay: 0 }
 let uploadRequests = [],
   activeUploads = 0,
@@ -123,8 +134,8 @@ server.stderr.on('data', (data) => {
 })
 let browser
 const run = async (name, test, setup, waitReady = true) => {
-  if (process.env.FREESEEK_TEST_FILTER && !new RegExp(process.env.FREESEEK_TEST_FILTER).test(name))
-    return
+  registered++
+  if (filter && !filter.test(name)) return
   uploadBehavior = { status: 200, body: { id: 'file-api-new' }, mode: 'normal', delay: 0 }
   uploadRequests = []
   maxActiveUploads = 0
@@ -144,15 +155,21 @@ const run = async (name, test, setup, waitReady = true) => {
   page.setDefaultTimeout(10000)
   const pageErrors = []
   page.on('pageerror', (error) => pageErrors.push(String(error)))
+  let deadline
   try {
-    if (setup) {
-      await setup(context)
-    }
-    await page.goto(`${base}/?e2e=1`)
-    if (waitReady) {
-      await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
-    }
-    await test(page)
+    await Promise.race([
+      (async () => {
+        await setup?.(context)
+        await page.goto(`${base}/?e2e=1`)
+        if (waitReady) {
+          await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+        }
+        await test(page)
+      })(),
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error('Regression case exceeded 90 seconds')), 90000)
+      }),
+    ])
     assert.deepEqual(pageErrors, [], 'uncaught page errors')
     results.push({ name, passed: true })
     console.log(`PASS ${name}`)
@@ -160,6 +177,7 @@ const run = async (name, test, setup, waitReady = true) => {
     results.push({ name, passed: false, error: String(error) })
     console.error(`FAIL ${name}: ${error}`)
   } finally {
+    clearTimeout(deadline)
     await context.close()
   }
 }
@@ -204,6 +222,7 @@ try {
   await runConversationBranchCases(run)
   await runRoleVoiceCases(run)
   await runInterfaceCases({ run })
+  await runComposeAndShareCases(run)
   await runAssistantCases(run)
   await runAgentWorkflowCases(run)
   await runTaskModeCases(run)
@@ -793,8 +812,12 @@ try {
   await run('TTS finishes when audio ends before the network stream', async (page) => {
     await page.evaluate(() => {
       const a = window.__audit
-      window.fetch = async () =>
-        new Response(
+      const states = []
+      window.ttsResult = { states, errors: 0, requests: 0 }
+      a.readAloud.useReadAloud.subscribe((state) => states.push(state.status))
+      window.fetch = async () => {
+        window.ttsResult.requests++
+        return new Response(
           new ReadableStream({
             start(controller) {
               controller.enqueue(new Uint8Array(480))
@@ -802,18 +825,20 @@ try {
             },
           })
         )
+      }
       document.body.addEventListener(
         'click',
-        () => a.readAloud.toggleReadAloud('audio', 'Test', () => {}),
+        () => a.readAloud.toggleReadAloud('audio', '朗读测试', () => window.ttsResult.errors++),
         { once: true }
       )
     })
     await page.mouse.click(20, 400)
-    await page.waitForTimeout(1000)
-    assert.equal(
-      await page.evaluate(() => window.__audit.readAloud.useReadAloud.getState().status),
-      'idle'
-    )
+    await page.waitForFunction(() => window.ttsResult.states.at(-1) === 'idle')
+    const result = await page.evaluate(() => window.ttsResult)
+    assert.equal(result.requests, 1)
+    assert.equal(result.errors, 0)
+    assert.ok(result.states.indexOf('loading') < result.states.indexOf('playing'))
+    assert.ok(result.states.includes('loading') && result.states.includes('playing'))
   })
 
   await run('Mermaid renders valid charts and cannot inject global CSS', async (page) => {
@@ -1008,10 +1033,17 @@ try {
   apiServer.closeAllConnections()
   await new Promise((resolve) => apiServer.close(resolve))
   await mkdir(resolve(root, 'tmp/regression'), { recursive: true })
-  await writeFile(resolve(root, 'tmp/regression/results.json'), JSON.stringify(results, null, 2))
+  await writeFile(
+    resolve(root, filter ? `tmp/regression/filtered-${port}.json` : 'tmp/regression/results.json'),
+    JSON.stringify({ commit, filter: filterInput ?? null, registered, executed: results.length, results }, null, 2)
+  )
 }
 const failed = results.filter((result) => !result.passed)
-console.log(`${results.length - failed.length}/${results.length} passed`)
-if (failed.length) {
+if (!results.length) {
+  console.error('No regression cases ran. Check the test filter.')
+} else {
+  console.log(`${results.length - failed.length}/${results.length} passed`)
+}
+if (failed.length || !results.length) {
   process.exitCode = 1
 }

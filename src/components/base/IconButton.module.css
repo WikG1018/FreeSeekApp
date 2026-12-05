@@ -10,7 +10,7 @@
   cursor: pointer;
   font-size: 16px;
   transition:
-    background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    background-color var(--fs-duration-base) var(--fs-ease-out),
     transform var(--fs-duration-fast) var(--fs-ease-out);
   outline: none;
 
@@ -82,5 +82,25 @@
     width: 44px;
     height: 44px;
     transform: translate(-50%, -50%);
+  }
+}
+
+/* 相邻小按钮在触屏上占用各自的 44px 热区，保留内侧的圆形反馈。 */
+@media (max-width: 767px), (pointer: coarse) {
+  .layoutHitArea {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    border: 8px solid transparent;
+    background-clip: padding-box;
+    touch-action: manipulation;
+  }
+
+  .layoutHitArea.m {
+    border-width: 5px;
+  }
+
+  .layoutHitArea:active:not(:disabled) {
+    transform: none;
   }
 }

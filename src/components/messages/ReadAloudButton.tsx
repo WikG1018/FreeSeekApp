@@ -98,6 +98,7 @@ export const ReadAloudButton = ({
   return (
     <>
       <IconButton
+        hitArea="layout"
         icon={
           status === 'idle'
             ? <IconPlayMediaOutline16 />
@@ -126,6 +127,7 @@ export const ReadAloudButton = ({
       />
       {status !== 'idle' && (
         <IconButton
+          hitArea="layout"
           icon={<IconStopOutline16 />}
           tooltip={t('ttsStop')}
           tooltipPlacement="bottom"

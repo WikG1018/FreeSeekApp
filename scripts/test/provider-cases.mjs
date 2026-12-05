@@ -574,6 +574,9 @@ export const runProviderCases = async ({ run }) => {
         })
         const missing = file('missing-old', 'old-file.txt')
         const available = file('available-old', 'available.txt')
+        const oldImage = {
+          ...file('old-image', 'example.png'), mimeType: 'image/png', isImage: true,
+        }
         a.providers.saveProvider(
           {
             ...a.providers.emptyProfile(),
@@ -587,13 +590,16 @@ export const runProviderCases = async ({ run }) => {
         const parent = a.fixtures.session({
           id: 'old-source',
           messages: [
-            a.fixtures.user('previous-1', '旧对话的第一条文字', { files: [missing, available] }),
+            a.fixtures.user('previous-1', '旧对话的第一条文字', { files: [missing, available, oldImage] }),
             a.fixtures.assistant('previous-reply-1', '上一轮的回答'),
             a.fixtures.user('previous-2', '', { files: [missing] }),
             a.fixtures.assistant('previous-reply-2', '之前整理的文字结果'),
           ],
         })
-        await a.seed([parent], [{ id: available.id, blob: new Blob(['可用附件的正文']) }])
+        await a.seed([parent], [
+          { id: available.id, blob: new Blob(['可用附件的正文']) },
+          { id: oldImage.id, blob: new Blob(['图片测试占位']) },
+        ])
         const requests = []
         const originalFetch = window.fetch
         window.fetch = async (url, init) => {
@@ -641,11 +647,86 @@ export const runProviderCases = async ({ run }) => {
       assert.match(request, /之前整理的文字结果/)
       assert.match(request, /继续说。/)
       assert.doesNotMatch(request, /old-file\.txt/)
-      assert.equal(result.inherited, 2)
-      assert.equal(result.originalFiles, 2)
+      assert.match(request, /Earlier attachment not included because of the current model/)
+      assert.equal(result.inherited, 3)
+      assert.equal(result.originalFiles, 3)
       assert.equal(result.currentError, 'providerCurrentOriginalMissing')
     }
   )
+
+  await run('official chat explains a clean EOF without a stop event and offers continuation', async (page) => {
+    await page.evaluate(async () => {
+      const a = window.__audit
+      a.settings.setApiKey('test-official-key')
+      a.settings.setSearch(false)
+      const fetcher = window.fetch
+      window.fetch = async (url, init) => {
+        if (!new URL(url).pathname.endsWith('/anthropic/v1/messages')) return fetcher(url, init)
+        const frames = [
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '已收到前半段。' } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+        ]
+        return new Response(frames.map((value) => 'data: ' + JSON.stringify(value) + '\n\n').join(''), {
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }
+      a.drafts.setDraftText(null, '测试缺少结束事件')
+      a.store.sendMessage(null)
+      await a.waitIdle()
+    })
+    await page.getByText('已收到前半段。', { exact: true }).waitFor()
+    await page.getByText('响应意外中断，已收到的内容已保留', { exact: true }).waitFor()
+    await page.getByRole('button', { name: '继续生成', exact: true }).waitFor()
+  })
+
+  await run('completed custom replies survive disconnection after the final usage event', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      a.settings.setSearch(false)
+      const profile = a.providers.saveProvider({
+        ...a.providers.emptyProfile(), url: 'https://stream.example.test/v1', model: 'configured-alias',
+      }, true)
+      const calls = []
+      const fetcher = window.fetch
+      window.fetch = async (url, init) => {
+        if (new URL(url).hostname !== 'stream.example.test') return fetcher(url, init)
+        calls.push(JSON.parse(init.body).messages)
+        const encode = (data) => 'data: ' + JSON.stringify(data) + '\n\n'
+        const text = encode({ model: 'actual-stream-model', choices: [{ delta: { content: '已完整接收。' }, finish_reason: 'stop' }] })
+        const usage = encode({ model: 'actual-stream-model', choices: [], usage: { prompt_tokens: 20, completion_tokens: 4 } })
+        let sent = false
+        const body = new ReadableStream({
+          pull(controller) {
+            if (sent) {
+              controller.error(new TypeError('Test connection interrupted'))
+            } else {
+              sent = true
+              controller.enqueue(new TextEncoder().encode(text + usage + (calls.length === 2 ? 'data: {"partial":' : '')))
+            }
+          },
+        })
+        return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      a.drafts.setDraftText(null, '第一轮测试')
+      a.store.sendMessage(null)
+      await a.waitIdle()
+      const id = a.store.useChatStore.getState().activeId
+      const getReply = () => a.store.useChatStore.getState().sessionCache[id].messages.at(-1)
+      const first = getReply()
+      a.drafts.setDraftText(id, '第二轮测试')
+      a.store.sendMessage(id)
+      await a.waitIdle()
+      return { calls, first, secondStatus: getReply().status, providerId: profile.id }
+    })
+    assert.equal(result.first.status, 'done')
+    assert.equal(result.first.responseModel, 'actual-stream-model')
+    assert.equal(result.first.usageHistory[0].requestedModel, 'configured-alias')
+    assert.equal(result.first.usageHistory[0].providerId, result.providerId)
+    assert.equal(result.first.usage.output_tokens, 4)
+    assert.equal(result.secondStatus, 'error')
+    assert.match(JSON.stringify(result.calls[1]), /已完整接收/)
+  })
 
   await run(
     'server model aliases and continuation usage retain their respective pricing',
@@ -705,6 +786,7 @@ export const runProviderCases = async ({ run }) => {
             headers: init.headers,
             body: init.body && JSON.parse(init.body),
           })
+          if (status === 402) return Response.json({ error: { message: 'Insufficient Balance' } }, { status })
           if (status !== 200) return new Response('{}', { status })
           if (init.method === 'GET') {
             return Response.json({ data: [{ id: 'kimi-k3', limit: { context: 1000000 } }] })
@@ -743,6 +825,10 @@ export const runProviderCases = async ({ run }) => {
         } catch (error) {
           errorKey = error.localMessage?.key
         }
+        status = 402
+        a.drafts.setDraftText(null, '套餐额度验收')
+        a.store.sendMessage(null)
+        await a.waitIdle()
         return { catalog, test: test.text, calls, errorKey, preset: profile.preset }
       })
       assert.deepEqual(result.catalog, [{ id: 'kimi-k3', contextWindow: 1000000, contextWindowKind: 'total' }])
@@ -762,8 +848,109 @@ export const runProviderCases = async ({ run }) => {
       assert.notEqual(first.headers['x-opencode-session'], other.headers['x-opencode-session'])
       assert.equal(zen.url, 'https://opencode.ai/zen/v1/chat/completions')
       assert.equal(zen.headers['x-opencode-session'], undefined)
+      await page.getByText(/OpenCode Go 可用额度不足，请在控制台查看订阅的剩余额度。/).waitFor()
+      assert.equal(await page.locator('a[href="https://opencode.ai/console"]').count(), 1)
     }
   )
+  await run('DeepSeek preset uses the official endpoint with independent connections', async (page) => {
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('providers'))
+    for (const [name, key] of [
+      ['DeepSeek 家用', 'fixture-home-key'],
+      ['DeepSeek 工作', 'fixture-work-key'],
+    ]) {
+      await page.getByRole('button', { name: '添加连接', exact: true }).click()
+      await page.getByRole('button', { name: 'DeepSeek', exact: true }).click()
+      await page.locator('[data-settings-page="providerConnection"]').waitFor()
+      assert.equal(await page.getByText('服务地址', { exact: true }).count(), 0)
+      assert.equal(await page.getByText('接口协议', { exact: true }).count(), 0)
+      const advanced = page.getByRole('button', { name: '连接高级参数', exact: true })
+      await advanced.click()
+      assert.equal(await advanced.getAttribute('aria-expanded'), 'true')
+      await page.getByText('共用请求字段（JSON）', { exact: true }).waitFor()
+      assert.equal(await page.getByText('模型列表地址（可选）', { exact: true }).count(), 0)
+      const keyField = page.getByLabel('API 密钥', { exact: true })
+      assert.equal(await keyField.inputValue(), '')
+      await page.getByLabel('连接名称', { exact: true }).fill(name)
+      await keyField.fill(key)
+      await page.getByRole('button', { name: '保存并管理模型', exact: true }).click()
+      await page.locator('[data-settings-page="providerModels"]').waitFor()
+      await page.getByRole('button', { name: 'DeepSeek Flash', exact: true }).waitFor()
+      await page.getByRole('button', { name: 'DeepSeek V4 Pro', exact: true }).waitFor()
+      await page.getByRole('button', { name: '返回', exact: true }).click()
+    }
+
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    const result = await page.evaluate(async () => {
+      const { providers, providerClient } = window.__audit
+      const { profiles, selection } = providers.useProviders.getState()
+      const connections = profiles.map((profile, index) =>
+        providers.resolveConnection(
+          { providerId: profile.id, revision: profile.revision },
+          providers.OFFICIAL_MODELS[index],
+        )
+      )
+      const calls = []
+      window.fetch = async (url, init) => {
+        calls.push({
+          url: String(url),
+          authorization: new Headers(init?.headers).get('authorization'),
+          body: init?.body ? JSON.parse(init.body) : undefined,
+        })
+        if (!init?.body) {
+          return Response.json({ data: providers.OFFICIAL_MODELS.map((id) => ({ id })) })
+        }
+        const reply = { choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }] }
+        return new Response('data: ' + JSON.stringify(reply) + '\n\ndata: [DONE]\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      const signal = new AbortController().signal
+      const catalog = await providerClient.fetchProviderModels(connections[0].profile, signal)
+      for (const connection of connections) {
+        const tested = await providerClient.testProviderModel(
+          { ...connection.profile, model: connection.model },
+          signal,
+        )
+        if (tested.text !== 'OK') {
+          throw new Error('Unexpected model test reply')
+        }
+      }
+      return {
+        selection,
+        officialKind: providers.resolveConnection({ providerId: 'deepseek' }, 'deepseek-flash').kind,
+        connections: connections.map(({ kind, profile, model }) => ({
+          id: profile.id,
+          kind,
+          model,
+          context: providers.providerModelContextWindow(profile, model),
+          output: providers.providerOutputBudget(profile, model),
+          inputs: providers.modelInputCapabilities(model, profile),
+        })),
+        catalog,
+        calls,
+      }
+    })
+    assert.equal(result.selection.providerId, 'deepseek')
+    assert.equal(result.officialKind, 'deepseek')
+    assert.equal(result.connections.length, 2)
+    assert.notEqual(result.connections[0].id, result.connections[1].id)
+    assert.deepEqual(result.catalog, ['deepseek-flash', 'deepseek-v4-pro'])
+    assert.deepEqual(result.calls.map(({ url, authorization }) => [url, authorization]), [
+      ['https://api.deepseek.com/models', 'Bearer fixture-home-key'],
+      ['https://api.deepseek.com/chat/completions', 'Bearer fixture-home-key'],
+      ['https://api.deepseek.com/chat/completions', 'Bearer fixture-work-key'],
+    ])
+    for (const [index, connection] of result.connections.entries()) {
+      assert.equal(connection.kind, 'custom')
+      assert.equal(connection.context, 1_048_576)
+      assert.equal(connection.output, 65_536)
+      assert.equal(connection.inputs.vision, index === 0)
+      const { body } = result.calls[index + 1]
+      assert.equal(body.model, connection.model)
+      assert.equal(Object.hasOwn(body, 'safety_check'), false)
+    }
+  })
   await run('OpenCode uses one access page and saves Go and Zen independently', async (page) => {
     await page.evaluate(() => window.__audit.settingsDialog.openSettings('account'))
     await page.getByRole('button', { name: '高级自定义配置', exact: true }).click()

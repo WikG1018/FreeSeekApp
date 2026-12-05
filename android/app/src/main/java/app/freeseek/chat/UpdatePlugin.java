@@ -1,5 +1,6 @@
 package app.freeseek.chat;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -55,7 +56,7 @@ public class UpdatePlugin extends Plugin {
     // File operations share a worker, including across overlapping Capacitor activity instances.
     private static final ExecutorService PACKAGES = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean DOWNLOADING = new AtomicBoolean();
-    private static String installerFile;
+    private static volatile String installerFile;
     private volatile boolean cancelled = false;
     private volatile HttpURLConnection activeDownload;
     private static final java.util.concurrent.ScheduledExecutorService DEADLINES =
@@ -222,7 +223,7 @@ public class UpdatePlugin extends Plugin {
         }
     }
 
-    private boolean packageResponse(HttpURLConnection connection, long offset, long end, long expected) throws Exception {
+    private static boolean packageResponse(HttpURLConnection connection, long offset, long end, long expected) throws Exception {
         String contentType = connection.getContentType();
         String encoding = connection.getContentEncoding();
         if ((contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("text/html")) ||
@@ -274,12 +275,10 @@ public class UpdatePlugin extends Plugin {
     private long versionCode(PackageInfo info) {
         return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
     }
-    private void verify(File file, PluginCall call) throws Exception {
-        long expected = expectedLength(call);
+    static void verifyPackageBytes(File file, long expected, String expectedHash) throws Exception {
         if (!file.isFile() || file.length() != expected) {
             throw new IllegalStateException("package size mismatch: expected " + expected + ", actual " + file.length());
         }
-        String expectedHash = expectedHash(call);
         if (expectedHash != null) {
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             try (InputStream in = new FileInputStream(file)) {
@@ -290,6 +289,22 @@ public class UpdatePlugin extends Plugin {
             for (byte b : hash.digest()) { actual.append(String.format("%02x", b & 0xff)); }
             if (!actual.toString().equalsIgnoreCase(expectedHash)) { throw new IllegalStateException("package digest mismatch"); }
         }
+    }
+
+    @FunctionalInterface
+    interface PackageVerification { void check(File file) throws Exception; }
+
+    static void verifyPartialPackage(File file, PackageVerification verification) throws Exception {
+        try {
+            verification.check(file);
+        } catch (Exception invalid) {
+            if (!file.delete() && file.exists()) throw new IOException("cannot discard invalid package", invalid);
+            throw invalid;
+        }
+    }
+
+    private void verify(File file, PluginCall call) throws Exception {
+        verifyPackageBytes(file, expectedLength(call), expectedHash(call));
         ApkVerifier.Result signature = new ApkVerifier.Builder(file)
             .setMinCheckedPlatformVersion(Build.VERSION.SDK_INT).build().verify();
         if (!signature.isVerified()) { throw new IllegalStateException("APK signature is invalid: " + signature.getErrors()); }
@@ -472,10 +487,10 @@ public class UpdatePlugin extends Plugin {
             }
             if (offset == expected) {
                 try {
-                    verify(temporary, call);
+                    verifyPartialPackage(temporary, file -> verify(file, call));
                 } catch (Exception invalid) {
                     DiagnosticsLog.error(getContext(), "update", "partial.rejected", invalid);
-                    if (!temporary.delete()) throw invalid;
+                    if (temporary.exists()) throw invalid;
                     offset = 0;
                 }
             }
@@ -484,10 +499,10 @@ public class UpdatePlugin extends Plugin {
                 JSObject result = transfer(call, url, temporary, restart ? 0 : offset, expected);
                 if (result != null) return result;
                 try {
-                    verify(temporary, call);
+                    verifyPartialPackage(temporary, file -> verify(file, call));
                 } catch (Exception invalid) {
                     DiagnosticsLog.error(getContext(), "update", "package.rejected", invalid);
-                    if (temporary.delete() && offset > 0 && !restart) {
+                    if (!temporary.exists() && offset > 0 && !restart) {
                         return new JSObject().put("restartRequired", true);
                     }
                     throw invalid;
@@ -512,49 +527,57 @@ public class UpdatePlugin extends Plugin {
             final HttpURLConnection active = connection;
             deadline = DEADLINES.schedule(active::disconnect, 60, TimeUnit.MINUTES);
             connection.setReadTimeout(12000);
-            int status = connection.getResponseCode();
-            if (offset > 0 && (status == 200 || status == 416)) {
-                return new JSObject().put("restartRequired", true);
-            }
-            boolean ranged = packageResponse(connection, offset, expected - 1, expected);
-            boolean append = offset > 0 && ranged;
-            long received = append ? offset : 0;
-            notifyListeners("progress", new JSObject().put("received", received).put("total", expected));
-            boolean stopIfSlow = call.getBoolean("stopIfSlow", false);
-            try (InputStream in = connection.getInputStream();
-                 FileOutputStream out = new FileOutputStream(temporary, append)) {
-                byte[] buffer = new byte[64 * 1024];
-                long windowStart = SystemClock.elapsedRealtime(), windowBytes = received, lastProgress = 0;
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    if (cancelled) throw new IOException("download cancelled");
-                    if (received + read > expected) throw new IOException("download exceeds package size");
-                    out.write(buffer, 0, read);
-                    received += read;
-                    long now = SystemClock.elapsedRealtime();
-                    if (now - lastProgress >= 150) {
-                        notifyListeners("progress", new JSObject().put("received", received).put("total", expected));
-                        lastProgress = now;
-                    }
-                    long elapsed = now - windowStart;
-                    if (stopIfSlow && elapsed >= 12000) {
-                        long rate = (received - windowBytes) * 1000 / elapsed;
-                        if (rate < 128 * 1024 && expected - received > rate * 30) {
-                            return new JSObject().put("slow", true).put("bytesPerSecond", rate);
-                        }
-                        windowStart = now;
-                        windowBytes = received;
-                    }
-                }
-                if (received != expected) throw new IOException("package download incomplete");
-                out.getFD().sync();
-            }
-            return null;
+            return writePackageResponse(connection, temporary, offset, expected,
+                call.getBoolean("stopIfSlow", false), () -> cancelled,
+                received -> notifyListeners("progress", new JSObject().put("received", received).put("total", expected)));
         } finally {
             if (deadline != null) deadline.cancel(false);
             if (connection != null) connection.disconnect();
             activeDownload = null;
         }
+    }
+
+    static JSObject writePackageResponse(HttpURLConnection connection, File temporary, long offset, long expected,
+            boolean stopIfSlow, java.util.function.BooleanSupplier cancelled,
+            java.util.function.LongConsumer progress) throws Exception {
+        int status = connection.getResponseCode();
+        if (offset > 0 && (status == 200 || status == 416)) {
+            return new JSObject().put("restartRequired", true);
+        }
+        boolean ranged = packageResponse(connection, offset, expected - 1, expected);
+        boolean append = offset > 0 && ranged;
+        long received = append ? offset : 0;
+        progress.accept(received);
+        try (InputStream in = connection.getInputStream();
+             FileOutputStream out = new FileOutputStream(temporary, append)) {
+            byte[] buffer = new byte[64 * 1024];
+            long windowStart = SystemClock.elapsedRealtime(), windowBytes = received, lastProgress = 0;
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                if (cancelled.getAsBoolean()) throw new IOException("download cancelled");
+                if (received + read > expected) throw new IOException("download exceeds package size");
+                out.write(buffer, 0, read);
+                received += read;
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastProgress >= 150) {
+                    progress.accept(received);
+                    lastProgress = now;
+                }
+                long elapsed = now - windowStart;
+                if (stopIfSlow && elapsed >= 12000) {
+                    long rate = (received - windowBytes) * 1000 / elapsed;
+                    if (rate < 128 * 1024 && expected - received > rate * 30) {
+                        out.getFD().sync();
+                        return new JSObject().put("slow", true).put("bytesPerSecond", rate);
+                    }
+                    windowStart = now;
+                    windowBytes = received;
+                }
+            }
+            if (received != expected) throw new IOException("package download incomplete");
+            out.getFD().sync();
+        }
+        return null;
     }
 
     @PluginMethod
@@ -576,27 +599,46 @@ public class UpdatePlugin extends Plugin {
                     throw new IllegalArgumentException("invalid installation path");
                 }
                 verify(file, call);
-                Context context = getContext();
-                if (Build.VERSION.SDK_INT >= 26 && !context.getPackageManager().canRequestPackageInstalls()) {
-                    DiagnosticsLog.record(getContext(), "update", "install.permission-required", new JSObject());
-                    Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + context.getPackageName()));
-                    settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); context.startActivity(settings);
-                    JSObject result = new JSObject(); result.put("installed", false); result.put("reason", "permission");
-                    call.resolve(result); return;
-                }
-                Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", file);
-                Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive");
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                context.startActivity(intent);
+                Activity activity = getActivity();
+                if (activity == null) throw new IllegalStateException("no activity for installer");
                 installerFile = file.getName();
-                DiagnosticsLog.record(getContext(), "update", "installer.launched", new JSObject());
-                JSObject result = new JSObject(); result.put("installed", true); call.resolve(result);
+                activity.runOnUiThread(() -> launchInstaller(activity, file, call));
             } catch (Exception error) {
-                DiagnosticsLog.error(getContext(), "update", "install.failed", error);
-                JSObject result = new JSObject(); result.put("installed", false); result.put("reason", "verification-or-install-failed");
-                call.resolve(result);
+                installFailed(call, error);
             }
         });
+    }
+
+    private void launchInstaller(Activity activity, File file, PluginCall call) {
+        try {
+            if (activity.isFinishing() || activity.isDestroyed()) {
+                throw new IllegalStateException("activity closed before installer opened");
+            }
+            String appId = activity.getPackageName();
+            JSObject result = new JSObject();
+            if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
+                activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + appId)));
+                DiagnosticsLog.record(getContext(), "update", "install.permission-required", new JSObject());
+                result.put("installed", false);
+                result.put("reason", "permission");
+            } else {
+                Uri uri = FileProvider.getUriForFile(activity, appId + ".fileprovider", file);
+                Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive");
+                activity.startActivity(intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                DiagnosticsLog.record(getContext(), "update", "installer.launched", new JSObject());
+                result.put("installed", true);
+            }
+            call.resolve(result);
+        } catch (Exception error) {
+            installFailed(call, error);
+        }
+    }
+
+    private void installFailed(PluginCall call, Exception error) {
+        DiagnosticsLog.error(getContext(), "update", "install.failed", error);
+        JSObject result = new JSObject();
+        result.put("installed", false);
+        result.put("reason", "verification-or-install-failed");
+        call.resolve(result);
     }
 }
