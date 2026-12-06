@@ -1,0 +1,1 @@
+Bring-your-own-key chat client for DeepSeek and custom model APIs

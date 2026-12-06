@@ -1,0 +1,11 @@
+FreeSeek is an open-source chat client for Android, Windows, and the web. Use your own API key to connect to DeepSeek’s official models or a compatible custom model service. Switch models and adjust reasoning effort in a chat. With Smart search enabled, supported models can search the web when needed and show their sources.
+
+Chats and attachments are saved in the app or browser on your device. The service you choose processes the messages you send. Export a ZIP backup to move your chats to another device, or import chat history exported by DeepSeek or FreeSeek. If a conversation already exists, you choose which copy to keep.
+
+Search titles and messages in the sidebar and jump straight to a match. Pin conversations or sort them by date or type. In long chats, you can summarize earlier turns and keep recent messages in full.
+
+Attach photos and files, or preview supported PDF, Word, Excel, and PowerPoint documents. Dictate a message and review the transcript before sending. With Xiaomi MiMo configured, you can listen to a story with different voices for the narrator and each character.
+
+Set up personas for different conversations and turn on automatic memory if you want FreeSeek to remember your preferences. On Android and the web, Agent mode can research a topic, carry out a task step by step, and create files. The Usage & cost dashboard shows token counts, cache hit rates, and estimated costs by chat and model.
+
+FreeSeek is an independent third-party client with no affiliation with DeepSeek. An API key is required to chat.
