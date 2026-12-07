@@ -23,7 +23,7 @@
   color: var(--dsw-alias-label-primary);
   font: inherit;
   text-align: start;
-  background: var(--fs-settings-card, var(--dsw-alias-bg-layer-2));
+  background: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 16px;
   cursor: pointer;
@@ -97,7 +97,7 @@
 }
 .panel .primary {
   background: var(--fs-accent-fill);
-  color: white;
+  color: var(--fs-on-accent, white);
   min-height: 44px;
 }
 .panel .skip {
@@ -113,7 +113,7 @@
   justify-content: center;
   margin: 0;
   border-radius: 10px;
-  background: var(--fs-settings-icon-bg, rgba(66, 111, 248, 0.09));
+  background: var(--fs-accent-wash);
 }
 .choice {
   padding: 15px 12px;

@@ -6,6 +6,7 @@ import { useSettings } from '../../services/settings.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
 import { IconCloseFill14 } from '../base/icons.js'
 import { openSettings } from '../settings/settingsDialogState.js'
+import { FloatingIsle } from './FloatingIsle.js'
 import { MobileHeader } from './MobileHeader.js'
 import { PersonaPicker } from './PersonaPicker.js'
 import { WelcomeWhales } from './WelcomeWhales.js'
@@ -19,9 +20,12 @@ export const Welcome = ({ motionActive }: { motionActive: boolean }) => {
   const inherit = useChatStore((state) => state.inheritFrom)
   const inheritRounds = inherit ? getContextRounds(inherit.messages).length : 0
   const apiKey = useSettings((state) => state.apiKey)
+  const showIsle = useSettings((state) => state.fsTheme !== 'classic' && state.showWelcomeIsle)
   const custom = useProviders((state) => state.selection.providerId !== 'deepseek')
   return (
     <div className={styles.container} data-composer-boundary="">
+      {/* 浮岛只做欢迎页背景：对话页正文密度高，插画会干扰阅读 */}
+      {showIsle ? <FloatingIsle active={motionActive} /> : null}
       {isMobile ? <MobileHeader /> : null}
       <div className={styles.welcome}>
         <div className={styles.brand}>

@@ -5,6 +5,9 @@
 }
 
 .welcome {
+  position: relative;
+  /* 浮岛是 absolute 背景，内容要在它之上 */
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;

@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useId, useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   IconCheckOutline16,
@@ -17,6 +17,7 @@ export type SelectOption<T extends string> = {
   shortLabel?: string
   detail?: string
   lang?: string
+  swatch?: ReactNode
 }
 
 export const Select = <T extends string>({
@@ -105,6 +106,7 @@ export const Select = <T extends string>({
             id={valueId}
             className={clsx(
               settingRow && styles.settingValue,
+              current?.swatch && styles.swatchedValue,
               currentDetail && styles.valueWithDetail
             )}
             lang={currentDetail ? undefined : current?.lang}
@@ -114,6 +116,8 @@ export const Select = <T extends string>({
                 <span lang={current?.lang}>{displayValue}</span>
                 <small>{currentDetail}</small>
               </>
+            ) : current?.swatch ? (
+              <>{current.swatch}<span>{displayValue}</span></>
             ) : (
               displayValue
             )}
@@ -167,6 +171,7 @@ export const Select = <T extends string>({
                     panel.close(true)
                   }}
                 >
+                  {option.swatch}
                   <span className={panelStyles.copy}>
                     <span>{option.label}</span>
                     {option.detail && <small>{option.detail}</small>}

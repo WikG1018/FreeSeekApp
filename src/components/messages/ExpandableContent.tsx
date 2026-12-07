@@ -30,7 +30,7 @@ export const ExpandableContent = ({
     <div className={styles.preview}>{text.slice(0, 6000)}…</div>
   ) : render ? render(text) : text
   return (
-    <div className={className}>
+    <div className={className} data-message-select-surface={messageBody ? '' : undefined}>
       {messageBody ? <div data-message-share-body="">{content}</div> : content}
       {long ? (
         <button

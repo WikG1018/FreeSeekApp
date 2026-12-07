@@ -43,7 +43,7 @@
   max-width: calc(100% - 88px);
   box-sizing: border-box;
   padding: 10px 16px;
-  border-radius: 22px;
+  border-radius: var(--fs-shape-bubble-user, 22px);
   font-size: 16px;
   line-height: 24px;
   color: var(--dsw-alias-label-primary);
@@ -101,7 +101,7 @@
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--dsw-alias-brand-primary);
-  border-radius: 22px;
+  border-radius: var(--fs-shape-bubble-user, 22px);
   background-color: var(--dsw-alias-bg-base);
   overflow: hidden;
 }

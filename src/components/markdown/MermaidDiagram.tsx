@@ -14,6 +14,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 }) {
   const t = useTranslate()
   const dark = useTheme() === 'dark'
+  const style = useSettings((state) => state.fsTheme)
   const useSystemFont = useSettings((state) => state.useSystemFont)
   const [result, setResult] = useState({ svg: '', failedCode: null as string | null })
   const latestCodeRef = useRef(code)
@@ -31,7 +32,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
       if (input === displayedCode || cancelled) {
         return
       }
-      const svg = await renderMermaid(input, dark, () => cancelled)
+      const svg = await renderMermaid(input, dark, () => cancelled, style)
       if (svg && !cancelled) {
         displayedCode = input
         setResult({ svg, failedCode: null })
@@ -76,7 +77,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [dark, loading, finalCode, useSystemFont])
+  }, [dark, style, loading, finalCode, useSystemFont])
 
   if (!code.trim() || !result.svg) {
     return (

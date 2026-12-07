@@ -16,6 +16,7 @@
   --fs-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --fs-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --fs-ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1);
+
   --fs-settings-canvas: #f5f6f8;
   --fs-settings-surface: #fff;
   --fs-secondary-text: #56606e;
@@ -45,6 +46,10 @@
   /* 侧边栏会话类型：普通对话用青色，Agent 用主题蓝，冷暖区分 */
   --fs-chat-ink: #0f7490;
   --fs-chat-wash: #e6f4f8;
+  --fs-chart-extra-ink: #6747a0;
+  --fs-chart-extra-wash: #f1ebff;
+  --fs-toast-link: #b9d7ff;
+  --fs-selection-bg: #c4d6ff;
 
   /*
    * 悬浮玻璃件（顶栏胶囊、输入栏）：底色不透明度取高值。
@@ -82,6 +87,7 @@
 }
 
 body {
+  --dsw-alias-button-secondary-fill: var(--fs-accent-wash);
   overflow: hidden;
   margin: 0;
   word-break: break-word;
@@ -146,6 +152,9 @@ body[data-ds-dark-theme] {
   --fs-rank-3-fg: #6fd3a4;
   --fs-chat-ink: #6fc9dd;
   --fs-chat-wash: #17303a;
+  --fs-chart-extra-ink: #d6c3ff;
+  --fs-chart-extra-wash: #352b49;
+  --fs-selection-bg: #405479;
   --fs-settings-surface: #222428;
   --fs-secondary-text: #b5bbc6;
   --fs-line: #393c43;
@@ -168,10 +177,6 @@ body[data-ds-dark-theme] {
   --fs-composer-surface: #2f3033;
   --fs-floating-border: rgba(255, 255, 255, 0.1);
   --fs-floating-shadow: 0 4px 18px rgba(0, 0, 0, 0.24);
-}
-
-body[data-ds-dark-theme] #fs-whale-dark feFlood {
-  flood-color: var(--fs-brand-ink);
 }
 
 body.change-theme *,

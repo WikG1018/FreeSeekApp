@@ -1,0 +1,75 @@
+.handle,
+.copy {
+  position: fixed;
+  z-index: 30;
+  user-select: none;
+}
+.handle {
+  width: 44px;
+  height: 44px;
+  touch-action: none;
+  cursor: ew-resize;
+}
+:global([data-message-selection-controls][data-dragging]) .handle {
+  /* Pointer capture keeps the drag; hit testing beneath the finger can see the text. */
+  pointer-events: none;
+}
+.handle::before {
+  position: absolute;
+  top: 0;
+  left: var(--handle-tip);
+  width: 14px;
+  height: 14px;
+  border-radius: 0 50% 50%;
+  background: var(--fs-accent-text);
+  content: '';
+}
+.handle[data-handle='start']::before {
+  left: calc(var(--handle-tip) - 14px);
+  border-radius: 50% 0 50% 50%;
+}
+.copy {
+  transform: translateX(-50%);
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--fs-line);
+  border-radius: 12px;
+  background: var(--fs-settings-surface);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+.loupe {
+  position: fixed;
+  z-index: 31;
+  display: flex;
+  align-items: center;
+  width: min(164px, 90vw);
+  min-height: 38px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  transform: translateX(-50%);
+  border: 1px solid var(--fs-field-line);
+  border-radius: 12px;
+  background: var(--fs-settings-surface);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--fs-floating-shadow);
+  pointer-events: none;
+  user-select: none;
+  font-size: 18px;
+  line-height: 1.35;
+}
+.loupe span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+.loupe span:first-child {
+  display: flex;
+  justify-content: flex-end;
+}
+.loupe i {
+  flex: 0 0 2px;
+  height: 1.15em;
+  background: var(--fs-accent-text);
+}

@@ -236,6 +236,8 @@ export const createDiagnosticBundle = async (): Promise<{ name: string; blob: Bl
     preferences: {
       locale: settings.locale,
       theme: settings.themePreference,
+      themeStyle: settings.fsTheme,
+      welcomeIllustration: settings.showWelcomeIsle && settings.fsTheme !== 'classic',
       startupPage: settings.startupPage,
       fontScale: settings.fontScale,
       useSystemFont: settings.useSystemFont,

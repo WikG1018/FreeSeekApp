@@ -200,7 +200,7 @@
 }
 .card {
   overflow: hidden;
-  border-radius: 15px;
+  border-radius: var(--fs-shape-card, 15px);
   background: var(--fs-settings-surface);
   border: 1px solid var(--fs-line);
 }
@@ -390,6 +390,7 @@ button.row:active:not(:disabled),
   background: var(--fs-accent-fill);
 }
 .usageToggle[aria-checked='true'] .toggleThumb {
+  background: var(--fs-on-accent, #fff);
   transform: translateX(17px);
 }
 .choiceRow {
@@ -480,6 +481,13 @@ button.row:active:not(:disabled),
 }
 .themeSwatch[data-theme='system'] i {
   background: #8c94a3;
+}
+.themeLockedHint {
+  margin: 0;
+  padding: 3px 16px 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fs-secondary-text);
 }
 .segments {
   display: flex;
@@ -644,7 +652,7 @@ button.row:active:not(:disabled),
   border-radius: 10px;
   padding: 0 14px;
   background: var(--fs-accent-fill);
-  color: #fff;
+  color: var(--fs-on-accent, #fff);
   border: 0;
   font: inherit;
   font-size: 14px;
@@ -787,7 +795,7 @@ button.row:active:not(:disabled),
     max-width: calc(100% - 48px);
     height: 740px;
     max-height: calc(100% - 56px);
-    border-radius: 20px;
+    border-radius: var(--fs-shape-card, 20px);
     box-shadow: 0 20px 64px rgba(9, 16, 28, 0.22);
   }
   .header {

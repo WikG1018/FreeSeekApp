@@ -22,6 +22,7 @@ type Options = {
     | 'compact-choices'
     | 'fit-choices'
     | 'actions'
+    | 'message-actions'
     | 'field'
     | 'details'
     | 'reasoning'

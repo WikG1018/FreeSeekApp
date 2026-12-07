@@ -16,6 +16,7 @@ import {
   IconUserOutline16,
 } from '../base/icons.js'
 import { Row, Section } from './SettingsRows.js'
+import { themeModeLabels, themeStyleLabels } from './appearanceOptions.js'
 import { parentSettingsPage, type SettingsPageId } from './settingsDialogState.js'
 
 export const pageTitles: Record<SettingsPageId, TranslationKey> = {
@@ -93,6 +94,7 @@ export const SettingsDirectory = ({
   const t = useTranslate()
   const apiKey = useSettings((s) => s.apiKey),
     theme = useSettings((s) => s.themePreference)
+  const themeStyle = useSettings((s) => s.fsTheme)
   const selection = useProviders((s) => s.selection)
   const locale = useSettings((s) => s.locale)
   const persona = usePersonas((s) => s.personas.find((p) => p.id === s.defaultId))
@@ -104,9 +106,7 @@ export const SettingsDirectory = ({
         : modelLabel(selection.model),
     assistantSettings: assistantExperimental ? t('assistantSettingsExperimental') : undefined,
     personas: persona ? localizePersona(persona, locale).name : undefined,
-    appearance: t(
-      theme === 'system' ? 'themeSystem' : theme === 'dark' ? 'themeDark' : 'themeLight'
-    ),
+    appearance: t(themeStyle === 'classic' ? themeModeLabels[theme] : themeStyleLabels[themeStyle]),
     data: t(count === 1 ? 'settingsOneSession' : 'settingsSessionsCount', { count }),
     about:
       document.querySelector('meta[name="application-version"]')?.getAttribute('content') ??

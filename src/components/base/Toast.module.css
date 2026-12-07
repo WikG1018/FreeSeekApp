@@ -48,7 +48,7 @@
 
 /* 整条提示不拦截点击，只有链接可点 */
 .link {
-  color: var(--dsw-static-blue-400);
+  color: var(--fs-toast-link);
   text-decoration: none;
   pointer-events: auto;
 

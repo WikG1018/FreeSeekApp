@@ -90,7 +90,7 @@ const UploadIcon = () => {
           height="43.6431"
           rx="12"
           transform="rotate(-22.7338 0 17.0742)"
-          fill="#9CE5ED"
+          fill="var(--fs-chat-ink)"
         />
         <rect
           x="73.4043"
@@ -99,7 +99,7 @@ const UploadIcon = () => {
           height="50.5284"
           rx="8"
           transform="rotate(17.403 73.4043 8.54297)"
-          fill="#679EFE"
+          fill="var(--fs-accent-text)"
         />
         <rect
           x="73.4043"
@@ -108,11 +108,11 @@ const UploadIcon = () => {
           height="50.5284"
           rx="8"
           transform="rotate(17.403 73.4043 8.54297)"
-          fill="#679EFE"
+          fill="var(--fs-accent-text)"
         />
         <path
           d="M30.4917 28.1369L40.8865 33.4564L37.2232 34.9524L29.5302 31.0159L26.7919 39.2122L23.1285 40.7082L26.8287 29.6338L16.8967 24.5516L20.5601 23.0556L27.7902 26.7549L30.3639 19.052L34.0273 17.556L30.4917 28.1369Z"
-          fill="white"
+          fill="var(--fs-on-accent, white)"
         />
         <path d="M77.5088 26.3047L101.057 33.7966" stroke="white" strokeWidth="3" />
         <path d="M72.2646 42.7871L86.3938 47.2823" stroke="white" strokeWidth="3" />
@@ -124,7 +124,7 @@ const UploadIcon = () => {
           height="44.3666"
           rx="12"
           transform="rotate(-0.134233 31.583 38.6641)"
-          fill="#3964FE"
+          fill="var(--fs-accent-fill)"
         />
         <path
           d="M38.9521 73.0337C39.6129 71.7086 41.7113 66.0937 43.5113 61.1663C44.1607 59.3885 46.7484 59.3923 47.4591 61.1465C48.9728 64.8828 50.7969 68.6922 51.9988 69.1925C54.2946 70.1482 57.9854 59.3573 68.0064 70.1801"
@@ -136,7 +136,7 @@ const UploadIcon = () => {
           cy="52.247"
           r="4.38794"
           transform="rotate(22.5996 60.6157 52.247)"
-          fill="white"
+          fill="var(--fs-on-accent, white)"
         />
       </g>
       <defs>

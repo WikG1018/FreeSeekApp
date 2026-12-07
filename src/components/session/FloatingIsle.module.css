@@ -1,0 +1,185 @@
+/*
+ * 悬浮微缩浮岛。
+ *
+ * 性能：只动画 transform / opacity（合成层，不触发布局）；
+ * 天空、远山、地形是静态路径，浏览器只画一次。
+ * reduced-motion 下全部停止。
+ */
+.isle {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(var(--fs-isle-sky-1), var(--fs-isle-sky-2) 58%, var(--fs-isle-sky-3));
+}
+
+.isle svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Keep the cabin, bridge and windmill together above the phone's composer. */
+@media (max-width: 767px) and (orientation: portrait) {
+  .isle svg {
+    inset: auto auto clamp(84px, 19%, 180px) 50%;
+    width: 154%;
+    height: auto;
+    transform: translateX(-50%);
+    -webkit-mask-image: linear-gradient(transparent, #000 22%, #000 90%, transparent);
+    mask-image: linear-gradient(transparent, #000 22%, #000 90%, transparent);
+  }
+}
+
+@media (min-width: 768px) and (min-height: 520px) {
+  .isle svg {
+    inset: auto 0 0;
+    height: 80%;
+    -webkit-mask-image: linear-gradient(transparent, #000 30%);
+    mask-image: linear-gradient(transparent, #000 30%);
+  }
+}
+
+:global([data-ime-open]) .isle svg,
+:global([data-ime-compact]) .isle svg {
+  visibility: hidden;
+}
+
+@keyframes drift {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(16px);
+  }
+}
+
+@keyframes sway {
+  0%,
+  100% {
+    transform: rotate(-1.8deg);
+  }
+  50% {
+    transform: rotate(1.8deg);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes shimmer {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@keyframes twinkle {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: translate(0, 0);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(5px, -8px);
+  }
+}
+
+/* 云朵：三团不同时长，避免同步 */
+.cloud {
+  animation: drift 16s ease-in-out infinite;
+}
+.cloud.c2 {
+  animation-duration: 22s;
+  animation-delay: -7s;
+}
+.cloud.c3 {
+  animation-duration: 27s;
+  animation-delay: -14s;
+}
+
+/* 树木：transform-box + transform-origin 让旋转绕树根而不是 SVG 原点 */
+.tree {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: sway 5.4s ease-in-out infinite;
+}
+.tree.t2 {
+  animation-duration: 6.6s;
+  animation-delay: -2.4s;
+}
+.tree.t3 {
+  animation-duration: 4.8s;
+  animation-delay: -4.2s;
+}
+
+/* 风车叶片：绕自身中心匀速旋转 */
+.blade {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: spin 10s linear infinite;
+}
+
+/* 溪水波光 */
+.water {
+  animation: shimmer 3.6s ease-in-out infinite;
+}
+.water.w2 {
+  animation-delay: -1.3s;
+}
+
+/* 窗户呼吸：深色主题下 --fs-isle-window-glow 为 1，光晕由 SVG 里的 opacity 控制 */
+.win {
+  animation: shimmer 3.2s ease-in-out infinite;
+}
+.win.w2 {
+  animation-delay: -1.6s;
+}
+
+/* 萤火虫：仅萤夜苔绿主题显示（--fs-isle-firefly 控制 display） */
+.fly {
+  animation: twinkle 4.4s ease-in-out infinite;
+}
+.fly.f2 {
+  animation-delay: -1.4s;
+  animation-duration: 5.3s;
+}
+.fly.f3 {
+  animation-delay: -2.8s;
+  animation-duration: 3.9s;
+}
+.fly.f4 {
+  animation-delay: -3.5s;
+  animation-duration: 4.8s;
+}
+.fly.f5 {
+  animation-delay: -0.7s;
+  animation-duration: 5.8s;
+}
+
+.isle[data-paused] svg *,
+:global([data-ime-open]) .isle svg *,
+:global([data-ime-compact]) .isle svg * {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud,
+  .tree,
+  .blade,
+  .water,
+  .win,
+  .fly {
+    animation: none;
+  }
+}

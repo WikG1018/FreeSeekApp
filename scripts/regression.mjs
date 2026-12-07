@@ -13,6 +13,7 @@ import { runProviderCases } from './test/provider-cases.mjs'
 import { runImmersiveCases } from './test/immersive-cases.mjs'
 import { runImportCases } from './test/import-cases.mjs'
 import { runNavigationCases } from './test/navigation-cases.mjs'
+import { runThemeCases } from './test/theme-cases.mjs'
 import { runConversationBranchCases } from './test/conversation-branch-cases.mjs'
 import { runRoleVoiceCases } from './test/role-voice-cases.mjs'
 import { runInterfaceCases } from './test/interface-cases.mjs'
@@ -219,6 +220,7 @@ try {
   await runImmersiveCases({ run })
   await runImportCases({ run })
   await runNavigationCases({ run })
+  await runThemeCases({ run })
   await runConversationBranchCases(run)
   await runRoleVoiceCases(run)
   await runInterfaceCases({ run })

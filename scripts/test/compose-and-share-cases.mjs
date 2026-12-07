@@ -58,6 +58,113 @@ const checkMotion = async (trace, direction) => {
 }
 
 export const runComposeAndShareCases = async (run) => {
+  await run('touch selection starts in line-end whitespace, survives scrolling away and back, and extends past the screen', async (page) => {
+    const touch = await page.context().newCDPSession(page)
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+    await page.setViewportSize({ width: 390, height: 760 })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const lines = Array.from({ length: 70 }, (_, i) => '第' + i + '段周末阅读记录')
+      lines[12] = '在这里选书店'
+      await a.seed([f.session({ id: 'long-select', messages: [f.user('q', '我的读书记录'),
+        f.assistant('a', lines.join('\n\n'))] })])
+      Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true, value: async value => { window.__selectedCopy = value },
+      })
+    })
+    const finger = (type, pt) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: pt ? [pt] : [] })
+    const area = page.getByTestId('message-scroll')
+    const line = page.getByText('在这里选书店', { exact: true })
+    await line.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    const pos = await line.boundingBox()
+    const point = { x: pos.x + pos.width - 12, y: pos.y + pos.height / 2 }
+    await finger('touchStart', point)
+    const menu = page.getByRole('dialog', { name: '消息选项', exact: true })
+    await menu.waitFor()
+    await finger('touchEnd')
+    await menu.getByRole('button', { name: '选择文字' }).click()
+    const selected = () => page.evaluate(() => String(getSelection()))
+    await page.waitForFunction(() => getSelection().toString().endsWith('店'))
+    const original = await selected()
+    const controls = page.locator('[data-message-selection-controls]')
+    const end = controls.locator('[data-handle="end"]')
+    await end.waitFor()
+    const previous = await area.evaluate(el => el.scrollTop)
+    await finger('touchStart', { x: 199, y: 480 })
+    for (const y of [462, 431, 387, 338, 284]) await finger('touchMove', { x: 199, y })
+    await finger('touchEnd')
+    await page.waitForFunction(top => document.querySelector('[data-testid="message-scroll"]').scrollTop > top + 60, previous)
+    await area.evaluate(el => { el.scrollTop += 950 })
+    await end.waitFor({ state: 'hidden' })
+    assert.equal(await selected(), original)
+    await line.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    await end.waitFor()
+    assert.equal(await selected(), original)
+    const box = await end.boundingBox()
+    const from = { x: box.x + 6, y: box.y + 6 }
+    const startTop = await area.evaluate(el => el.scrollTop)
+    const bottom = await area.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      return rect.bottom - (parseFloat(getComputedStyle(el).scrollPaddingBottom) || 0) - 2
+    })
+    await finger('touchStart', from)
+    await finger('touchMove', { x: 90, y: bottom })
+    await controls.locator('[dir="auto"]').waitFor()
+    await page.waitForFunction(top => document.querySelector('[data-testid="message-scroll"]').scrollTop > top + 80, startTop)
+    await finger('touchEnd')
+    const adjusted = await selected()
+    assert.ok(adjusted.startsWith(original) && adjusted.includes('第13段'), adjusted)
+    await controls.getByRole('button', { name: '复制', exact: true }).click()
+    assert.equal(await page.evaluate(() => window.__selectedCopy), adjusted)
+    await controls.waitFor({ state: 'detached' })
+  })
+  await run('a touch selection can be extended across paragraphs and copied', async (page) => {
+    const touch = await page.context().newCDPSession(page)
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+    await page.setViewportSize({ width: 320, height: 740 })
+    await page.evaluate(async () => {
+      const { seed, fixtures: f } = window.__audit
+      await seed([f.session({ id: 'touch-selection', messages: [
+        f.user('touch-question', '我们在哪里见面？'),
+        f.assistant('touch-answer', '我们约在**北门**集合。\n\n然后去书店。'),
+      ] })])
+      Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true, value: async text => { window.__copiedSelection = text },
+      })
+    })
+    const body = page.locator('[data-message-id="touch-answer"] [data-message-share-body]')
+    const start = body.getByText('北门', { exact: true })
+    await start.scrollIntoViewIfNeeded()
+    const rect = await start.boundingBox()
+    const point = { x: rect.x + rect.width / 4, y: rect.y + rect.height / 2 }
+    const finger = (type, at) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: at ? [at] : [] })
+    await finger('touchStart', point)
+    const menu = page.getByRole('dialog', { name: '消息选项', exact: true })
+    await menu.waitFor()
+    await finger('touchEnd')
+    await menu.getByRole('button', { name: '选择文字', exact: true }).click()
+    const controls = page.locator('[data-message-selection-controls]')
+    const end = controls.locator('[data-handle="end"]')
+    await end.waitFor()
+    assert.equal(await page.evaluate(() => String(getSelection())), '北门')
+    const dest = await body.getByText('然后去书店。', { exact: true }).evaluate(el => {
+      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
+      const caret = document.createRange()
+      caret.setStart(text, text.length - 1)
+      caret.collapse(true)
+      const rect = caret.getBoundingClientRect()
+      return { x: rect.x, y: rect.y + rect.height / 2 }
+    })
+    const box = await end.boundingBox()
+    const from = { x: box.x + 6, y: box.y + 6 }
+    await finger('touchStart', from)
+    await finger('touchMove', { x: dest.x + 6, y: dest.y + from.y - point.y })
+    await finger('touchEnd')
+    assert.match(await page.evaluate(() => String(getSelection())), /^北门集合。[\s\S]*然后去书店$/)
+    await controls.getByRole('button', { name: '复制', exact: true }).click()
+    await controls.waitFor({ state: 'detached' })
+    assert.match(await page.evaluate(() => window.__copiedSelection), /^北门集合。[\s\S]*然后去书店$/)
+  })
   await run(
     'expanded composer keeps its draft, caret and floating send button with IME',
     async (page) => {
@@ -330,6 +437,7 @@ export const runComposeAndShareCases = async (run) => {
       await menu.waitFor()
       await body.dispatchEvent('pointerup', touch)
       assert.equal(await menu.locator('[data-emphasis]').count(), 0)
+      assert.deepEqual(await menu.locator('[data-panel-item]').allTextContents(), ['选择文字', '分享对话'])
       await savePreview(page, 'conversation-share-menu')
       await menu.getByRole('button', { name: '分享对话', exact: true }).click()
       const share = page.getByTestId('conversation-share')
@@ -467,10 +575,21 @@ export const runComposeAndShareCases = async (run) => {
         await page.getByTestId('chat-composer').locator('textarea').inputValue(),
         '保留这条没发的草稿。'
       )
-      await body.click({ button: 'right' })
+      // A long reply can be taller than the scrollport; target a visible word in its first paragraph.
+      const paragraph = body.getByText('把集合点改到书店', { exact: false }).first()
+      await paragraph.scrollIntoViewIfNeeded()
+      const spot = await paragraph.evaluate((el) => {
+        const word = document.createRange()
+        const index = el.firstChild.textContent.indexOf('书店')
+        word.setStart(el.firstChild, index)
+        word.setEnd(el.firstChild, index + 1)
+        const rect = word.getBoundingClientRect()
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      })
+      await page.mouse.click(spot.x, spot.y, { button: 'right' })
       await menu.waitFor()
       await menu.getByRole('button', { name: '选择文字', exact: true }).click()
-      assert.match(await page.evaluate(() => String(getSelection())), /把集合点改到书店/)
+      assert.equal(await page.evaluate(() => String(getSelection())), '书店')
       await page.evaluate(() => {
         getSelection().removeAllRanges()
         Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => false })
@@ -482,6 +601,30 @@ export const runComposeAndShareCases = async (run) => {
         })
       })
       await page.setViewportSize({ width: 1280, height: 900 })
+      const question = page.locator('[data-message-id="last-question"]')
+      const questionMore = question.getByRole('button', { name: '消息选项' })
+      await questionMore.click()
+      assert.deepEqual(await menu.locator('[data-panel-item]').allTextContents(), ['选择文字', '分享对话'])
+      await menu.getByRole('button', { name: '选择文字', exact: true }).click()
+      assert.equal(await page.evaluate(() => String(getSelection())), '')
+      const pick = await question.locator('[data-message-share-body]').evaluate((el) => {
+        const node = el.firstChild
+        const index = node.textContent.indexOf('朋友')
+        const char = document.createRange()
+        char.setStart(node, index)
+        char.setEnd(node, index + 1)
+        const rect = char.getBoundingClientRect()
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      })
+      await page.mouse.click(pick.x, pick.y)
+      assert.equal(await page.evaluate(() => String(getSelection())), '朋友')
+      await page.evaluate(() => getSelection().removeAllRanges())
+      await questionMore.focus()
+      await page.keyboard.press('Enter')
+      await menu.getByRole('button', { name: '选择文字', exact: true }).focus()
+      await page.keyboard.press('Enter')
+      assert.ok(await page.evaluate(() => String(getSelection()).length > 0))
+      await page.evaluate(() => getSelection().removeAllRanges())
       const more = page
         .locator('[data-message-id="rain-answer"]')
         .getByRole('button', { name: '消息选项' })

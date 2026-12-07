@@ -2,6 +2,7 @@ package app.freeseek.chat;
 
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.util.TypedValue;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -12,29 +13,49 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 @CapacitorPlugin(name = "Appearance")
 public class AppearancePlugin extends Plugin {
     private boolean dark;
+    private boolean followSystem;
+    private String style = "classic";
+
+    private boolean systemDark(Configuration config) {
+        return (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
     @Override public void load() {
-        int nightMode = getContext().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        dark = getContext().getSharedPreferences("freeseek-appearance", 0)
-            .getBoolean("dark", nightMode == Configuration.UI_MODE_NIGHT_YES);
+        var saved = getContext().getSharedPreferences("freeseek-appearance", 0);
+        style = saved.getString("style", "classic");
+        followSystem = saved.getBoolean("followSystem", !saved.contains("dark"));
+        dark = followSystem ? systemDark(getContext().getResources().getConfiguration())
+            : saved.getBoolean("dark", false);
         getActivity().runOnUiThread(this::apply);
     }
     @PluginMethod public void setTheme(PluginCall call) {
         boolean value = Boolean.TRUE.equals(call.getBoolean("dark", false));
+        String selected = call.getString("style", "classic");
+        boolean system = Boolean.TRUE.equals(call.getBoolean("followSystem", false));
         getActivity().runOnUiThread(() -> {
             dark = value;
-            getContext().getSharedPreferences("freeseek-appearance", 0).edit().putBoolean("dark", dark).apply();
+            style = selected;
+            followSystem = system;
+            getContext().getSharedPreferences("freeseek-appearance", 0).edit()
+                .putBoolean("dark", dark).putString("style", style).putBoolean("followSystem", followSystem).apply();
             apply(); call.resolve();
         });
     }
     @Override protected void handleOnConfigurationChanged(Configuration configuration) {
         super.handleOnConfigurationChanged(configuration);
+        if (followSystem) dark = systemDark(configuration);
         apply();
     }
     private void apply() {
         if (getActivity() == null) return;
-        int color = dark ? Color.rgb(21, 21, 23) : Color.WHITE;
         // SystemBars 在旋转/改样式时会再次读 windowBackground，主题属性也要同步。
-        getActivity().getTheme().applyStyle(dark ? R.style.FreeSeekWindowDark : R.style.FreeSeekWindowLight, true);
+        int windowStyle = dark ? R.style.FreeSeekWindowDark : R.style.FreeSeekWindowLight;
+        if ("dawn".equals(style)) windowStyle = dark ? R.style.FreeSeekWindowDawnDark : R.style.FreeSeekWindowDawn;
+        if ("dusk".equals(style)) windowStyle = R.style.FreeSeekWindowDusk;
+        if ("firefly".equals(style)) windowStyle = R.style.FreeSeekWindowFirefly;
+        getActivity().getTheme().applyStyle(windowStyle, true);
+        TypedValue background = new TypedValue();
+        int color = getActivity().getTheme().resolveAttribute(android.R.attr.windowBackground, background, true)
+            ? background.data : (dark ? Color.rgb(21, 21, 23) : Color.WHITE);
         var window = getActivity().getWindow();
         window.getDecorView().setBackgroundColor(color);
         if (getBridge().getWebView() != null) getBridge().getWebView().setBackgroundColor(color);

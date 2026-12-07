@@ -37,4 +37,8 @@
     <style name="FreeSeekWindowLight">
         <item name="android:windowBackground">#FFFFFF</item>
     </style>
+    <style name="FreeSeekWindowDawn"><item name="android:windowBackground">#F6F1EA</item></style>
+    <style name="FreeSeekWindowDawnDark"><item name="android:windowBackground">#1F1B18</item></style>
+    <style name="FreeSeekWindowDusk"><item name="android:windowBackground">#2A2226</item></style>
+    <style name="FreeSeekWindowFirefly"><item name="android:windowBackground">#131A17</item></style>
 </resources>

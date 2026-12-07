@@ -100,7 +100,8 @@ export const MessageList = ({
   const scrolledRef = useRef(false)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
   const allMessages = useMemo(() => getVisibleMessages(session), [session])
-  const messageActions = useMessageActions(session.id, allMessages, streaming, onShareMessages)
+  const messageActions = useMessageActions(session.id, allMessages, onShareMessages)
+  const selectedBody = messageActions.selectedBody
   const [historyWindow, setHistoryWindow] = useState<HistoryWindow>({
     sessionId: session.id,
     count: HISTORY_PAGE_SIZE,
@@ -204,7 +205,7 @@ export const MessageList = ({
   }, [])
   const syncScroll = useCallback(() => {
     const scroll = scrollRef.current
-    if (!scroll) {
+    if (!scroll || selectedBody.current?.isConnected) {
       return
     }
     const content = contentRef.current
@@ -241,7 +242,7 @@ export const MessageList = ({
       scrollTopRef.current = scroll.scrollTop
       setAtBottom(true)
     }
-  }, [])
+  }, [selectedBody])
   const goToTop = useCallback(() => {
     const scroll = scrollRef.current
     if (!scroll || allMessages.length === 0) {
@@ -597,6 +598,7 @@ export const MessageList = ({
         </div>
         {footer}
         {messageActions.menu}
+        {messageActions.selectionControls}
         {branchTarget && <ReplyBranchDialog {...branchTarget} onClose={closeBranch} />}
         {messages.length > 0 && (showingEarlier || !atBottom) ? (
           <button

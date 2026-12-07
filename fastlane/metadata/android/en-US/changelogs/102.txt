@@ -1,0 +1,4 @@
+• Three new themes and a one-time upgrade preview. Reply details and usage charts follow the theme.
+• The system font is the default. MiSans is available in Appearance & language.
+• Long-press to select text or share. Select across paragraphs and keep the selection while scrolling.
+• Share the installed Android APK from About FreeSeek.

@@ -77,7 +77,7 @@ export const runFontCases = async (run) => {
       const expectApp = async (target) => assert.match(await face(target), /MiSans/)
       const expectSystem = async (target) => assert.match(await face(target), /^system-ui\b/)
       await figure.waitFor()
-      for (const item of textSamples) await expectApp(item)
+      for (const item of textSamples) await expectSystem(item)
       await page.evaluate(() => document.fonts.ready.then(() => {}))
       const devtools = await page.context().newCDPSession(page)
       await devtools.send('DOM.enable')
@@ -95,40 +95,43 @@ export const runFontCases = async (run) => {
       assert.ok(
         initialFonts.length > 0 &&
           initialFonts.every(
-            ({ familyName, isCustomFont }) => isCustomFont && familyName.includes('MiSans')
+            ({ isCustomFont }) => !isCustomFont
           )
       )
 
       const drawn = await figure.getAttribute('id')
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('appearance'))
       const choice = page.getByRole('button', { name: '字体选择', exact: true })
-      await expectApp(choice)
-      await choice.click()
-      const defaultFont = page.getByRole('option', { name: '默认 MiSans', exact: true })
-      const systemFont = page.getByRole('option', { name: '系统字体', exact: true })
-      assert.equal(await defaultFont.getAttribute('aria-selected'), 'true')
-      await systemFont.click()
-      assert.match(await choice.textContent(), /系统字体/)
       await expectSystem(choice)
+      await choice.click()
+      const miSans = page.getByRole('option', { name: 'MiSans', exact: true })
+      const systemFont = page.getByRole('option', { name: '系统字体（默认）', exact: true })
+      assert.equal(await systemFont.getAttribute('aria-selected'), 'true')
+      await miSans.click()
+      assert.match(await choice.textContent(), /MiSans/)
+      await expectApp(choice)
       await page.evaluate(() => window.__audit.settingsDialog.closeSettings())
       await page.waitForFunction((drawn) => {
         const svg = document.querySelector('.md-mermaid-diagram svg')
         return svg && svg.id !== drawn
       }, drawn)
-      for (const item of textSamples) await expectSystem(item)
+      for (const item of textSamples) await expectApp(item)
       assert.match(await face(page.locator('.katex .mathnormal').last()), /KaTeX/)
-      assert.ok((await renderedFamilies()).every(({ isCustomFont }) => !isCustomFont))
+      await page.evaluate(() => document.fonts.ready.then(() => {}))
+      assert.ok((await renderedFamilies()).every(({ isCustomFont, familyName }) => isCustomFont && familyName.includes('MiSans')))
       await devtools.detach()
       await page.reload()
-      await page.waitForFunction(() => document.documentElement.hasAttribute('data-fs-system-font'))
-      await expectSystem(heading)
+      await page.waitForFunction(() => !document.documentElement.hasAttribute('data-fs-system-font'))
+      await expectApp(heading)
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('appearance'))
       await choice.click()
-      assert.equal(await systemFont.getAttribute('aria-selected'), 'true')
-      await defaultFont.click()
-      assert.match(await choice.textContent(), /默认 MiSans/)
-      await expectApp(choice)
-    }
+      assert.equal(await miSans.getAttribute('aria-selected'), 'true')
+      await systemFont.click()
+      assert.match(await choice.textContent(), /系统字体/)
+      await expectSystem(choice)
+      assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:font-family')), 'system')
+    },
+    (context) => context.addInitScript(() => localStorage.setItem('freeseek:use-system-font', 'false'))
   )
 
   await run(
@@ -144,7 +147,7 @@ export const runFontCases = async (run) => {
       )
     },
     async (context) => {
-      await context.addInitScript(() => localStorage.setItem('freeseek:use-system-font', 'true'))
+      await context.addInitScript(() => localStorage.setItem('freeseek:use-system-font', 'false'))
       await context.route('**/static/js/main.*.js', (route) => route.abort())
     },
     false

@@ -69,8 +69,12 @@ final class ShareFiles {
     }
     static Intent intent(Context context, File file) {
         Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", file);
+        return intent(uri, typeOf(file.getName()));
+    }
+    static Intent intent(Uri uri, String type) {
         Intent send = new Intent(Intent.ACTION_SEND);
-        send.setType(typeOf(file.getName())); send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.setType(type);
+        send.putExtra(Intent.EXTRA_STREAM, uri);
         send.setClipData(ClipData.newRawUri("FreeSeek", uri));
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return send;
@@ -181,7 +185,7 @@ final class ShareFiles {
         launchChooser(activity, send);
     }
 
-    private static void launchChooser(Activity activity, Intent send) {
+    static void launchChooser(Activity activity, Intent send) {
         Intent chooser = Intent.createChooser(send, null);
         chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         activity.startActivity(chooser);

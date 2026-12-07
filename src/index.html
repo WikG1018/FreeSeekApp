@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-fs-system-font>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
@@ -17,25 +17,32 @@
     <meta name="format-detection" content="telephone=no" />
     <script>
       (function(){
-        var root=document.documentElement,preference,savedFont=null;
+        var root=document.documentElement,preference,savedFont=null,fsTheme=null;
         try{
           preference=localStorage.getItem('freeseek:theme-preference');
-          savedFont=localStorage.getItem('freeseek:use-system-font');
+          savedFont=localStorage.getItem('freeseek:font-family');
+          fsTheme=localStorage.getItem('freeseek:fs-theme');
         }catch(ignore){}
-        // iPhone / iPad 默认用系统字体：中文字体包约 14 MB，国内网络下代价太大。
-        // 与 src/services/settings.ts 的初始值保持一致；用户手动选过就以选择为准。
-        var appleMobile=/iPhone|iPad|iPod/.test(navigator.userAgent||'')||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-        if(savedFont==='true'||(savedFont===null&&appleMobile)){root.setAttribute('data-fs-system-font','');}
-        var dark=preference==='dark'||(preference!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);
+        if(savedFont==='misans')root.removeAttribute('data-fs-system-font');
+        var fs=fsTheme==='dawn'||fsTheme==='dusk'||fsTheme==='firefly'?fsTheme:'classic';
+        root.setAttribute('data-fs-theme',fs);
+        var dark=fs==='dusk'||fs==='firefly'||preference==='dark'||(preference!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);
         root.setAttribute('data-fs-starting','');
         root.setAttribute('data-fs-startup-theme',dark?'dark':'light');
-        document.querySelector('meta[name="theme-color"]').setAttribute('content',dark?'#151517':'#ffffff');
+        root.style.colorScheme=dark?'dark':'light';
+        var themeColor=fs==='dusk'?'#2a2226':fs==='firefly'?'#131a17':fs==='dawn'?(dark?'#1f1b18':'#f6f1ea'):(dark?'#151517':'#ffffff');
+        document.querySelector('meta[name="theme-color"]').setAttribute('content',themeColor);
       }());
     </script>
     <style>
-      :root[data-fs-starting]{background:#fff}
-      :root[data-fs-starting][data-fs-startup-theme="dark"]{background:#151517}
-      #fs-startup{--startup-rgb:255,255,255;position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;box-sizing:border-box;padding:32px 24px;color:#111827;font:16px/1.6 system-ui,sans-serif;font-family:var(--dsw-font-family,system-ui,sans-serif);overflow:auto}
+      :root{--fs-launch-rgb:255,255,255;--fs-launch-ink:#111827;--fs-launch-muted:#4b5563;--fs-launch-button-bg:#fff;--fs-launch-button-ink:#254edb;--fs-launch-line:#3964fe;--fs-launch-mark:#345dcc}
+      :root[data-fs-startup-theme="dark"]{--fs-launch-rgb:21,21,23;--fs-launch-ink:#f3f5fa;--fs-launch-muted:#b5bbc6;--fs-launch-button-bg:#252e43;--fs-launch-button-ink:#adc4ff;--fs-launch-line:#627fb8;--fs-launch-mark:#adc4ff}
+      :root[data-fs-theme="dawn"]{--fs-launch-rgb:246,241,234;--fs-launch-ink:#2b2622;--fs-launch-muted:#6b6259;--fs-launch-button-bg:#f7e7dd;--fs-launch-button-ink:#8f3f22;--fs-launch-line:#a85430;--fs-launch-mark:#c8613a}
+      :root[data-fs-theme="dawn"][data-fs-startup-theme="dark"]{--fs-launch-rgb:31,27,24;--fs-launch-ink:#f3ebe2;--fs-launch-muted:#b3a698;--fs-launch-button-bg:#33241d;--fs-launch-button-ink:#f0a584;--fs-launch-line:#a87860;--fs-launch-mark:#d9744a}
+      :root[data-fs-theme="dusk"]{--fs-launch-rgb:42,34,38;--fs-launch-ink:#f3e6da;--fs-launch-muted:#bfa999;--fs-launch-button-bg:#3d2c2a;--fs-launch-button-ink:#ffc9a8;--fs-launch-line:#ac7864;--fs-launch-mark:#e88a5a}
+      :root[data-fs-theme="firefly"]{--fs-launch-rgb:19,26,23;--fs-launch-ink:#e4efe6;--fs-launch-muted:#9fb3a6;--fs-launch-button-bg:#232b1e;--fs-launch-button-ink:#e9e5a0;--fs-launch-line:#828448;--fs-launch-mark:#d9d36a}
+      :root[data-fs-starting]{background:rgb(var(--fs-launch-rgb))}
+      #fs-startup{--startup-rgb:var(--fs-launch-rgb);position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;box-sizing:border-box;padding:32px 24px;color:var(--fs-launch-ink);font:16px/1.6 system-ui,sans-serif;font-family:var(--dsw-font-family,system-ui,sans-serif);overflow:auto}
       #fs-startup::before{content:"";position:absolute;top:0;left:0;right:0;bottom:0;z-index:-1;background:#fff;background:rgba(var(--startup-rgb),1)}
       #fs-startup>div{max-width:480px;width:100%;margin:auto}
       #fs-startup-hint{display:none;max-width:320px;margin:20px 0 0;text-align:center;font-size:14px;line-height:1.6;color:#6b7280;white-space:pre-line}
@@ -47,12 +54,10 @@
       #fs-startup-actions button:focus{outline:2px solid #111827;outline-offset:3px}
       #fs-startup-actions button:disabled{opacity:.6;cursor:wait}
       #fs-startup-feedback{font-size:14px;color:#4b5563}
-      :root[data-fs-startup-theme="dark"] body:not(.light) #fs-startup,body[data-ds-dark-theme] #fs-startup{--startup-rgb:21,21,23;color:#f3f5fa}
-      :root[data-fs-startup-theme="dark"] body:not(.light) .fs-whale-image,body[data-ds-dark-theme] .fs-whale-image{filter:url(#fs-whale-dark)}
-      :root[data-fs-startup-theme="dark"] body:not(.light) #fs-startup-version,:root[data-fs-startup-theme="dark"] body:not(.light) #fs-startup-feedback{color:#b5bbc6}
-      :root[data-fs-startup-theme="dark"] body:not(.light) #fs-startup-hint{color:#b5bbc6}
-      :root[data-fs-startup-theme="dark"] body:not(.light) #fs-startup-actions button{background:#252e43;color:#adc4ff;border-color:#627fb8}
-      :root[data-fs-startup-theme="dark"] body:not(.light) #fs-startup-actions button:focus{outline-color:#adc4ff}
+      #fs-startup-hint,#fs-startup-version,#fs-startup-feedback{color:var(--fs-launch-muted)}
+      #fs-startup-actions button{background:var(--fs-launch-button-bg);color:var(--fs-launch-button-ink);border-color:var(--fs-launch-line)}
+      #fs-startup-actions button:focus{outline-color:var(--fs-launch-button-ink)}
+      :root[data-fs-startup-theme="dark"] .fs-whale-image,:root[data-fs-theme]:not([data-fs-theme="classic"]) .fs-whale-image{filter:url(#fs-whale-brand)}
       :root[data-fs-startup-home] [data-startup-target]{opacity:0}
       #fs-startup[data-handoff]{pointer-events:none;overflow:hidden}
       #fs-startup[data-handoff]::before{background:rgba(var(--startup-rgb),var(--startup-opacity,1))}
@@ -61,8 +66,8 @@
   </head>
   <body>
     <svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute">
-      <filter id="fs-whale-dark" color-interpolation-filters="sRGB">
-        <feFlood flood-color="#adc4ff" />
+      <filter id="fs-whale-brand" color-interpolation-filters="sRGB">
+        <feFlood style="flood-color: var(--fs-launch-mark, #345dcc)" />
         <feComposite in2="SourceAlpha" operator="in" />
       </filter>
     </svg>

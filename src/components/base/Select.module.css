@@ -8,7 +8,7 @@
   min-height: 44px;
   padding: 8px 12px;
   border: 1px solid var(--fs-line);
-  border-radius: 11px;
+  border-radius: var(--fs-shape-chip, 11px);
   background: var(--fs-settings-surface);
   color: var(--dsw-alias-label-primary);
   font: inherit;
@@ -133,6 +133,27 @@
 .settingValue {
   max-width: 54%;
   text-align: right;
+}
+.swatchedValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 420px) {
+  :global([data-settings-page='appearance']) .trigger.settingRow {
+    gap: 6px;
+  }
+  :global([data-settings-page='appearance']) .settingCopy {
+    min-width: min-content;
+  }
+  :global([data-settings-page='appearance']) .settingCopy strong {
+    overflow-wrap: normal;
+  }
+  :global([data-settings-page='appearance']) .trigger .settingValue,
+  :global([data-settings-page='appearance']) .swatchedValue > span {
+    white-space: normal;
+    line-height: 1.35;
+  }
 }
 .valueWithDetail {
   display: grid;

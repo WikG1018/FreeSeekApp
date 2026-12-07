@@ -28,7 +28,7 @@
   height: 34px;
   border-radius: 50%;
   background: var(--fs-accent-fill);
-  color: var(--dsw-static-neutral-bluish-00);
+  color: var(--fs-on-accent, var(--dsw-static-neutral-bluish-00));
   animation: enter var(--fs-duration-base) var(--fs-ease-out) both;
 }
 

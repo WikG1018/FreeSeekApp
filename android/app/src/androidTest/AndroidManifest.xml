@@ -5,6 +5,7 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/zip" />
+                <data android:mimeType="application/vnd.android.package-archive" />
             </intent-filter>
         </activity>
     </application>

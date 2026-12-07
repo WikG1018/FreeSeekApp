@@ -132,6 +132,12 @@
   }
 }
 
+.scroll :global([data-message-share-body])::selection,
+.scroll :global([data-message-share-body]) *::selection {
+  color: var(--dsw-alias-label-primary);
+  background: var(--fs-selection-bg);
+}
+
 .announcement {
   position: absolute;
   width: 1px;

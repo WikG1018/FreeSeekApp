@@ -382,10 +382,13 @@ export const runCompatibilityCases = async (run) => {
       assert.equal(await startup.locator('img').isVisible(), true)
       assert.equal((await startup.innerText()).trim(), '')
       assert.equal(await startup.getByRole('button').count(), 0)
-      assert.equal(
-        await startup.evaluate((node) => getComputedStyle(node, '::before').backgroundColor),
-        'rgb(21, 21, 23)'
-      )
+      const palette = await page.locator('#fs-startup').evaluate((node) => ({
+        color: getComputedStyle(node).getPropertyValue('--startup-rgb').trim(),
+        mode: document.documentElement.getAttribute('data-fs-startup-theme'),
+        style: document.documentElement.getAttribute('data-fs-theme'),
+      }))
+      assert.equal(palette.style, 'classic')
+      assert.equal(palette.color, palette.mode === 'dark' ? '21,21,23' : '255,255,255')
       await page.evaluate(() => window.__finishStartup())
       await page.waitForFunction(() => Boolean(document.querySelector('#root > .app-scaler')))
       assert.equal(

@@ -1,5 +1,12 @@
 # Release notes
 
+## v3.3.1 — 2026-12-07
+
+- Keep **Classic Blue** or try **Morning Clay, Dusk Terracotta or Firefly Moss**. Returning users see a one-time theme preview. Reply details, cache hit rates, usage charts and chat controls follow the selected theme.
+- New and upgraded installations use the **system font** by default. Choose MiSans again under Settings → Appearance & language to save it as your preference.
+- Press and hold a message to **select text or share the conversation**. Long-press beside a line to start at a nearby word. Drag across paragraphs and hold a handle at the edge to select more. Scrolling keeps the selection so you can return and copy it.
+- On Android, tap **Share installer** in About FreeSeek to send the installed APK through the system share sheet.
+
 ## v3.2.0 — 2026-12-05
 
 - The Agent checks that requested files were saved locally in the right format. It can play a web animation and test its pause and resume controls. Checks use the latest export when files share a name.

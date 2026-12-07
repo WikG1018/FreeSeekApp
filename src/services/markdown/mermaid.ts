@@ -1,3 +1,5 @@
+import type { FsTheme } from '../settings.js'
+
 type Mermaid = typeof import('mermaid').default
 
 let mermaidPromise: Promise<Mermaid> | null = null
@@ -21,7 +23,8 @@ const sanitizeMermaid = (code: string) => code.replace(/<((?:img|image)\s+)/gi, 
 export const renderMermaid = (
   code: string,
   dark: boolean,
-  isCancelled: () => boolean
+  isCancelled: () => boolean,
+  style: FsTheme = 'classic'
 ): Promise<string | null> => {
   const result = renderQueue.then(async () => {
     if (isCancelled() || !code.trim()) {
@@ -37,11 +40,30 @@ export const renderMermaid = (
     const fontFamily =
       getComputedStyle(document.documentElement).getPropertyValue('--dsw-font-family').trim() ||
       'system-ui, sans-serif'
+    const palette = getComputedStyle(document.body)
+    const color = (token: string) => palette.getPropertyValue(token).trim()
+    const themeVariables =
+      style === 'classic'
+        ? { fontFamily }
+        : {
+            fontFamily,
+            darkMode: dark,
+            background: color('--dsw-alias-bg-base'),
+            primaryColor: color('--fs-accent-wash'),
+            primaryTextColor: color('--dsw-alias-label-primary'),
+            primaryBorderColor: color('--fs-brand-ink'),
+            lineColor: color('--fs-secondary-text'),
+            secondaryColor: color('--fs-chat-wash'),
+            secondaryTextColor: color('--fs-chat-ink'),
+            tertiaryColor: color('--fs-chart-extra-wash'),
+            tertiaryTextColor: color('--fs-chart-extra-ink'),
+            edgeLabelBackground: color('--fs-settings-surface'),
+          }
     mermaid.initialize({
-      theme: dark ? 'dark' : 'default',
+      theme: style !== 'classic' ? 'base' : dark ? 'dark' : 'default',
       fontFamily,
       altFontFamily: fontFamily,
-      themeVariables: { fontFamily },
+      themeVariables,
       sequence: {
         actorFontFamily: fontFamily,
         noteFontFamily: fontFamily,

@@ -343,10 +343,12 @@ button:disabled .modelReason {
   overflow: hidden;
   box-sizing: border-box;
   border: 1px solid var(--fs-floating-border);
-  border-radius: 25px;
+  border-radius: var(--fs-shape-input, 25px);
   background: var(--fs-composer-surface);
   box-shadow: var(--fs-floating-shadow);
-  transition: border-color var(--fs-duration-quick) var(--fs-ease-out);
+  transition:
+    border-color var(--fs-duration-quick) var(--fs-ease-out),
+    border-radius var(--fs-duration-slow) var(--fs-ease-out);
 }
 .surface:focus-within {
   border-color: var(--fs-accent-line);
@@ -654,7 +656,7 @@ button:disabled .modelReason {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: var(--dsw-static-neutral-bluish-00);
+  color: var(--dsw-alias-label-primary-foreground);
   padding: 0;
   cursor: pointer;
 }

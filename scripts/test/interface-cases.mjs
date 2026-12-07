@@ -44,6 +44,41 @@ const mockMilestoneForeground = (context) =>
   })
 
 export const runInterfaceCases = async ({ run }) => {
+  await run(
+    'Android About shares the installer once per tap and shows a retryable error on the same page',
+    async (page) => {
+      await page.evaluate(() => window.__audit.settingsDialog.openSettings('about'))
+      const about = page.locator('[data-settings-page="about"]')
+      const share = about.getByRole('button', { name: /分享安装包/ })
+      await share.dblclick()
+      assert.equal(await page.evaluate(() => window.__installerCalls), 1)
+      await page.evaluate(() => window.__finishInstaller('SPLIT_INSTALL'))
+      await about.getByRole('alert').getByText(/多个安装文件/).waitFor()
+      await share.click()
+      await page.evaluate(() => window.__finishInstaller('UNAVAILABLE'))
+      await about.getByRole('alert').getByText(/分享面板未能打开/).waitFor()
+      await share.click()
+      await page.evaluate(() => window.__finishInstaller())
+      await about.getByRole('alert').waitFor({ state: 'hidden' })
+      assert.equal(await page.evaluate(() => window.__installerCalls), 3)
+    },
+    (context) => context.addInitScript(() => {
+      window.__installerCalls = 0
+      window.CapacitorCustomPlatform = { name: 'android' }
+      window.Capacitor = {
+        PluginHeaders: [{ name: 'DiagnosticShare', methods: [{ name: 'shareInstalledApk', rtype: 'promise' }] }],
+        nativePromise: (plugin, method) => {
+          if (plugin !== 'DiagnosticShare' || method !== 'shareInstalledApk') return Promise.resolve({})
+          window.__installerCalls++
+          return new Promise((resolve, reject) => {
+            window.__finishInstaller = (code) => code
+              ? reject(Object.assign(new Error('share unavailable'), { code }))
+              : resolve({ launched: true })
+          })
+        },
+      }
+    })
+  )
   await run('screen reader announces each completed reply once after streaming', async (page) => {
     await page.evaluate(async () => {
       const a = window.__audit, f = a.fixtures
@@ -561,6 +596,7 @@ export const runInterfaceCases = async ({ run }) => {
     },
     (context) =>
       context.addInitScript(() => {
+        localStorage.setItem('freeseek:theme-intro-seen', '1')
         localStorage.setItem('freeseek:notice-version', '1')
         localStorage.setItem('freeseek:onboarded', '1')
       })

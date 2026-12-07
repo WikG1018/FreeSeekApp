@@ -9,6 +9,8 @@ export type Locale = 'zh-CN' | 'en-US'
 
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
+export type FsTheme = 'classic' | 'dawn' | 'dusk' | 'firefly'
+export const usesDarkPalette = (theme: FsTheme) => theme === 'dusk' || theme === 'firefly'
 export type StartupPagePreference = 'last-chat' | 'new-chat'
 export type ComposerEnter = 'send' | 'newline'
 export type SiderOrder = 'recent' | 'type'
@@ -46,6 +48,7 @@ type Settings = {
   apiKey: string | null
   locale: Locale
   themePreference: ThemePreference
+  fsTheme: FsTheme
   startupPage: StartupPagePreference
   composerEnter: ComposerEnter
   location: UserLocation | null
@@ -60,6 +63,8 @@ type Settings = {
   useSystemFont: boolean
   /** 对话内显示 Token 用量与估算费用。 */
   showUsage: boolean
+  /** 欢迎页显示浮岛背景插画。 */
+  showWelcomeIsle: boolean
   autoCompress: boolean
   showModelSwitcher: boolean
   showReasoningPicker: boolean
@@ -76,6 +81,7 @@ const KEYS = {
   locale: 'freeseek:locale',
   location: 'freeseek:location',
   themePreference: 'freeseek:theme-preference',
+  fsTheme: 'freeseek:fs-theme',
   startupPage: 'freeseek:startup-page',
   composerEnter: 'freeseek:composer-enter',
   ttsVoice: 'freeseek:tts-voice',
@@ -84,8 +90,9 @@ const KEYS = {
   siderCollapsed: 'freeseek:sider-collapsed',
   siderOrder: 'freeseek:sider-order',
   fontScale: 'freeseek:font-scale',
-  useSystemFont: 'freeseek:use-system-font',
+  fontFamily: 'freeseek:font-family',
   showUsage: 'freeseek:show-usage',
+  showWelcomeIsle: 'freeseek:show-welcome-isle',
   autoCompress: 'freeseek:auto-compress',
   showModelSwitcher: 'freeseek:show-model-switcher',
   showReasoningPicker: 'freeseek:show-reasoning-picker',
@@ -159,6 +166,11 @@ const initialThemePreference = (): ThemePreference => {
   return saved === 'light' || saved === 'dark' ? saved : 'system'
 }
 
+const initialFsTheme = (): FsTheme => {
+  const saved = read(KEYS.fsTheme)
+  return saved === 'dawn' || saved === 'dusk' || saved === 'firefly' ? saved : 'classic'
+}
+
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 const initialThirdPartySearch = (): ThirdPartySearch => {
@@ -221,30 +233,12 @@ const initialRoleVoice = (): RoleVoiceSettings => {
   return DEFAULT_ROLE_VOICE
 }
 
-/** iPhone / iPad（含 iPadOS 的桌面 UA）。中文字体包约 14 MB，这些设备默认不下载。 */
-const isAppleMobile = (): boolean => {
-  try {
-    const ua = navigator.userAgent || ''
-    return (
-      /iPhone|iPad|iPod/.test(ua) ||
-      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-    )
-  } catch {
-    return false
-  }
-}
-
-/** 未保存过时：iPhone/iPad 默认系统字体，其余平台保持 MiSans；用户手动选过则以选择为准。 */
-const initialUseSystemFont = (): boolean => {
-  const saved = read(KEYS.useSystemFont)
-  return saved === null ? isAppleMobile() : saved === 'true'
-}
-
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
+  fsTheme: initialFsTheme(),
   startupPage: read(KEYS.startupPage) === 'new-chat' ? 'new-chat' : 'last-chat',
   composerEnter: read(KEYS.composerEnter) === 'newline' ? 'newline' : 'send',
   ttsVoice: initialTtsVoice(),
@@ -255,6 +249,7 @@ export const useSettings = create<Settings>(() => ({
   siderOrder: read(KEYS.siderOrder) === 'type' ? 'type' : 'recent',
   autoCompress: read(KEYS.autoCompress) === 'true',
   showUsage: read(KEYS.showUsage) !== 'false',
+  showWelcomeIsle: read(KEYS.showWelcomeIsle) !== 'false',
   showModelSwitcher: read(KEYS.showModelSwitcher) === 'true',
   showReasoningPicker: read(KEYS.showReasoningPicker) === 'true',
   askChatMode: read(KEYS.askChatMode) === 'true',
@@ -280,7 +275,8 @@ export const useSettings = create<Settings>(() => ({
   thirdPartySearchOn: read(KEYS.thirdPartySearchOn) === 'true',
   proSearchOn: read(KEYS.proSearchOn) === 'true',
   roleVoice: initialRoleVoice(),
-  useSystemFont: initialUseSystemFont(),
+  // Only a choice made after system became the upgrade default opts in to MiSans.
+  useSystemFont: read(KEYS.fontFamily) !== 'misans',
   fontScale: (() => {
     const value = Number(read(KEYS.fontScale))
     return Number.isFinite(value) && value >= 0.85 && value <= 1.25 ? value : 1
@@ -292,6 +288,8 @@ useSettings.subscribe((current, previous) => {
   const fields = [
     'locale',
     'themePreference',
+    'fsTheme',
+    'showWelcomeIsle',
     'startupPage',
     'composerEnter',
     'ttsVoice',
@@ -339,8 +337,19 @@ export const setLocation = (value: UserLocation | null) => {
 }
 
 export const setThemePreference = (themePreference: ThemePreference) => {
-  write(KEYS.themePreference, themePreference)
+  if (!write(KEYS.themePreference, themePreference)) {
+    return false
+  }
   useSettings.setState({ themePreference })
+  return true
+}
+
+export const setFsTheme = (fsTheme: FsTheme) => {
+  if (!write(KEYS.fsTheme, fsTheme)) {
+    return false
+  }
+  useSettings.setState({ fsTheme })
+  return true
 }
 
 let pendingStartupChoice = Promise.resolve(true)
@@ -446,7 +455,7 @@ export const setFontScale = (fontScale: number) => {
 }
 
 export const setUseSystemFont = (enabled: boolean) => {
-  if (!write(KEYS.useSystemFont, String(enabled))) {
+  if (!write(KEYS.fontFamily, enabled ? 'system' : 'misans')) {
     return false
   }
   document.documentElement.toggleAttribute('data-fs-system-font', enabled)
@@ -478,6 +487,14 @@ export const setShowUsage = (showUsage: boolean) => {
   write(KEYS.showUsage, String(showUsage))
   useSettings.setState({ showUsage })
   logEvent('ui', 'usage-display.changed', { enabled: showUsage })
+}
+
+export const setShowWelcomeIsle = (showWelcomeIsle: boolean) => {
+  if (!write(KEYS.showWelcomeIsle, String(showWelcomeIsle))) {
+    return false
+  }
+  useSettings.setState({ showWelcomeIsle })
+  return true
 }
 
 export const setAskChatMode = (askChatMode: boolean) => {

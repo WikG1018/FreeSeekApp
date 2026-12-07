@@ -5,7 +5,7 @@
   box-sizing: border-box;
   min-width: 72px;
   padding: 0 14px;
-  border-radius: 4096px;
+  border-radius: var(--fs-shape-btn, 4096px);
   border: 1px solid transparent;
   font: inherit;
   font-size: 14px;
@@ -18,15 +18,17 @@
   transition:
     background-color var(--fs-duration-base) var(--fs-ease-out),
     opacity var(--fs-duration-base) var(--fs-ease-out),
-    transform var(--fs-duration-fast) var(--fs-ease-out);
+    transform var(--fs-duration-fast) var(--fs-ease-out),
+    box-shadow var(--fs-duration-fast) var(--fs-ease-out),
+    border-radius var(--fs-duration-slow) var(--fs-ease-out);
 
   &:focus-visible {
     box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
   }
 
-  /* 按压反馈：轻微缩放，松手回弹 */
+  /* 按压反馈：轻微缩放 + 主题风格的黏土下沉（默认 --fs-btn-press-y 为 0px，等同原有行为） */
   &:active:not(:disabled) {
-    transform: scale(0.97);
+    transform: translateY(var(--fs-btn-press-y, 0px)) scale(0.97);
   }
 
   &:disabled {
@@ -61,9 +63,15 @@
 .primary {
   color: var(--dsw-alias-label-primary-foreground);
   background-color: var(--dsw-alias-button-primary-fill);
+  /* 黏土压感：只有主按钮有立体厚度，其余保持扁平。默认 --fs-btn-depth 为 none。 */
+  box-shadow: var(--fs-btn-depth, none);
 
   &:hover:not(:disabled) {
     background-color: var(--dsw-alias-button-primary-hover);
+  }
+
+  &:active:not(:disabled) {
+    box-shadow: var(--fs-shadow-press, none);
   }
 }
 

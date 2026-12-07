@@ -183,6 +183,7 @@ export async function runDesktopCases(run) {
         window.__audit.settingsDialog.openSettings('about')
       })
       const about = page.locator('[data-settings-page="about"]')
+      assert.equal(await about.getByRole('button', { name: /分享安装包/ }).count(), 0)
       const downloadEvent = page.waitForEvent('download')
       await about.getByRole('button', { name: '导出并分享诊断包', exact: true }).click()
       const download = await downloadEvent

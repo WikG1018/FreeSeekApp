@@ -34,6 +34,7 @@ import { saveBackup } from '../../services/saveBackup.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { saveNativeDiagnostics } from '../../services/diagnostics/native.js'
 import { shareDiagnostics } from '../../services/shareDiagnostics.js'
+import { shareInstalledApk } from '../../services/androidShare.js'
 import { UsageContent } from '../usage/UsagePanel.js'
 import { PricingForm } from '../usage/PricingForm.js'
 import {
@@ -447,6 +448,25 @@ const AboutPage = ({ open }: { open: (page: SettingsPageId) => void }) => {
   const t = useTranslate()
   const hasEasterEggs = useScreenTimeMilestones((state) => state.triggered.length > 0)
   const [notes, setNotes] = useState<'installed' | 'incoming' | null>(null)
+  const sharingInstaller = useRef(false)
+  const [installerError, setInstallerError] = useState<TranslationKey>()
+  const shareInstaller = async () => {
+    if (sharingInstaller.current) {
+      return
+    }
+    sharingInstaller.current = true
+    setInstallerError(undefined)
+    try {
+      await shareInstalledApk()
+      logEvent('app', 'installer.share-opened')
+    } catch (error) {
+      const split = error instanceof Error && 'code' in error && error.code === 'SPLIT_INSTALL'
+      setInstallerError(split ? 'shareInstallerSplit' : 'shareInstallerFailed')
+      logEvent('app', 'installer.share-failed', { split, ...diagnosticError(error) }, 'warn')
+    } finally {
+      sharingInstaller.current = false
+    }
+  }
   const diagnosticsBusy = useDiagnosticExport((state) => state.busy)
   const exportDiagnostics = async (share = true) => {
     if (useDiagnosticExport.getState().busy) {
@@ -556,6 +576,20 @@ const AboutPage = ({ open }: { open: (page: SettingsPageId) => void }) => {
           onClick={() => setNotes('installed')}
           target="installed-release-notes"
         />
+        {Capacitor.getPlatform() === 'android' && (
+          <>
+            <button type="button" className={styles.row} onClick={() => void shareInstaller()}>
+              <span className={styles.rowLabel}>{t('shareInstaller')}</span>
+              <span className={styles.rowValue}>APK</span>
+              <IconShareOutline16 />
+            </button>
+            {installerError && (
+              <div className={clsx(styles.rowNote, styles.errorNote)} role="alert">
+                {t(installerError)}
+              </div>
+            )}
+          </>
+        )}
       </Section>
 
       <Section title={t('diagnosticsTitle')}>

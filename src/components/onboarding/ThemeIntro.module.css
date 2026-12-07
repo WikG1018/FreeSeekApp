@@ -1,0 +1,43 @@
+.dialog {
+  max-width: 415px;
+}
+.dialog h2 {
+  margin: 0;
+  outline: none;
+  font-size: 1.3rem;
+  line-height: 1.28;
+}
+.dialog p {
+  margin: 0 0 16px;
+  color: var(--fs-secondary-text);
+  line-height: 1.55;
+}
+.previews,
+.actions {
+  display: grid;
+  gap: 8px;
+}
+.previews {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.previews li {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  text-align: center;
+  font-size: 0.82rem;
+}
+.actions {
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.actions button {
+  min-width: 0;
+  min-height: 44px;
+  height: auto;
+  padding: 8px;
+  white-space: normal;
+}

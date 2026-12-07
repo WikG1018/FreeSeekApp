@@ -148,6 +148,49 @@ public class AndroidProviderTest {
             worker.join(1000); assertNull(failure.get());
         } finally { activity.runOnUiThread(activity::finish); }
     }
+    @Test public void sharedInstallerIsTheExactInstalledApkAndReadOnly() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        var uri = InstalledApkProvider.uri(context);
+        assertEquals(InstalledApkProvider.MIME, context.getContentResolver().getType(uri));
+        assertThrows(FileNotFoundException.class, () -> context.getContentResolver().openFileDescriptor(uri, "rw"));
+        var otherFile = uri.buildUpon().appendPath("another.apk").build();
+        assertThrows(FileNotFoundException.class, () -> context.getContentResolver().openInputStream(otherFile));
+
+        MainActivity activity = start();
+        var received = new CountDownLatch(1);
+        var receipt = new AtomicReference<Intent>();
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent intent) { receipt.set(intent); received.countDown(); }
+        };
+        androidx.core.content.ContextCompat.registerReceiver(context, receiver,
+            new IntentFilter("app.freeseek.TEST_APK_RECEIVED"), androidx.core.content.ContextCompat.RECEIVER_EXPORTED);
+        try {
+            Intent send = ShareFiles.intent(uri, InstalledApkProvider.MIME);
+            assertEquals(Intent.ACTION_SEND, send.getAction());
+            assertEquals(uri, send.getClipData().getItemAt(0).getUri());
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, send.getFlags());
+            send.setComponent(new ComponentName(instrumentation.getContext().getPackageName(), "app.freeseek.chat.ShareReceiverActivity"));
+            activity.runOnUiThread(() -> activity.startActivity(send));
+            assertTrue("APK receiver did not respond", received.await(25, TimeUnit.SECONDS));
+            Intent result = receipt.get();
+            assertNull(result.getStringExtra("error"));
+            var info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            assertEquals("FreeSeek-v" + info.versionName + ".apk", result.getStringExtra("name"));
+            File installed = new File(context.getApplicationInfo().sourceDir);
+            assertEquals(installed.length(), result.getLongExtra("size", -1));
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            try (var input = new FileInputStream(installed)) {
+                byte[] buffer = new byte[65536];
+                for (int count; (count = input.read(buffer)) != -1;) digest.update(buffer, 0, count);
+            }
+            assertArrayEquals(digest.digest(), result.getByteArrayExtra("sha256"));
+        } finally {
+            context.unregisterReceiver(receiver);
+            activity.runOnUiThread(activity::finish);
+        }
+    }
+
     @Test public void diagnosticShareGrantsOnlyTheSelectedFileToAnotherApp() throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext(); MainActivity activity = start();

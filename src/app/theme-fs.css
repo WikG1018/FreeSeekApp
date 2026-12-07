@@ -1,0 +1,580 @@
+/* Optional palettes override the base tokens after theme.css and global.css. */
+
+/* ═══════════════════════════════════════════════════════════════════
+   晨雾陶土 —— 暖色纸感底 + 冷色蓝紫阴影，陶土橙主色，苔绿第二色
+   ═══════════════════════════════════════════════════════════════════ */
+:root[data-fs-theme='dawn'],
+body[data-fs-theme='dawn'] {
+  /* ── 应用色（覆盖 global.css 的 --fs-*） ── */
+  --fs-settings-canvas: #f6f1ea;
+  --fs-settings-surface: #fdfaf6;
+  --fs-secondary-text: #6b6259;
+  --fs-line: #e6dccf;
+  --fs-field-line: #d6c9b8;
+  --fs-accent-text: #8f3f22;
+  --fs-accent-fill: #c8613a;
+  --fs-on-accent: #171313;
+  --fs-accent-wash: #f7e7dd;
+  --fs-accent-line: #eec9b4;
+  --fs-focus: #c8613a;
+  /* 派生品牌 token 必须在主题块里重新声明：global.css 在 :root 上把
+     --fs-brand-ink 写成 var(--fs-accent-fill)，CSS 变量在定义处求值一次后继承，
+     只改 body 上的 --fs-accent-fill 不会让 :root 的派生值跟着变。 */
+  --fs-brand-ink: #994524;
+  --fs-brand: #c8613a;
+  --fs-brand-soft: #f7e7dd;
+  --fs-switch-off: #b5aa9c;
+  --fs-chat-ink: #4c6846;
+  --fs-chat-wash: #e6ede2;
+  --fs-chart-extra-ink: #65567e;
+  --fs-chart-extra-wash: #eee8f3;
+  --fs-selection-bg: #e8c1a5;
+  --fs-toast-link: #ffceb1;
+  --fs-rank-1-bg: #fdf1e7;
+  --fs-rank-1-fg: #9a4a10;
+  --fs-rank-2-bg: #f7e7dd;
+  --fs-rank-2-fg: #8f3f22;
+  --fs-rank-3-bg: #e6ede2;
+  --fs-rank-3-fg: #3f6b4a;
+
+  /* ── 悬浮件（顶栏钮、标题胶囊、输入胶囊） ── */
+  --fs-glass-bg: rgba(253, 250, 246, 0.88);
+  --fs-glass-bg-strong: rgba(253, 250, 246, 0.94);
+  --fs-glass-border: rgba(120, 96, 72, 0.12);
+  --fs-glass-shadow: 0 10px 30px rgba(96, 108, 160, 0.1);
+  --fs-floating-surface: rgba(253, 250, 246, 0.92);
+  --fs-floating-border: rgba(120, 96, 72, 0.12);
+  --fs-floating-shadow: 0 4px 18px rgba(96, 108, 160, 0.1);
+  --fs-composer-surface: rgba(253, 250, 246, 0.96);
+
+  /* ── 语义色（覆盖 theme.css 的 --dsw-alias-* / --dsw-specific-*） ── */
+  --dsw-alias-bg-base: #f6f1ea;
+  --dsw-alias-bg-layer-2: #fdfaf6;
+  --dsw-alias-bg-layer-3: #fdfaf6;
+  --dsw-alias-bg-skeleton: rgba(96, 108, 160, 0.08);
+  --dsw-alias-border-l1: rgba(120, 96, 72, 0.06);
+  --dsw-alias-border-l2: rgba(120, 96, 72, 0.12);
+  --dsw-alias-border-l3: rgba(120, 96, 72, 0.16);
+  --dsw-alias-border-l2-darkmode-thin: rgba(120, 96, 72, 0.12);
+  --dsw-alias-brand-primary: #c8613a;
+  --dsw-alias-brand-primary-invert: #c8613a;
+  --dsw-alias-brand-text: #8f3f22;
+  --dsw-alias-button-primary-fill: #a74828;
+  --dsw-alias-button-primary-hover: #b5532f;
+  --dsw-alias-button-contrast-fill: #6b6259;
+  --dsw-alias-button-elevated-fill: #fdfaf6;
+  --dsw-alias-button-ghost-active-border: #eec9b4;
+  --dsw-alias-button-ghost-active-fill: #f7e7dd;
+  --dsw-alias-button-ghost-active-hover: #f0dccd;
+  --dsw-alias-interactive-bg-active: rgba(120, 96, 72, 0.14);
+  --dsw-alias-interactive-bg-hover: rgba(120, 96, 72, 0.07);
+  --dsw-alias-interactive-bg-hover-accent: rgba(200, 97, 58, 0.12);
+  --dsw-alias-interactive-bg-hover-danger: rgba(192, 69, 58, 0.06);
+  /* 三级文字实测在底色上 3.48:1（≥3，仅用于图标与大字），正文用 primary / secondary */
+  --dsw-alias-label-primary: #2b2622;
+  --dsw-alias-label-secondary: #6b6259;
+  --dsw-alias-label-tertiary: #72665c;
+  --dsw-alias-label-caption: #72665c;
+  --dsw-alias-label-dimmed: #e6dccf;
+  --dsw-alias-label-primary-foreground: #fdfaf6;
+  --dsw-alias-label-primary-inverted: #fdfaf6;
+  --dsw-alias-markdown-citation: #efe8de;
+  --dsw-alias-markdown-code-block: #fdfaf6;
+  --dsw-alias-markdown-code-block-banner: #f6f1ea;
+  --dsw-alias-markdown-inline-code: #efe8de;
+  --dsw-alias-markdown-placeholder: #efe8de;
+  --dsw-alias-markdown-tag: #efe8de;
+  --dsw-alias-state-error-primary: #c0453a;
+  --dsw-alias-state-error-secondary: #c0453a;
+  --dsw-alias-toast-bg: #4a423b;
+  --dsw-alias-tooltip-bg: #4a423b;
+  --dsw-specific-bubble: #f0e4d6;
+  --dsw-specific-input-major: #fdfaf6;
+  --dsw-specific-login-input: #f6f1ea;
+  --dsw-specific-menu: #fdfaf6;
+  --dsw-specific-selector: #efe8de;
+  --dsw-specific-sidebar-fill: #efe8de;
+  --dsw-specific-sidebar-nav-item-active-accent: #f7e7dd;
+  --dsw-specific-sidebar-nav-item-hover: #e6dccf;
+
+  /* ── 阴影：冷色蓝紫，与暖底互补 ── */
+  --fs-shadow-tint: 96, 108, 160;
+  --fs-shadow-soft: 0 2px 6px rgba(var(--fs-shadow-tint), 0.06), 0 8px 20px rgba(var(--fs-shadow-tint), 0.08);
+  --fs-shadow-float: 0 4px 12px rgba(var(--fs-shadow-tint), 0.08), 0 16px 36px rgba(var(--fs-shadow-tint), 0.1);
+  --fs-shadow-press: 0 1px 2px rgba(var(--fs-shadow-tint), 0.1);
+
+  /* ── 形状语言：鹅卵石（四角半径不同，像手捏的黏土） ── */
+  --fs-shape-btn: 16px 20px 14px 22px;
+  --fs-shape-card: 26px 22px 28px 20px;
+  --fs-shape-chip: 18px 20px 16px 22px;
+  --fs-shape-input: 26px 24px 28px 22px;
+  /* 气泡保留「指向说话人」的小角（右下 / 左下），其余三角跟随主题形状 */
+  --fs-shape-bubble-user: 22px 22px 6px 18px;
+  --fs-shape-bubble-ai: 20px 24px 22px 6px;
+
+  /* ── 黏土压感：底部内阴影模拟厚度，按下时下沉 ── */
+  --fs-btn-depth: inset 0 -3px 0 rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --fs-btn-press-y: 2px;
+
+  /* ── 浮岛插画配色 ── */
+  --fs-isle-sky-1: #fdf8f0;
+  --fs-isle-sky-2: #f4ead9;
+  --fs-isle-sky-3: #eadcc6;
+  --fs-isle-far: #e3e9d6;
+  --fs-isle-mid: #cddcbf;
+  --fs-isle-near: #aecaa6;
+  --fs-isle-near-2: #9bbd94;
+  --fs-isle-soil-1: #d2b08e;
+  --fs-isle-soil-2: #bd9873;
+  --fs-isle-soil-3: #a8825f;
+  --fs-isle-rock-1: #c4bcb0;
+  --fs-isle-rock-2: #ada598;
+  --fs-isle-rock-3: #968e82;
+  --fs-isle-water-1: #a8d4de;
+  --fs-isle-water-2: #84bccb;
+  --fs-isle-water-3: #6aa5b6;
+  --fs-isle-house-1: #fbf4ea;
+  --fs-isle-house-2: #e9dfd1;
+  --fs-isle-roof-1: #d26b43;
+  --fs-isle-roof-2: #b5532f;
+  --fs-isle-door: #7a5540;
+  --fs-isle-tree-1: #8aab7d;
+  --fs-isle-tree-2: #6f9370;
+  --fs-isle-tree-3: #587a5c;
+  --fs-isle-trunk: #86634b;
+  --fs-isle-cloud: #ffffff;
+  --fs-isle-cloud-op: 0.92;
+  --fs-isle-window: #ffe0a8;
+  --fs-isle-window-glow: 0;
+  --fs-isle-sun: #f9cf96;
+  --fs-isle-sun-2: #f5b871;
+  --fs-isle-sun-op: 1;
+  --fs-isle-moon: none;
+  --fs-isle-firefly: none;
+  --fs-isle-shadow: 96, 108, 160;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   晨雾陶土 · 深色变体
+   必须单独声明：body[data-fs-theme='dawn'] 与 body[data-ds-dark-theme] 特异性相同，
+   本文件后加载会覆盖 theme.css 的深色规则，不补这一块 dawn 的深色模式就失效了。
+   保持陶土橙主色，底色换成暖调暗色（不是纯黑），阴影改用更深的冷色。
+   ═══════════════════════════════════════════════════════════════════ */
+:root[data-fs-theme='dawn'][data-fs-startup-theme='dark'],
+body[data-fs-theme='dawn'][data-ds-dark-theme='dark'] {
+  --fs-settings-canvas: #1f1b18;
+  --fs-settings-surface: #282320;
+  --fs-secondary-text: #b3a698;
+  --fs-line: #3a332e;
+  --fs-field-line: #4d443d;
+  --fs-accent-text: #f0a584;
+  --fs-accent-fill: #d9744a;
+  --fs-on-accent: #201712;
+  --fs-accent-wash: #33241d;
+  --fs-accent-line: #5a3a2c;
+  --fs-focus: #e8895f;
+  --fs-switch-off: #626b79;
+  --fs-chat-ink: #8fae7c;
+  --fs-chat-wash: #26301f;
+  --fs-chart-extra-ink: #c5accf;
+  --fs-chart-extra-wash: #352a3d;
+  --fs-selection-bg: #694631;
+  --fs-toast-link: #ffceb1;
+  --fs-rank-1-bg: #3a2a17;
+  --fs-rank-1-fg: #f0b078;
+  --fs-rank-2-bg: #33241d;
+  --fs-rank-2-fg: #f0a584;
+  --fs-rank-3-bg: #26301f;
+  --fs-rank-3-fg: #8fae7c;
+  --fs-brand-ink: #d9744a;
+  --fs-brand: #d9744a;
+  --fs-brand-soft: #33241d;
+
+  --fs-glass-bg: rgba(40, 35, 32, 0.88);
+  --fs-glass-bg-strong: rgba(40, 35, 32, 0.94);
+  --fs-glass-border: rgba(240, 165, 132, 0.12);
+  --fs-glass-shadow: 0 10px 30px rgba(8, 6, 4, 0.44);
+  --fs-floating-surface: rgba(40, 35, 32, 0.9);
+  --fs-floating-border: rgba(240, 165, 132, 0.12);
+  --fs-floating-shadow: 0 4px 18px rgba(8, 6, 4, 0.4);
+  --fs-composer-surface: rgba(44, 40, 37, 0.94);
+
+  --dsw-alias-bg-base: #1f1b18;
+  --dsw-alias-bg-layer-2: #282320;
+  --dsw-alias-bg-layer-3: #302a26;
+  --dsw-alias-bg-skeleton: rgba(240, 165, 132, 0.08);
+  --dsw-alias-border-l1: rgba(240, 165, 132, 0.06);
+  --dsw-alias-border-l2: rgba(240, 165, 132, 0.12);
+  --dsw-alias-border-l3: rgba(240, 165, 132, 0.16);
+  --dsw-alias-border-l2-darkmode-thin: rgba(240, 165, 132, 0.06);
+  --dsw-alias-brand-primary: #d9744a;
+  --dsw-alias-brand-primary-invert: #fdfaf6;
+  --dsw-alias-brand-text: #f0a584;
+  --dsw-alias-button-primary-fill: #d9744a;
+  --dsw-alias-button-primary-hover: #e8895f;
+  --dsw-alias-button-contrast-fill: #f3ebe2;
+  --dsw-alias-button-elevated-fill: #302a26;
+  --dsw-alias-button-ghost-active-border: #5a3a2c;
+  --dsw-alias-button-ghost-active-fill: #33241d;
+  --dsw-alias-button-ghost-active-hover: #3d2b22;
+  --dsw-alias-interactive-bg-active: rgba(240, 165, 132, 0.16);
+  --dsw-alias-interactive-bg-hover: rgba(240, 165, 132, 0.08);
+  --dsw-alias-interactive-bg-hover-accent: rgba(217, 116, 74, 0.2);
+  --dsw-alias-interactive-bg-hover-danger: rgba(224, 106, 92, 0.15);
+  --dsw-alias-label-primary: #f3ebe2;
+  --dsw-alias-label-secondary: #b3a698;
+  --dsw-alias-label-tertiary: #a39384;
+  --dsw-alias-label-caption: #a39384;
+  --dsw-alias-label-dimmed: #4d443d;
+  --dsw-alias-label-primary-foreground: #201712;
+  --dsw-alias-label-primary-inverted: #1f1b18;
+  --dsw-alias-markdown-citation: #302a26;
+  --dsw-alias-markdown-code-block: #282320;
+  --dsw-alias-markdown-code-block-banner: #1f1b18;
+  --dsw-alias-markdown-inline-code: #302a26;
+  --dsw-alias-markdown-placeholder: #282320;
+  --dsw-alias-markdown-tag: #302a26;
+  --dsw-alias-state-error-primary: #e06a5c;
+  --dsw-alias-state-error-secondary: #e06a5c;
+  --dsw-alias-toast-bg: #3a332e;
+  --dsw-alias-tooltip-bg: #3a332e;
+  --dsw-specific-bubble: #33291f;
+  --dsw-specific-input-major: #282320;
+  --dsw-specific-login-input: #1f1b18;
+  --dsw-specific-menu: #302a26;
+  --dsw-specific-selector: #302a26;
+  --dsw-specific-sidebar-fill: #181512;
+  --dsw-specific-sidebar-nav-item-active-accent: #33241d;
+  --dsw-specific-sidebar-nav-item-hover: #282320;
+
+  --fs-shadow-tint: 8, 6, 4;
+  --fs-shadow-soft: 0 2px 6px rgba(var(--fs-shadow-tint), 0.3), 0 8px 20px rgba(var(--fs-shadow-tint), 0.36);
+  --fs-shadow-float: 0 4px 12px rgba(var(--fs-shadow-tint), 0.36), 0 16px 36px rgba(var(--fs-shadow-tint), 0.44);
+  --fs-shadow-press: 0 1px 2px rgba(var(--fs-shadow-tint), 0.5);
+
+  --fs-btn-depth: inset 0 -3px 0 rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+
+  /* 浮岛：深色下太阳变月亮，窗户发光 */  --fs-isle-sky-1: #1a1714;
+  --fs-isle-sky-2: #241f1b;
+  --fs-isle-sky-3: #2e2722;
+  --fs-isle-far: #2a2622;
+  --fs-isle-mid: #2f2a25;
+  --fs-isle-near: #38332c;
+  --fs-isle-near-2: #2f2a24;
+  --fs-isle-soil-1: #4a3a2e;
+  --fs-isle-soil-2: #3d3026;
+  --fs-isle-soil-3: #32271f;
+  --fs-isle-rock-1: #403a34;
+  --fs-isle-rock-2: #35302a;
+  --fs-isle-rock-3: #2a2621;
+  --fs-isle-water-1: #4a6a70;
+  --fs-isle-water-2: #3c565c;
+  --fs-isle-water-3: #30454a;
+  --fs-isle-house-1: #3a332d;
+  --fs-isle-house-2: #2f2924;
+  --fs-isle-roof-1: #a8532f;
+  --fs-isle-roof-2: #8a4225;
+  --fs-isle-door: #1f1b18;
+  --fs-isle-tree-1: #4a5a44;
+  --fs-isle-tree-2: #3d4a38;
+  --fs-isle-tree-3: #313b2d;
+  --fs-isle-trunk: #2e2620;
+  --fs-isle-cloud: #4a443d;
+  --fs-isle-cloud-op: 0.55;
+  --fs-isle-window: #ffd89a;
+  --fs-isle-window-glow: 1;
+  --fs-isle-sun: #e8e2d6;
+  --fs-isle-sun-2: #cfc8ba;
+  --fs-isle-sun-op: 0.85;
+  --fs-isle-moon: block;
+  --fs-isle-firefly: none;
+  --fs-isle-shadow: 8, 6, 4;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   暮色暖陶 —— 紫褐底 + 落日橙主色 + 发光窗户，形状是屋瓦（上尖下圆）
+   ═══════════════════════════════════════════════════════════════════ */
+:root[data-fs-theme='dusk'],
+body[data-fs-theme='dusk'][data-ds-dark-theme='dark'] {
+  --fs-settings-canvas: #2a2226;
+  --fs-settings-surface: #352b30;
+  --fs-secondary-text: #bfa999;
+  --fs-line: #463a40;
+  --fs-field-line: #57484f;
+  --fs-accent-text: #ffc9a8;
+  --fs-accent-fill: #e88a5a;
+  --fs-on-accent: #241814;
+  --fs-accent-wash: #3d2c2a;
+  --fs-accent-line: #5e3f36;
+  --fs-focus: #f09a6c;
+  --fs-brand-ink: #e88a5a;
+  --fs-brand: #e88a5a;
+  --fs-brand-soft: #3d2c2a;
+  --fs-switch-off: #626b79;
+  --fs-chat-ink: #8fae7c;
+  --fs-chat-wash: #2c3628;
+  --fs-chart-extra-ink: #d5acc6;
+  --fs-chart-extra-wash: #3c2c39;
+  --fs-selection-bg: #744737;
+  --fs-toast-link: #ffd0b0;
+  --fs-rank-1-bg: #3a2a17;
+  --fs-rank-1-fg: #f0b078;
+  --fs-rank-2-bg: #3d2c2a;
+  --fs-rank-2-fg: #ffc9a8;
+  --fs-rank-3-bg: #2c3628;
+  --fs-rank-3-fg: #8fae7c;
+
+  --fs-glass-bg: rgba(53, 43, 48, 0.88);
+  --fs-glass-bg-strong: rgba(53, 43, 48, 0.94);
+  --fs-glass-border: rgba(255, 210, 180, 0.1);
+  --fs-glass-shadow: 0 10px 30px rgba(10, 6, 12, 0.44);
+  --fs-floating-surface: rgba(53, 43, 48, 0.9);
+  --fs-floating-border: rgba(255, 210, 180, 0.12);
+  --fs-floating-shadow: 0 4px 18px rgba(10, 6, 12, 0.4);
+  --fs-composer-surface: var(--fs-settings-surface);
+
+  --dsw-alias-bg-base: #2a2226;
+  --dsw-alias-bg-layer-2: #352b30;
+  --dsw-alias-bg-layer-3: #3d3238;
+  --dsw-alias-bg-skeleton: rgba(255, 220, 200, 0.08);
+  --dsw-alias-border-l1: rgba(255, 210, 180, 0.06);
+  --dsw-alias-border-l2: rgba(255, 210, 180, 0.12);
+  --dsw-alias-border-l3: rgba(255, 210, 180, 0.16);
+  --dsw-alias-border-l2-darkmode-thin: rgba(255, 210, 180, 0.06);
+  --dsw-alias-brand-primary: #e88a5a;
+  --dsw-alias-brand-primary-invert: #fdfaf6;
+  --dsw-alias-brand-text: #ffc9a8;
+  --dsw-alias-button-primary-fill: #e88a5a;
+  --dsw-alias-button-primary-hover: #f09a6c;
+  --dsw-alias-button-contrast-fill: #f3e6da;
+  --dsw-alias-button-elevated-fill: #3d3238;
+  --dsw-alias-button-ghost-active-border: #5e3f36;
+  --dsw-alias-button-ghost-active-fill: #3d2c2a;
+  --dsw-alias-button-ghost-active-hover: #4a3431;
+  --dsw-alias-interactive-bg-active: rgba(255, 210, 180, 0.16);
+  --dsw-alias-interactive-bg-hover: rgba(255, 210, 180, 0.08);
+  --dsw-alias-interactive-bg-hover-accent: rgba(232, 138, 90, 0.2);
+  --dsw-alias-interactive-bg-hover-danger: rgba(224, 106, 92, 0.15);
+  --dsw-alias-label-primary: #f3e6da;
+  --dsw-alias-label-secondary: #bfa999;
+  --dsw-alias-label-tertiary: #ad9889;
+  --dsw-alias-label-caption: #ad9889;
+  --dsw-alias-label-dimmed: #57484f;
+  --dsw-alias-label-primary-foreground: #241814;
+  --dsw-alias-label-primary-inverted: #2a2226;
+  --dsw-alias-markdown-citation: #3d3238;
+  --dsw-alias-markdown-code-block: #352b30;
+  --dsw-alias-markdown-code-block-banner: #2a2226;
+  --dsw-alias-markdown-inline-code: #3d3238;
+  --dsw-alias-markdown-placeholder: #352b30;
+  --dsw-alias-markdown-tag: #3d3238;
+  --dsw-alias-state-error-primary: #e06a5c;
+  --dsw-alias-state-error-secondary: #e06a5c;
+  --dsw-alias-toast-bg: #4a3f45;
+  --dsw-alias-tooltip-bg: #4a3f45;
+  --dsw-specific-bubble: #46353a;
+  --dsw-specific-input-major: #352b30;
+  --dsw-specific-login-input: #2a2226;
+  --dsw-specific-menu: #3d3238;
+  --dsw-specific-selector: #3d3238;
+  --dsw-specific-sidebar-fill: #211b1e;
+  --dsw-specific-sidebar-nav-item-active-accent: #3d2c2a;
+  --dsw-specific-sidebar-nav-item-hover: #352b30;
+
+  --fs-shadow-tint: 10, 6, 12;
+  --fs-shadow-soft: 0 2px 6px rgba(var(--fs-shadow-tint), 0.3), 0 8px 20px rgba(var(--fs-shadow-tint), 0.36);
+  --fs-shadow-float: 0 4px 12px rgba(var(--fs-shadow-tint), 0.36), 0 16px 36px rgba(var(--fs-shadow-tint), 0.44);
+  --fs-shadow-press: 0 1px 2px rgba(var(--fs-shadow-tint), 0.5);
+
+  /* 形状：屋瓦 —— 上方两角尖，下方两角圆 */
+  --fs-shape-btn: 8px 8px 24px 24px;
+  --fs-shape-card: 12px 12px 28px 28px;
+  --fs-shape-chip: 8px 8px 18px 18px;
+  --fs-shape-input: 10px 10px 28px 28px;
+  --fs-shape-bubble-user: 8px 22px 6px 24px;
+  --fs-shape-bubble-ai: 24px 8px 24px 6px;
+
+  --fs-btn-depth: inset 0 -3px 0 rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --fs-btn-press-y: 2px;
+  --fs-glow: 0 0 24px rgba(232, 138, 90, 0.18);
+
+  --fs-isle-sky-1: #33283a;
+  --fs-isle-sky-2: #4a3140;
+  --fs-isle-sky-3: #6e3f3a;
+  --fs-isle-far: #4d3b4a;
+  --fs-isle-mid: #433446;
+  --fs-isle-near: #3a3a44;
+  --fs-isle-near-2: #30323c;
+  --fs-isle-soil-1: #7a5444;
+  --fs-isle-soil-2: #654536;
+  --fs-isle-soil-3: #52372c;
+  --fs-isle-rock-1: #5e5058;
+  --fs-isle-rock-2: #4e424a;
+  --fs-isle-rock-3: #3e343c;
+  --fs-isle-water-1: #a87a8a;
+  --fs-isle-water-2: #8a6078;
+  --fs-isle-water-3: #6e4c66;
+  --fs-isle-house-1: #54434e;
+  --fs-isle-house-2: #443640;
+  --fs-isle-roof-1: #c05f3e;
+  --fs-isle-roof-2: #9e4a30;
+  --fs-isle-door: #2e2228;
+  --fs-isle-tree-1: #52604f;
+  --fs-isle-tree-2: #434f44;
+  --fs-isle-tree-3: #364038;
+  --fs-isle-trunk: #3e2c28;
+  --fs-isle-cloud: #8a6f7e;
+  --fs-isle-cloud-op: 0.62;
+  --fs-isle-window: #ffd08a;
+  --fs-isle-window-glow: 1;
+  --fs-isle-sun: #f79a5c;
+  --fs-isle-sun-2: #e8703c;
+  --fs-isle-sun-op: 0.95;
+  --fs-isle-moon: none;
+  --fs-isle-firefly: none;
+  --fs-isle-shadow: 10, 6, 12;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   萤夜苔绿 —— 深苔绿底（非纯黑）+ 萤火黄绿主色，形状是叶形（对角圆角）
+   ═══════════════════════════════════════════════════════════════════ */
+:root[data-fs-theme='firefly'],
+body[data-fs-theme='firefly'][data-ds-dark-theme='dark'] {
+  --fs-settings-canvas: #131a17;
+  --fs-settings-surface: #1a2420;
+  --fs-secondary-text: #9fb3a6;
+  --fs-line: #26332d;
+  --fs-field-line: #33443c;
+  --fs-accent-text: #e9e5a0;
+  --fs-accent-fill: #d9d36a;
+  --fs-on-accent: #131a17;
+  --fs-accent-wash: #232b1e;
+  --fs-accent-line: #3a452a;
+  --fs-focus: #e6e17c;
+  --fs-brand-ink: #d9d36a;
+  --fs-brand: #d9d36a;
+  --fs-brand-soft: #232b1e;
+  --fs-switch-off: #626b79;
+  --fs-chat-ink: #6fae9a;
+  --fs-chat-wash: #1a2a26;
+  --fs-chart-extra-ink: #acbedb;
+  --fs-chart-extra-wash: #252d39;
+  --fs-selection-bg: #515931;
+  --fs-toast-link: #e9e5a0;
+  --fs-rank-1-bg: #3a2a17;
+  --fs-rank-1-fg: #f0b078;
+  --fs-rank-2-bg: #232b1e;
+  --fs-rank-2-fg: #e9e5a0;
+  --fs-rank-3-bg: #1a2a26;
+  --fs-rank-3-fg: #6fae9a;
+
+  --fs-glass-bg: rgba(26, 36, 32, 0.88);
+  --fs-glass-bg-strong: rgba(26, 36, 32, 0.94);
+  --fs-glass-border: rgba(217, 211, 106, 0.12);
+  --fs-glass-shadow: 0 10px 30px rgba(4, 10, 8, 0.5);
+  --fs-floating-surface: rgba(26, 36, 32, 0.9);
+  --fs-floating-border: rgba(217, 211, 106, 0.14);
+  --fs-floating-shadow: 0 4px 18px rgba(4, 10, 8, 0.46);
+  --fs-composer-surface: var(--fs-settings-surface);
+
+  --dsw-alias-bg-base: #131a17;
+  --dsw-alias-bg-layer-2: #1a2420;
+  --dsw-alias-bg-layer-3: #212d28;
+  --dsw-alias-bg-skeleton: rgba(217, 211, 106, 0.07);
+  --dsw-alias-border-l1: rgba(217, 211, 106, 0.06);
+  --dsw-alias-border-l2: rgba(217, 211, 106, 0.12);
+  --dsw-alias-border-l3: rgba(217, 211, 106, 0.16);
+  --dsw-alias-border-l2-darkmode-thin: rgba(217, 211, 106, 0.06);
+  --dsw-alias-brand-primary: #d9d36a;
+  --dsw-alias-brand-primary-invert: #fdfaf6;
+  --dsw-alias-brand-text: #e9e5a0;
+  --dsw-alias-button-primary-fill: #d9d36a;
+  --dsw-alias-button-primary-hover: #e6e17c;
+  --dsw-alias-button-contrast-fill: #e4efe6;
+  --dsw-alias-button-elevated-fill: #212d28;
+  --dsw-alias-button-ghost-active-border: #3a452a;
+  --dsw-alias-button-ghost-active-fill: #232b1e;
+  --dsw-alias-button-ghost-active-hover: #2c3524;
+  --dsw-alias-interactive-bg-active: rgba(217, 211, 106, 0.16);
+  --dsw-alias-interactive-bg-hover: rgba(217, 211, 106, 0.08);
+  --dsw-alias-interactive-bg-hover-accent: rgba(217, 211, 106, 0.18);
+  --dsw-alias-interactive-bg-hover-danger: rgba(217, 112, 94, 0.15);
+  --dsw-alias-label-primary: #e4efe6;
+  --dsw-alias-label-secondary: #9fb3a6;
+  --dsw-alias-label-tertiary: #92a598;
+  --dsw-alias-label-caption: #92a598;
+  --dsw-alias-label-dimmed: #33443c;
+  --dsw-alias-label-primary-foreground: #131a17;
+  --dsw-alias-label-primary-inverted: #1a2420;
+  --dsw-alias-markdown-citation: #212d28;
+  --dsw-alias-markdown-code-block: #1a2420;
+  --dsw-alias-markdown-code-block-banner: #131a17;
+  --dsw-alias-markdown-inline-code: #212d28;
+  --dsw-alias-markdown-placeholder: #1a2420;
+  --dsw-alias-markdown-tag: #212d28;
+  --dsw-alias-state-error-primary: #d9705e;
+  --dsw-alias-state-error-secondary: #d9705e;
+  --dsw-alias-toast-bg: #2a3833;
+  --dsw-alias-tooltip-bg: #2a3833;
+  --dsw-specific-bubble: #212d27;
+  --dsw-specific-input-major: #1a2420;
+  --dsw-specific-login-input: #131a17;
+  --dsw-specific-menu: #212d28;
+  --dsw-specific-selector: #212d28;
+  --dsw-specific-sidebar-fill: #0e1411;
+  --dsw-specific-sidebar-nav-item-active-accent: #232b1e;
+  --dsw-specific-sidebar-nav-item-hover: #1a2420;
+
+  --fs-shadow-tint: 4, 10, 8;
+  --fs-shadow-soft: 0 2px 6px rgba(var(--fs-shadow-tint), 0.4), 0 8px 20px rgba(var(--fs-shadow-tint), 0.46);
+  --fs-shadow-float: 0 4px 12px rgba(var(--fs-shadow-tint), 0.46), 0 16px 36px rgba(var(--fs-shadow-tint), 0.54);
+  --fs-shadow-press: 0 1px 2px rgba(var(--fs-shadow-tint), 0.6);
+
+  /* 形状：叶形 —— 对角圆角（26px / 8px），像叶片或水滴 */
+  --fs-shape-btn: 26px 8px 26px 8px;
+  --fs-shape-card: 30px 10px 30px 10px;
+  --fs-shape-chip: 20px 6px 20px 6px;
+  --fs-shape-input: 28px 10px 28px 10px;
+  --fs-shape-bubble-user: 26px 24px 6px 8px;
+  --fs-shape-bubble-ai: 8px 26px 26px 6px;
+
+  --fs-btn-depth: inset 0 -3px 0 rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --fs-btn-press-y: 2px;
+  --fs-glow: 0 0 22px rgba(217, 211, 106, 0.22);
+
+  --fs-isle-sky-1: #131c1a;
+  --fs-isle-sky-2: #1b2824;
+  --fs-isle-sky-3: #22322c;
+  --fs-isle-far: #1e2c26;
+  --fs-isle-mid: #24342c;
+  --fs-isle-near: #2b3f34;
+  --fs-isle-near-2: #24372d;
+  --fs-isle-soil-1: #33443a;
+  --fs-isle-soil-2: #2a382f;
+  --fs-isle-soil-3: #222d26;
+  --fs-isle-rock-1: #35443e;
+  --fs-isle-rock-2: #2b3832;
+  --fs-isle-rock-3: #222c27;
+  --fs-isle-water-1: #35605c;
+  --fs-isle-water-2: #2a4e4c;
+  --fs-isle-water-3: #213e3d;
+  --fs-isle-house-1: #2c3d33;
+  --fs-isle-house-2: #233128;
+  --fs-isle-roof-1: #385444;
+  --fs-isle-roof-2: #2c4437;
+  --fs-isle-door: #18221d;
+  --fs-isle-tree-1: #3a5a48;
+  --fs-isle-tree-2: #2e4a3b;
+  --fs-isle-tree-3: #243a2f;
+  --fs-isle-trunk: #222e26;
+  --fs-isle-cloud: #4a5e54;
+  --fs-isle-cloud-op: 0.6;
+  --fs-isle-window: #e4e07a;
+  --fs-isle-window-glow: 1;
+  --fs-isle-sun: #eaf2ea;
+  --fs-isle-sun-2: #cfdccc;
+  --fs-isle-sun-op: 0.9;
+  --fs-isle-moon: block;
+  --fs-isle-firefly: block;
+  --fs-isle-shadow: 4, 10, 8;
+}

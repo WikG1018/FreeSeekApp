@@ -11,16 +11,20 @@ import {
   setFontScale,
   setAutoCompress,
   setComposerEnter,
+  setFsTheme,
   setLocale,
   setShowModelSwitcher,
   setShowReasoningPicker,
   setShowUsage,
+  setShowWelcomeIsle,
   setStartupPage,
   setThemePreference,
   setTtsVoice,
   setUseSystemFont,
   setRoleVoice,
   useSettings,
+  usesDarkPalette,
+  type FsTheme,
   type ThemePreference,
 } from '../../services/settings.js'
 import { MIMO_PRESET_VOICES } from '../../services/speech/roleMarkers.js'
@@ -31,13 +35,12 @@ import { IconCheckOutline16 } from '../base/icons.js'
 import { Select } from '../base/Select.js'
 import { Row, Section, SwitchRow } from './SettingsRows.js'
 import { SettingsDisclosure } from './SettingsDisclosure.js'
+import { themeModeLabels, themeStyleLabels } from './appearanceOptions.js'
+import { ThemeSwatch } from './ThemeSwatch.js'
 import styles from './Settings.module.css'
 
-const themeChoices: { value: ThemePreference; label: TranslationKey }[] = [
-  { value: 'system', label: 'themeSystem' },
-  { value: 'light', label: 'themeLight' },
-  { value: 'dark', label: 'themeDark' },
-]
+const themeModes = Object.keys(themeModeLabels) as ThemePreference[]
+const themeStyles = Object.keys(themeStyleLabels) as FsTheme[]
 const fontChoices: { value: number; label: TranslationKey }[] = [
   { value: 0.9, label: 'fontSmall' },
   { value: 1, label: 'fontDefault' },
@@ -47,41 +50,68 @@ const fontChoices: { value: number; label: TranslationKey }[] = [
 
 export const AppearancePage = () => {
   const t = useTranslate()
-  const { themePreference, fontScale, locale, useSystemFont } = useSettings()
+  const { themePreference, fsTheme, fontScale, locale, useSystemFont, showWelcomeIsle } =
+    useSettings()
   const [fontSaveFailed, setFontSaveFailed] = useState(false)
   const name = useId()
-  // iPhone / iPad 默认系统字体；用户切回 MiSans 时提示一下流量代价。
-  const appleMobile =
-    /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  const [themeSaveFailed, setThemeSaveFailed] = useState(false)
+  const darkModeLocked = usesDarkPalette(fsTheme)
   return (
     <>
       <Section title={t('avatarMenuSettingsDialogThemeItemLabel')}>
-        <div
-          className={styles.themeChoices}
-          role="radiogroup"
-          aria-label={t('avatarMenuSettingsDialogThemeItemLabel')}
-        >
-          {themeChoices.map((option) => (
-            <label
-              key={option.value}
-              className={styles.themeChoice}
-              data-selected={themePreference === option.value}
-            >
-              <input
-                type="radio"
-                name={name + '-theme'}
-                checked={themePreference === option.value}
-                onChange={() => setThemePreference(option.value)}
-              />
-              <span className={styles.themeSwatch} data-theme={option.value} aria-hidden>
-                <i />
-                <i />
-              </span>
-              <span>{t(option.label)}</span>
-            </label>
-          ))}
-        </div>
+        <Select
+          ariaLabel={t('settingsThemeStyle')}
+          value={fsTheme}
+          settingRow="value"
+          compactMenu
+          options={themeStyles.map((value) => ({
+            value,
+            label: t(themeStyleLabels[value]),
+            swatch: <ThemeSwatch theme={value} />,
+          }))}
+          onChange={(chosen) => setThemeSaveFailed(!setFsTheme(chosen))}
+        />
+        {themeSaveFailed && (
+          <p className={styles.errorNote} role="alert">
+            {t('settingsThemeSaveFailed')}
+          </p>
+        )}
+        {darkModeLocked ? (
+          <p className={styles.themeLockedHint}>{t('themeDisabledByFsTheme')}</p>
+        ) : (
+          <div
+            className={styles.themeChoices}
+            role="radiogroup"
+            aria-label={t('avatarMenuSettingsDialogThemeItemLabel')}
+          >
+            {themeModes.map((mode) => (
+              <label
+                key={mode}
+                className={styles.themeChoice}
+                data-selected={themePreference === mode}
+              >
+                <input
+                  type="radio"
+                  name={name + '-theme'}
+                  checked={themePreference === mode}
+                  onChange={() => setThemeSaveFailed(!setThemePreference(mode))}
+                />
+                <span className={styles.themeSwatch} data-theme={mode} aria-hidden>
+                  <i />
+                  <i />
+                </span>
+                <span>{t(themeModeLabels[mode])}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        {fsTheme !== 'classic' && (
+          <SwitchRow
+            label={t('settingsWelcomeIsle')}
+            checked={showWelcomeIsle}
+            change={(enabled) => setThemeSaveFailed(!setShowWelcomeIsle(enabled))}
+          />
+        )}
       </Section>
       <Section title={t('settingsFont')}>
         <Select
@@ -89,8 +119,8 @@ export const AppearancePage = () => {
           settingRow="value"
           value={useSystemFont ? 'system' : 'misans'}
           options={[
-            { value: 'misans', label: t('settingsFontMiSans') },
             { value: 'system', label: t('settingsFontSystem') },
+            { value: 'misans', label: t('settingsFontMiSans') },
           ]}
           onChange={(font) => setFontSaveFailed(!setUseSystemFont(font === 'system'))}
         />
@@ -98,9 +128,6 @@ export const AppearancePage = () => {
           <p className={styles.errorNote} role="alert">
             {t('settingsFontSaveFailed')}
           </p>
-        )}
-        {appleMobile && !useSystemFont && (
-          <p className={styles.paragraph}>{t('settingsFontAppleDefault')}</p>
         )}
         <div className={styles.fontPreview}>{t('settingsFontPreview')}</div>
         <div className={styles.segments} role="radiogroup" aria-label={t('settingsFontSize')}>
@@ -224,8 +251,11 @@ const BackgroundNotifications = () => {
         <SwitchRow
           label={t('settingsLiveProgress')}
           prominent={false}
-          description={t(liveProgress && status?.liveProgressAllowed === false
-            ? 'settingsLiveProgressPermission' : 'settingsLiveProgressHelp')}
+          description={t(
+            liveProgress && status?.liveProgressAllowed === false
+              ? 'settingsLiveProgressPermission'
+              : 'settingsLiveProgressHelp'
+          )}
           checked={liveProgress}
           disabled={busy}
           change={saveLiveProgress}
@@ -262,7 +292,9 @@ export const ChatPreferencesPage = ({ openSpeech }: { openSpeech: () => void }) 
             { value: 'last-chat', label: t('settingsStartupLastChat') },
             { value: 'new-chat', label: t('settingsStartupNewChat') },
           ]}
-          onChange={(page) => void setStartupPage(page).then((saved) => setStartupSaveFailed(!saved))}
+          onChange={(page) =>
+            void setStartupPage(page).then((saved) => setStartupSaveFailed(!saved))
+          }
         />
         {startupSaveFailed && (
           <p className={`${styles.paragraph} ${styles.errorNote}`} role="alert">
@@ -326,7 +358,10 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
   const profile = roleVoice.enabled ? roleVoiceProfile(profiles, roleVoice) : null
   const voiceOptions = MIMO_PRESET_VOICES.map((voice) => ({
     value: voice.id,
-    label: t('settingsRoleVoicePresetOption', { name: voice.id, kind: english ? voice.enLabel : voice.label }),
+    label: t('settingsRoleVoicePresetOption', {
+      name: voice.id,
+      kind: english ? voice.enLabel : voice.label,
+    }),
     shortLabel: voice.id,
   }))
   const plainVoice = (
@@ -362,8 +397,16 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
         showSelectedDetail={false}
         value={mode}
         options={[
-          { value: 'plain', label: t('settingsPlainReadAloud'), detail: t('settingsPlainReadAloudHint') },
-          { value: 'characters', label: t('settingsRoleVoice'), detail: t('settingsRoleVoiceHint') },
+          {
+            value: 'plain',
+            label: t('settingsPlainReadAloud'),
+            detail: t('settingsPlainReadAloudHint'),
+          },
+          {
+            value: 'characters',
+            label: t('settingsRoleVoice'),
+            detail: t('settingsRoleVoiceHint'),
+          },
         ]}
         onChange={(next) => {
           if (next === mode) {
@@ -388,9 +431,13 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
             label={t('providerSpeechTitle')}
             className={styles.readAloudService}
             target="chatSpeech"
-            value={profile
-              ? roleVoice.source === 'custom' ? t('providerSpeechCustom') : profile.name
-              : t('settingsSpeechNeedsSetup')}
+            value={
+              profile
+                ? roleVoice.source === 'custom'
+                  ? t('providerSpeechCustom')
+                  : profile.name
+                : t('settingsSpeechNeedsSetup')
+            }
             description={!profile && hasDeepSeekKey ? t('settingsSpeechFallbackActive') : undefined}
             onClick={openSpeech}
           />
@@ -450,7 +497,9 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
             {hasDeepSeekKey && plainVoice}
           </SettingsDisclosure>
         </>
-      ) : plainVoice}
+      ) : (
+        plainVoice
+      )}
     </Section>
   )
 }

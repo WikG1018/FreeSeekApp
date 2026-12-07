@@ -151,6 +151,27 @@ public class DiagnosticSharePlugin extends Plugin {
         return new ArrayList<>(selected.values());
     }
 
+    @PluginMethod public void shareInstalledApk(PluginCall call) {
+        android.app.Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Share activity unavailable");
+            return;
+        }
+        if (!InstalledApkProvider.isStandalone(activity)) {
+            call.reject("A split installation requires multiple APKs", "SPLIT_INSTALL");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                ShareFiles.launchChooser(activity,
+                    ShareFiles.intent(InstalledApkProvider.uri(activity), InstalledApkProvider.MIME));
+                resolveLaunch(call);
+            } catch (RuntimeException error) {
+                call.reject("Cannot open installer share sheet", error);
+            }
+        });
+    }
+
     @PluginMethod public void shareText(PluginCall call) {
         String text = call.getString("text", "");
         if (text == null || text.isEmpty() || text.length() > MAX_SHARE_TEXT_CHARS) {

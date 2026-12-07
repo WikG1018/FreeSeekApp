@@ -17,7 +17,10 @@ const Native = registerPlugin<{
   galleryAvailable(): Promise<{ available: boolean }>
   saveImagesToGallery(options: { ids: string[] }): Promise<{ saved: boolean }>
   shareText(options: { text: string }): Promise<{ launched: boolean }>
+  shareInstalledApk(): Promise<{ launched: boolean }>
 }>('DiagnosticShare')
+
+export const shareInstalledApk = () => Native.shareInstalledApk()
 
 const writeShareBlob = async (id: string, blob: Blob, onChunk: (bytes: number) => void) => {
   for (let start = 0; start < blob.size; start += 256 * 1024) {

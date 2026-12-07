@@ -43,7 +43,7 @@
   max-width: calc((100vw - 32px - var(--fs-safe-left) - var(--fs-safe-right)) / var(--fs-overlay-scale));
   max-height: calc((var(--fs-viewport-height) - var(--fs-safe-top) - var(--fs-safe-bottom) - 24px) / var(--fs-overlay-scale));
   padding: 20px 22px;
-  border-radius: 20px;
+  border-radius: var(--fs-shape-card, 20px);
   outline: none;
   background: var(--fs-settings-surface);
   color: var(--dsw-alias-label-primary);
@@ -119,7 +119,7 @@
     max-width: 400px;
     max-height: calc((var(--fs-viewport-height) - var(--fs-safe-top) - var(--fs-safe-bottom) - 32px) / var(--fs-overlay-scale));
     padding: 20px 22px;
-    border-radius: 20px;
+    border-radius: var(--fs-shape-card, 20px);
   }
 }
 @media (prefers-reduced-motion: reduce) {

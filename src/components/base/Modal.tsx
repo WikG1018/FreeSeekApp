@@ -10,6 +10,7 @@ import styles from './Modal.module.css'
 
 /** 当前打开的弹窗，后打开的在末尾；叠放时 Esc 只关闭最上层，原生返回键同理 */
 const openModals: (() => void)[] = []
+export const modalClosedEvent = 'freeseek:modal-closed'
 
 /** 是否有弹窗打开（Android 返回键优先关闭弹窗） */
 export const hasOpenModal = (): boolean => openModals.length > 0
@@ -45,6 +46,7 @@ export const useModalStack = (close: () => void, open = true) => {
     return () => {
       openModals.splice(openModals.indexOf(dismiss), 1)
       document.removeEventListener('keydown', onEscape)
+      window.dispatchEvent(new Event(modalClosedEvent))
     }
   }, [isTop, open])
   return isTop

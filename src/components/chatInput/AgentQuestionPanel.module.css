@@ -105,7 +105,7 @@
   border: 1px solid var(--fs-field-line);
   box-sizing: border-box;
   border-radius: 50%;
-  color: white;
+  color: var(--fs-on-accent, white);
 }
 
 .check svg {
@@ -186,7 +186,7 @@
 .submit {
   min-height: 36px;
   margin-inline-start: auto;
-  color: white;
+  color: var(--fs-on-accent, white);
   background: var(--fs-accent-fill);
 }
 

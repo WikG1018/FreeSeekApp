@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from 'react'
-import { useSettings, type ThemePreference } from '../services/settings.js'
+import {
+  useSettings,
+  usesDarkPalette,
+  type FsTheme,
+  type ThemePreference,
+} from '../services/settings.js'
 import { listenMediaQuery } from '../utils/mediaQuery.js'
 
 export type Theme = 'light' | 'dark'
@@ -12,27 +17,46 @@ const subscribeOsTheme = (listener: () => void) => {
 
 const getOsTheme = (): Theme => (query.matches ? 'dark' : 'light')
 
-const resolveTheme = (preference: ThemePreference, osTheme: Theme): Theme =>
-  preference === 'system' ? osTheme : preference
+const resolveTheme = (style: FsTheme, preference: ThemePreference, osTheme: Theme): Theme => {
+  if (usesDarkPalette(style)) {
+    return 'dark'
+  }
+  return preference === 'system' ? osTheme : preference
+}
 
-/** 当前实际生效的深浅色：手动选择优先，「跟随系统」时取系统设置 */
+/**
+ * 当前实际生效的深浅色：手动选择优先，「跟随系统」时取系统设置。
+ * 暮色暖陶 / 萤夜苔绿自带暗色配色，不参与深浅切换，固定按 dark 处理（供 colorScheme 使用）。
+ */
 export const useTheme = (): Theme => {
   const preference = useSettings((state) => state.themePreference)
+  const fsTheme = useSettings((state) => state.fsTheme)
   const osTheme = useSyncExternalStore(subscribeOsTheme, getOsTheme)
-  return resolveTheme(preference, osTheme)
+  return resolveTheme(fsTheme, preference, osTheme)
 }
 
 const syncPageBackground = () => {
-  const backgroundColor = getComputedStyle(document.body).backgroundColor
+  // A transitioning backgroundColor can still describe the previous palette on this frame.
+  const backgroundColor = getComputedStyle(document.body)
+    .getPropertyValue('--dsw-alias-bg-base')
+    .trim()
+  if (!backgroundColor) {
+    return
+  }
   document.documentElement.style.backgroundColor = backgroundColor
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', backgroundColor)
 }
 
 /** 同步页面主题、根画布背景和支持 theme-color 的浏览器栏。 */
-const applyTheme = (theme: Theme) => {
+const applyTheme = (theme: Theme, fsTheme: FsTheme) => {
   const body = document.body
   // 主题切换帧禁用过渡，使页面颜色同步更新
   body.classList.add('change-theme')
+  const root = document.documentElement
+  root.setAttribute('data-fs-theme', fsTheme)
+  root.setAttribute('data-fs-startup-theme', theme)
+  root.style.colorScheme = theme
+  body.setAttribute('data-fs-theme', fsTheme)
   body.classList.toggle('dark', theme === 'dark')
   body.classList.toggle('light', theme === 'light')
   if (theme === 'dark') {
@@ -40,23 +64,21 @@ const applyTheme = (theme: Theme) => {
   } else {
     body.removeAttribute('data-ds-dark-theme')
   }
-  document.documentElement.style.colorScheme = theme
-  // 首次背景色同步在样式表加载完成后执行，适配 WebKit 的 defer 脚本执行顺序。
-  if (document.readyState === 'complete') {
-    syncPageBackground()
-  }
+  syncPageBackground()
   setTimeout(() => {
     body.classList.remove('change-theme')
   }, 0)
 }
 
-let appliedTheme: Theme | null = null
+let appliedKey: string | null = null
 
 const syncTheme = () => {
-  const theme = resolveTheme(useSettings.getState().themePreference, getOsTheme())
-  if (theme !== appliedTheme) {
-    appliedTheme = theme
-    applyTheme(theme)
+  const { themePreference, fsTheme } = useSettings.getState()
+  const theme = resolveTheme(fsTheme, themePreference, getOsTheme())
+  const key = fsTheme + ':' + theme
+  if (key !== appliedKey) {
+    appliedKey = key
+    applyTheme(theme, fsTheme)
   }
 }
 

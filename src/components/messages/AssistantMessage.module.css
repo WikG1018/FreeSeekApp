@@ -193,8 +193,8 @@
 
 .compressionPrompt {
   padding: 14px 16px 10px;
-  background: var(--fs-settings-icon-bg, rgba(74, 113, 241, 0.08));
-  border-radius: 16px;
+  background: var(--fs-accent-wash);
+  border-radius: var(--fs-shape-bubble-ai, 16px);
   color: var(--fs-secondary-text);
 }
 .compressionPrompt strong {
@@ -211,7 +211,7 @@
   font-variant-numeric: tabular-nums;
 }
 .compressionPrompt .contextActions > button:first-child {
-  color: white;
+  color: var(--fs-on-accent, white);
   background: var(--fs-accent-fill);
 }
 .contextActions .noticeAction {

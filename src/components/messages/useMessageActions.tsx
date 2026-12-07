@@ -2,18 +2,19 @@ import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { shareReplyText } from '../../services/chat/conversationShare.js'
-import { regenerateReply } from '../../services/chat/store.js'
 import type { Message } from '../../services/chat/types.js'
-import { copyText } from '../../utils/clipboard.js'
-import {
-  IconCopyOutline16,
-  IconRefreshOutline16,
-  IconShareOutline16,
-  IconTextSizeOutline16,
-} from '../base/icons.js'
+import { IconShareOutline16, IconTextSizeOutline16 } from '../base/icons.js'
 import { useOptionPanel } from '../base/OptionPanel.js'
 import panelStyles from '../base/OptionPanel.module.css'
 import { showToast } from '../base/toastState.js'
+import { useTransientPanel } from '../base/transientPanel.js'
+import {
+  firstMessageWord,
+  messageInteractive,
+  messageWordAtPoint,
+  refineAndroidWord,
+} from './messageTextSelection.js'
+import { MessageSelectionHandles } from './MessageSelectionHandles.js'
 
 type Target = {
   sessionId: string
@@ -21,19 +22,43 @@ type Target = {
   x: number
   y: number
   body: HTMLElement
+  word?: Range
   source?: HTMLElement
 }
 type Hold = { pointerId: number; x: number; y: number; timer: number }
 
-const bodyOf = (target: EventTarget | null) =>
-  target instanceof Element ? target.closest<HTMLElement>('[data-message-share-body]') : null
+const bodyOf = (target: EventTarget | null, x: number, y: number) => {
+  if (!(target instanceof Element)) {
+    return null
+  }
+  const body =
+    target.closest<HTMLElement>('[data-message-share-body]') ??
+    target
+      .closest('[data-message-select-surface]')
+      ?.querySelector<HTMLElement>('[data-message-share-body]')
+  if (body || !target.closest('[data-message-id]')) {
+    return body
+  }
+  // The blank gutter on a message row can still be next to its text. Never search a different row.
+  let closest: HTMLElement | null = null
+  let best = Infinity
+  for (const candidate of target.querySelectorAll<HTMLElement>('[data-message-share-body]')) {
+    const rect = candidate.getBoundingClientRect()
+    const dy = Math.max(0, rect.top - y, y - rect.bottom)
+    const distance = dy + Math.max(0, rect.left - x, x - rect.right)
+    if (rect.height && dy <= 20 && distance < best) {
+      closest = candidate
+      best = distance
+    }
+  }
+  return closest
+}
 
 const selectedText = () => Boolean(window.getSelection()?.toString())
 
 export const useMessageActions = (
   sessionId: string,
   messages: readonly Message[],
-  busy: boolean,
   share: (id: string, messages: readonly Message[]) => void
 ) => {
   const t = useTranslate()
@@ -41,29 +66,82 @@ export const useMessageActions = (
   const hold = useRef<Hold>()
   const menuGesture = useRef(0)
   const selectable = useRef<HTMLElement | null>(null)
+  const touchSelecting = useRef(false)
+  const [picking, setPicking] = useState<HTMLElement | null>(null)
+  const [touchBody, setTouchBody] = useState<HTMLElement | null>(null)
   const clearSelectionMode = () => {
     selectable.current?.removeAttribute('data-message-native-selection')
     selectable.current = null
+    touchSelecting.current = false
   }
+  const finishTouchSelection = useCallback(() => {
+    const selection = window.getSelection()
+    if (selectable.current?.contains(selection?.anchorNode ?? null)) {
+      selection?.removeAllRanges()
+    }
+    clearSelectionMode()
+    setTouchBody(null)
+  }, [])
 
   const panel = useOptionPanel(t('messageActions'), {
-    kind: 'actions',
+    kind: 'message-actions',
     align: 'center',
     measureKey: target,
     onClose: () => {
       if (document.activeElement === panel.anchorRef.current) {
         target?.source?.focus({ preventScroll: true })
       }
+      setTarget(undefined)
     },
   })
   const cancelHold = useCallback(() => {
     window.clearTimeout(hold.current?.timer)
     hold.current = undefined
   }, [])
+  useTransientPanel(Boolean(picking), () => setPicking(null))
   useEffect(() => {
+    if (!picking) {
+      return
+    }
+    const outside = (event: globalThis.PointerEvent) => {
+      if (
+        !(event.target instanceof Element) ||
+        !picking.contains(event.target) ||
+        event.target.closest(messageInteractive)
+      ) {
+        setPicking(null)
+      }
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setPicking(null)
+      }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape, true)
+    }
+  }, [picking])
+  useEffect(() => {
+    setPicking(null)
+    setTouchBody(null)
     const onSelection = () => {
-      if (!selectedText()) {
+      // Touch selection owns its saved range, including while the browser is scrolling.
+      if (touchSelecting.current) {
+        return
+      }
+      const selection = window.getSelection()
+      if (
+        !selection ||
+        selection.isCollapsed ||
+        !selectable.current?.contains(selection.anchorNode)
+      ) {
         clearSelectionMode()
+        setTouchBody(null)
       }
     }
     document.addEventListener('selectionchange', onSelection)
@@ -88,7 +166,16 @@ export const useMessageActions = (
       return
     }
     clearSelectionMode()
-    setTarget({ sessionId, id, x, y, body, source })
+    setPicking(null)
+    setTarget({
+      sessionId,
+      id,
+      x,
+      y,
+      body,
+      source,
+      word: source ? undefined : messageWordAtPoint(body, x, y),
+    })
     panel.show()
   }
   const openRef = useRef(open)
@@ -113,12 +200,17 @@ export const useMessageActions = (
       event.button !== 0 ||
       event.pointerType === 'mouse' ||
       !(event.target instanceof Element) ||
-      event.target.closest('button,a,input,textarea,select')
+      event.target.closest(messageInteractive)
     ) {
       return
     }
-    const body = bodyOf(event.target)
-    if (!body || body.hasAttribute('data-message-native-selection')) {
+    const body = bodyOf(event.target, event.clientX, event.clientY)
+    if (
+      !body ||
+      touchSelecting.current ||
+      body === picking ||
+      body.hasAttribute('data-message-native-selection')
+    ) {
       return
     }
     const { clientX, clientY, pointerId } = event
@@ -143,12 +235,12 @@ export const useMessageActions = (
     }
   }
   const onContextMenu = (event: MouseEvent<HTMLElement>) => {
-    const body = bodyOf(event.target)
+    const body = bodyOf(event.target, event.clientX, event.clientY)
     if (
       !body ||
       body.hasAttribute('data-message-native-selection') ||
       selectedText() ||
-      (event.target instanceof Element && event.target.closest('a,button'))
+      (event.target instanceof Element && event.target.closest(messageInteractive))
     ) {
       return
     }
@@ -158,12 +250,65 @@ export const useMessageActions = (
       open(body, event.clientX, event.clientY)
     }
   }
+  const selectWord = (body: HTMLElement, word?: Range) => {
+    const selection = window.getSelection()
+    if (!selection || !word || word.collapsed || !body.contains(word.commonAncestorContainer)) {
+      return false
+    }
+    selectable.current = body
+    body.setAttribute('data-message-native-selection', '')
+    selection.removeAllRanges()
+    selection.addRange(word)
+    if (matchMedia('(pointer: coarse)').matches) {
+      touchSelecting.current = true
+      setTouchBody(body)
+      const original = word.cloneRange()
+      void refineAndroidWord(word.cloneRange()).then((refined) => {
+        if (
+          selectable.current === body &&
+          selection.rangeCount &&
+          !selection.isCollapsed &&
+          selection.anchorNode === original.startContainer &&
+          selection.anchorOffset === original.startOffset &&
+          selection.focusNode === original.endContainer &&
+          selection.focusOffset === original.endOffset &&
+          (refined.startOffset !== original.startOffset || refined.endOffset !== original.endOffset)
+        ) {
+          selection.setBaseAndExtent(
+            refined.startContainer,
+            refined.startOffset,
+            refined.endContainer,
+            refined.endOffset
+          )
+        }
+      })
+    }
+    setPicking(null)
+    return true
+  }
+  const onPick = (event: MouseEvent<HTMLElement>) => {
+    if (
+      !picking ||
+      picking !== bodyOf(event.target, event.clientX, event.clientY) ||
+      !(event.target instanceof Element) ||
+      event.target.closest(messageInteractive) ||
+      selectedText()
+    ) {
+      return
+    }
+    selectWord(picking, messageWordAtPoint(picking, event.clientX, event.clientY))
+  }
   const message =
     panel.open && target && !stale ? messages.find(({ id }) => id === target.id) : undefined
   const shareable = Boolean(message && shareReplyText(message).trim())
   return {
+    selectedBody: selectable,
     openFromButton,
+    selectionControls: touchBody && (
+      <MessageSelectionHandles body={touchBody} onClose={finishTouchSelection} />
+    ),
     triggers: {
+      onClick: onPick,
       onPointerDown,
       onPointerMove,
       onPointerUp: cancelHold,
@@ -199,32 +344,17 @@ export const useMessageActions = (
               className={panelStyles.option}
               type="button"
               data-panel-item=""
-              onClick={() => {
-                panel.close(true)
-                void copyText(shareReplyText(message)).then((ok) =>
-                  showToast(t(ok ? 'copied' : 'copyFailed'))
-                )
-              }}
-            >
-              <IconCopyOutline16 />
-              {t('copy')}
-            </button>
-            <button
-              className={panelStyles.option}
-              type="button"
-              data-panel-item=""
-              onClick={() => {
+              onClick={(event) => {
                 panel.close(true)
                 if (!target.body.isConnected) {
                   return
                 }
-                selectable.current = target.body
-                target.body.setAttribute('data-message-native-selection', '')
-                const range = document.createRange()
-                range.selectNodeContents(target.body)
-                const selection = window.getSelection()
-                selection?.removeAllRanges()
-                selection?.addRange(range)
+                const word =
+                  target.word ?? (event.detail === 0 ? firstMessageWord(target.body) : undefined)
+                if (!selectWord(target.body, word)) {
+                  setPicking(target.body)
+                  showToast(t('messagePickWord'))
+                }
               }}
             >
               <IconTextSizeOutline16 />
@@ -248,21 +378,6 @@ export const useMessageActions = (
               <IconShareOutline16 />
               {t('shareConversation')}
             </button>
-            {message.role === 'assistant' && (
-              <button
-                className={panelStyles.option}
-                type="button"
-                data-panel-item=""
-                disabled={busy || message.stopReason === 'refusal'}
-                onClick={() => {
-                  panel.close(true)
-                  void regenerateReply(sessionId, message.id)
-                }}
-              >
-                <IconRefreshOutline16 />
-                {t('regenerate')}
-              </button>
-            )}
           </>
         )}
       </>

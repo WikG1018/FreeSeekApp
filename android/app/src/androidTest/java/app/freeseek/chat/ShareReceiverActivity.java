@@ -12,6 +12,11 @@ import java.util.zip.ZipInputStream;
 public class ShareReceiverActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if ("application/vnd.android.package-archive".equals(getIntent().getType())) {
+            receiveInstaller();
+            finish();
+            return;
+        }
         boolean matches = false;
         try {
             Uri uri = getIntent().getParcelableExtra(Intent.EXTRA_STREAM);
@@ -40,5 +45,23 @@ public class ShareReceiverActivity extends Activity {
         }
         sendBroadcast(new Intent("app.freeseek.TEST_SHARE_RECEIVED").setPackage("app.freeseek.chat").putExtra("matches", matches));
         finish();
+    }
+
+    private void receiveInstaller() {
+        Intent receipt = new Intent("app.freeseek.TEST_APK_RECEIVED").setPackage("app.freeseek.chat");
+        Uri uri = getIntent().getParcelableExtra(Intent.EXTRA_STREAM);
+        try (var cursor = getContentResolver().query(uri, null, null, null, null);
+             var input = getContentResolver().openInputStream(uri)) {
+            if (cursor == null || !cursor.moveToFirst() || input == null) throw new IOException("No APK");
+            receipt.putExtra("name", cursor.getString(cursor.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)));
+            receipt.putExtra("size", cursor.getLong(cursor.getColumnIndexOrThrow(android.provider.OpenableColumns.SIZE)));
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[65536];
+            for (int count; (count = input.read(buffer)) != -1;) digest.update(buffer, 0, count);
+            receipt.putExtra("sha256", digest.digest());
+        } catch (Exception error) {
+            receipt.putExtra("error", error.getClass().getSimpleName());
+        }
+        sendBroadcast(receipt);
     }
 }

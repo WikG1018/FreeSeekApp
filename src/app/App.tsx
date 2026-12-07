@@ -2,11 +2,12 @@ import { ContextSummaryDialog } from '../components/messages/ContextSummaryDialo
 import { ImageViewer } from '../components/messages/ImageViewer.js'
 import { useImageViewer } from '../components/messages/imageViewerState.js'
 import { Onboarding } from '../components/onboarding/Onboarding.js'
+import { ThemeIntro } from '../components/onboarding/ThemeIntro.js'
 import { RoleVoiceIntro } from '../components/onboarding/RoleVoiceIntro.js'
 import {
   initialOnboardingStep,
-  initialRoleVoiceIntro,
-  markRoleVoiceIntroHandled,
+  initialUpgradeIntro,
+  markIntroHandled,
 } from '../services/onboarding.js'
 import { isStartupVisible, startupEndedEvent } from '../services/startup.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
@@ -29,7 +30,7 @@ import {
 } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
 import { useTranslate } from '../i18n/index.js'
-import { useSettings } from '../services/settings.js'
+import { useSettings, usesDarkPalette, type FsTheme } from '../services/settings.js'
 import {
   onReminderTarget,
   reminderTarget,
@@ -56,7 +57,7 @@ import {
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
-import { closeTopModal, hasOpenModal } from '../components/base/Modal.js'
+import { closeTopModal, hasOpenModal, modalClosedEvent } from '../components/base/Modal.js'
 import { closeTransientPanel } from '../components/base/transientPanel.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { ChatModeDialog } from '../components/session/ChatModeDialog.js'
@@ -89,7 +90,7 @@ import { historyVaultAvailable, useHistoryVault } from '../services/chat/history
 const FontScale = registerPlugin<{ setFontScale(options: { scale: number }): Promise<void> }>(
   'FontScale'
 )
-const Appearance = registerPlugin<{ setTheme(options: { dark: boolean }): Promise<void> }>(
+const Appearance = registerPlugin<{ setTheme(options: { dark: boolean; style: FsTheme; followSystem: boolean }): Promise<void> }>(
   'Appearance'
 )
 
@@ -132,15 +133,18 @@ export const App = () => {
   const [onboarding, setOnboarding] = useState(() =>
     initialOnboardingStep(Boolean(hasChatConnection() || useSettings.getState().apiKey))
   )
-  const [roleVoiceIntro, setRoleVoiceIntro] = useState<'pending' | 'fresh-install' | 'open' | null>(
-    () => initialRoleVoiceIntro(Boolean(hasChatConnection() || useSettings.getState().apiKey))
+  const [upgradeIntro, setUpgradeIntro] = useState(
+    () => initialUpgradeIntro(Boolean(hasChatConnection() || useSettings.getState().apiKey))
   )
   useLayoutEffect(() => {
-    if (roleVoiceIntro === 'fresh-install') {
-      markRoleVoiceIntroHandled('fresh-install')
-      setRoleVoiceIntro(null)
+    if (upgradeIntro === 'fresh-install') {
+      markIntroHandled('themes', 'fresh-install')
+      markIntroHandled('role-voice', 'fresh-install')
+      setUpgradeIntro(null)
     }
-  }, [roleVoiceIntro])
+  }, [upgradeIntro])
+  const intro = upgradeIntro === 'fresh-install' ? null : upgradeIntro
+  const introOpen = intro?.state === 'open'
   const [donationOpen, setDonationOpen] = useState(false)
   const [donationFullscreen, setDonationFullscreen] = useState(false)
   const openDonation = useCallback(() => setDonationOpen(true), [])
@@ -179,7 +183,7 @@ export const App = () => {
       !settingsOpen &&
       !donationOpen &&
       !onboarding &&
-      roleVoiceIntro === null
+      upgradeIntro === null
   )
   const visibleChat =
     ready &&
@@ -189,7 +193,7 @@ export const App = () => {
     !settingsOpen &&
     !donationOpen &&
     !onboarding &&
-    roleVoiceIntro !== 'open'
+    !introOpen
       ? loadedChatId
       : null
 
@@ -241,14 +245,17 @@ export const App = () => {
 
   // 系统栏图标跟随当前覆盖层。应用配色单独持久化，打开弹窗时无需重设。
   const theme = useTheme()
+  const themeStyle = useSettings((state) => state.fsTheme)
+  const followSystem = useSettings((state) => state.themePreference === 'system' && !usesDarkPalette(state.fsTheme))
   const previewImage = useImageViewer((state) => state.image)
   useAppShortcuts(
-    ready && !onboarding && roleVoiceIntro !== 'open' && !donationOpen && milestone === null && !previewImage,
+    ready && !onboarding && !introOpen && !donationOpen && milestone === null && !previewImage,
     isMobile,
     locale
   )
-  const canOpenRoleVoiceIntro =
-    roleVoiceIntro === 'pending' &&
+  const canOpenIntro =
+    intro?.state === 'pending' &&
+    !streaming &&
     ready &&
     (activeId === null || loadedChatId !== null) &&
     !onboarding &&
@@ -260,19 +267,34 @@ export const App = () => {
     !previewImage &&
     milestone === null
   useEffect(() => {
-    if (!canOpenRoleVoiceIntro) {
+    if (!canOpenIntro || !intro) {
       return
     }
+    let handled = false
+    let frame = 0
     const show = () => {
-      if (!isStartupVisible() && !hasOpenModal()) {
-        setRoleVoiceIntro(markRoleVoiceIntroHandled('shown') ? 'open' : null)
+      if (handled || document.hidden || isStartupVisible() || hasOpenModal()) {
+        return
       }
+      handled = true
+      setUpgradeIntro(markIntroHandled(intro.feature, 'shown') ? { ...intro, state: 'open' } : null)
     }
-    show()
-    window.addEventListener(startupEndedEvent, show)
-    return () => window.removeEventListener(startupEndedEvent, show)
-  }, [canOpenRoleVoiceIntro])
-  const nativeTheme = useRef<{ dark: boolean; ready: Promise<void> }>()
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(show)
+    }
+    schedule()
+    window.addEventListener(startupEndedEvent, schedule)
+    window.addEventListener(modalClosedEvent, schedule)
+    document.addEventListener('visibilitychange', schedule)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener(startupEndedEvent, schedule)
+      window.removeEventListener(modalClosedEvent, schedule)
+      document.removeEventListener('visibilitychange', schedule)
+    }
+  }, [canOpenIntro, intro])
+  const nativeTheme = useRef<{ key: string; ready: Promise<void> }>()
   const appDark = theme === 'dark'
   const darkMilestone = milestone !== null && milestone > 100
   const darkStatus = appDark || !!previewImage || (darkMilestone && !donationFullscreen)
@@ -284,8 +306,9 @@ export const App = () => {
     let stale = false
     void (async () => {
       if (Capacitor.getPlatform() === 'android') {
-        if (nativeTheme.current?.dark !== appDark) {
-          nativeTheme.current = { dark: appDark, ready: Appearance.setTheme({ dark: appDark }) }
+        const key = themeStyle + ':' + appDark + ':' + followSystem
+        if (nativeTheme.current?.key !== key) {
+          nativeTheme.current = { key, ready: Appearance.setTheme({ dark: appDark, style: themeStyle, followSystem }) }
         }
         await nativeTheme.current.ready
       }
@@ -307,7 +330,7 @@ export const App = () => {
     return () => {
       stale = true
     }
-  }, [appDark, darkStatus, darkNavigation])
+  }, [appDark, darkStatus, darkNavigation, themeStyle, followSystem])
 
   // Android 返回键：设置/弹窗 → 搜索面板 → 侧边抽屉 → 退出确认（双击），不吞掉任务栈返回
   useEffect(() => {
@@ -502,7 +525,7 @@ export const App = () => {
                   !settingsOpen &&
                   !donationOpen &&
                   !onboarding &&
-                  roleVoiceIntro !== 'open' &&
+                  !introOpen &&
                   milestone === null
                 }
               />
@@ -536,7 +559,9 @@ export const App = () => {
           onDone={() => setOnboarding(null)}
         />
       ) : null}
-      {roleVoiceIntro === 'open' && <RoleVoiceIntro onDone={() => setRoleVoiceIntro(null)} />}
+      {introOpen && (intro.feature === 'themes'
+        ? <ThemeIntro onDone={() => setUpgradeIntro(null)} />
+        : <RoleVoiceIntro onDone={() => setUpgradeIntro(null)} />)}
       {previewImage && <ImageViewer image={previewImage} />}
       <Toast />
     </>

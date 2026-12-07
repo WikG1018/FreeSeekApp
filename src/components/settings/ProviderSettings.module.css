@@ -316,6 +316,7 @@
 .footer > button:only-child:not(:disabled),
 .saveGroup > button:first-child:not(:disabled) {
   background: var(--fs-accent-fill);
+  color: var(--fs-on-accent, var(--dsw-alias-label-primary-foreground));
 }
 .saveGroup > button:first-child {
   flex: 1;
@@ -332,7 +333,7 @@
   border-left: 1px solid rgba(255, 255, 255, 0.27);
   border-radius: 0;
   background: transparent;
-  color: var(--dsw-alias-label-primary-foreground);
+  color: var(--fs-on-accent, var(--dsw-alias-label-primary-foreground));
   cursor: pointer;
 }
 .saveGroup[data-disabled] {

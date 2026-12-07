@@ -13,6 +13,9 @@ import { markStartupMounted, markStartupReady, reportRenderFailure } from './ser
 import { useChatStore } from './services/chat/store.js'
 import './app/theme.css'
 import './app/global.css'
+// 主题风格必须在 theme.css / global.css 之后：选择器优先级与
+// body[data-ds-dark-theme] 相同，靠声明顺序取胜。
+import './app/theme-fs.css'
 
 document.documentElement.toggleAttribute(
   'data-android-window',

@@ -3,17 +3,11 @@
 }
 
 .loading .bar {
-  fill: var(--dsw-static-neutral-300);
-}
-
-[data-ds-dark-theme] {
-  .loading .bar {
-    fill: var(--dsw-static-neutral-550);
-  }
+  fill: var(--fs-field-line);
 }
 
 .sweep {
-  fill: #000;
+  fill: var(--fs-brand-ink);
   fill-opacity: 0;
   animation-duration: 1.5s;
   animation-timing-function: linear;
