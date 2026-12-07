@@ -92,22 +92,25 @@ export const runComposeAndShareCases = async (run) => {
     const previous = await area.evaluate(el => el.scrollTop)
     await finger('touchStart', { x: 199, y: 480 })
     for (const y of [462, 431, 387, 338, 284]) await finger('touchMove', { x: 199, y })
-    await finger('touchEnd')
     await page.waitForFunction(top => document.querySelector('[data-testid="message-scroll"]').scrollTop > top + 60, previous)
+    // End the scroll without a platform-dependent fling before jumping back to the selection.
+    await finger('touchCancel')
     await area.evaluate(el => { el.scrollTop += 950 })
     await end.waitFor({ state: 'hidden' })
     assert.equal(await selected(), original)
     await line.evaluate(el => el.scrollIntoView({ block: 'center' }))
-    await end.waitFor()
+    const handlePoint = { x: 6, y: 6 }
+    await end.click({ trial: true, position: handlePoint })
     assert.equal(await selected(), original)
     const box = await end.boundingBox()
-    const from = { x: box.x + 6, y: box.y + 6 }
+    const from = { x: box.x + handlePoint.x, y: box.y + handlePoint.y }
     const startTop = await area.evaluate(el => el.scrollTop)
     const bottom = await area.evaluate(el => {
       const rect = el.getBoundingClientRect()
       return rect.bottom - (parseFloat(getComputedStyle(el).scrollPaddingBottom) || 0) - 2
     })
     await finger('touchStart', from)
+    await page.locator('[data-message-selection-controls][data-dragging]').waitFor({ state: 'attached' })
     await finger('touchMove', { x: 90, y: bottom })
     await controls.locator('[dir="auto"]').waitFor()
     await page.waitForFunction(top => document.querySelector('[data-testid="message-scroll"]').scrollTop > top + 80, startTop)
