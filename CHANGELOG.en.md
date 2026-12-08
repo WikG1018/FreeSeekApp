@@ -1,5 +1,12 @@
 # Release notes
 
+## v3.3.2 — 2026-12-08
+
+- Fixed a legacy upgrade issue that could hide chats in the sidebar while their messages and attachments were still on the device. FreeSeek now checks the chat list at startup and verifies unexpected read failures.
+- Android can restore missing conversations and available attachments from its on-device backup while keeping newer local edits. Recovery shows separate progress for reading chats, checking attachments, and updating the list.
+- Improved Android backup imports from file managers, cloud drives, and other apps. File preparation shows progress and can be cancelled. If the file cannot be read, choose it again.
+- DeepSeek and FreeSeek backups can be read even when their ZIP entries are in a different order. Import errors now distinguish unreadable files, unsupported formats, and local storage failures.
+
 ## v3.3.1 — 2026-12-07
 
 - Keep **Classic Blue** or try **Morning Clay, Dusk Terracotta or Firefly Moss**. Returning users see a one-time theme preview. Reply details, cache hit rates, usage charts and chat controls follow the selected theme.

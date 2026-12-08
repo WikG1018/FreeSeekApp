@@ -57,7 +57,7 @@ import {
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
-import { closeTopModal, hasOpenModal, modalClosedEvent } from '../components/base/Modal.js'
+import { closeTopModal, hasOpenModal, modalClosedEvent, Modal } from '../components/base/Modal.js'
 import { closeTransientPanel } from '../components/base/transientPanel.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { ChatModeDialog } from '../components/session/ChatModeDialog.js'
@@ -79,9 +79,8 @@ import { hasChatConnection } from '../services/providers.js'
 import { bindEdgeFeedback } from './edgeFeedback.js'
 import { ChatSaveNotice } from './ChatSaveNotice.js'
 import {
-  HistoryVaultExport,
+  HistoryStartupState,
   HistoryVaultOutcome,
-  HistoryVaultRestore,
   type HistoryVaultResult,
 } from '../components/session/HistoryVaultRecovery.js'
 import { historyVaultAvailable, useHistoryVault } from '../services/chat/historyVault.js'
@@ -155,6 +154,7 @@ export const App = () => {
   const historyRecoveryReason = useChatStore((state) => state.historyRecoveryReason)
   const historyMayStartFresh = useChatStore((state) => state.historyMayStartFresh)
   const [vaultResult, setVaultResult] = useState<HistoryVaultResult>()
+  const [unreadableDelete, setUnreadableDelete] = useState<string | null>(null)
   const restoringVault = useHistoryVault((state) => state.phase === 'restoring')
   const canUseVault = historyVaultAvailable()
   const saveError = useChatStore((state) => Object.keys(state.sessionSaveErrors).length > 0)
@@ -441,79 +441,25 @@ export const App = () => {
             {!ready || (activeId !== null && loadedChatId === null) ? (
               <div className={styles.loadingView}>
                 {isMobile ? <MobileHeader /> : null}
-                <div className={styles.loadingState} role="status" aria-live="polite">
-                  {(!restoringVault || ready) && (
-                    <span>
-                      {(!ready ? initError : sessionLoadError)
-                        ? t(
-                            !ready
-                              ? historyMissing
-                                ? historyMissingMessage(historyRecoveryReason)
-                                : historyUpgradeBlocked
-                                  ? 'historyUpgradeBlocked'
-                                  : 'historyStartupReadUnavailable'
-                              : 'sessionLoadFailed'
-                          )
-                        : t('sessionLoading')}
-                    </span>
-                  )}
-                  {!ready && canUseVault && (
-                    <HistoryVaultRestore
-                      disabled={importingHistory}
-                      visible={restoringVault || (initError && historyRecoveryReason === 'empty-after-known-history')}
-                      onResult={setVaultResult}
+                <div className={styles.loadingState}>
+                  {!ready && (initError || restoringVault) ? (
+                    <HistoryStartupState
+                      message={historyMissing ? historyMissingMessage(historyRecoveryReason) :
+                        historyUpgradeBlocked ? 'historyUpgradeBlocked' : 'historyStartupReadUnavailable'}
+                      native={canUseVault} offerRestore={historyRecoveryReason === 'empty-after-known-history'}
+                      disabled={importingHistory} allowFresh={historyMayStartFresh}
+                      onRetry={() => void retryInitChat()} onSettings={() => openSettings('data')}
+                      onFresh={() => void initChat(true)} onResult={setVaultResult}
                     />
-                  )}
-                  {(!ready ? initError : sessionLoadError) ? (
+                  ) : ready && activeId !== null && sessionLoadError ? (
                     <>
-                      <Button
-                        variant="outlined"
-                        size="m"
-                        disabled={!ready && (importingHistory || restoringVault)}
-                        onClick={() => {
-                          if (!ready) {
-                            void retryInitChat()
-                          } else if (activeId !== null) {
-                            selectSession(activeId)
-                          }
-                        }}
-                      >
-                        {t('retry')}
-                      </Button>
-                      {ready && activeId !== null && sessionLoadError ? (
-                        <Button
-                          variant="outlined"
-                          size="m"
-                          onClick={() => void removeSession(activeId)}
-                        >
-                          {t(canUseVault ? 'historyVaultDeleteUnreadable' : 'sessionLoadDelete')}
-                        </Button>
-                      ) : null}
+                      <span role="status">{t('sessionLoadFailed')}</span>
+                      <Button variant="outlined" size="m" onClick={() => selectSession(activeId)}>{t('retry')}</Button>
+                      <button className={styles.secondaryAction} type="button" onClick={() => setUnreadableDelete(activeId)}>
+                        {t(canUseVault ? 'historyVaultDeleteUnreadable' : 'sessionLoadDelete')}
+                      </button>
                     </>
-                  ) : null}
-                  {!ready && initError && (
-                    <Button
-                      variant="outlined"
-                      size="m"
-                      disabled={importingHistory || restoringVault}
-                      onClick={() => openSettings('data')}
-                    >
-                      {t('historyOpenBackup')}
-                    </Button>
-                  )}
-                  {!ready && historyMayStartFresh && (
-                    <Button
-                      variant="outlined"
-                      size="m"
-                      disabled={importingHistory || restoringVault}
-                      onClick={() => void initChat(true)}
-                    >
-                      {t('historyStartWithoutRestore')}
-                    </Button>
-                  )}
-                  {!ready && initError && canUseVault && (
-                    <HistoryVaultExport disabled={importingHistory || restoringVault} />
-                  )}
+                  ) : <span role="status">{t('sessionLoading')}</span>}
                 </div>
               </div>
             ) : loadedChatId !== null ? (
@@ -549,6 +495,22 @@ export const App = () => {
       <ContextSummaryDialog />
       <SettingsDialog onVaultResult={setVaultResult} />
       {vaultResult && <HistoryVaultOutcome result={vaultResult} close={() => setVaultResult(undefined)} />}
+      {unreadableDelete !== null && unreadableDelete === activeId && sessionLoadError && (
+        <Modal centered title={t('deleteSessionModalContentTitle')} onClose={() => setUnreadableDelete(null)}
+          footer={<>
+            <Button variant="outlined" onClick={() => setUnreadableDelete(null)}>{t('cancel')}</Button>
+            <Button variant="danger" onClick={() => {
+              setUnreadableDelete(null)
+              void removeSession(unreadableDelete).then(ok => {
+                if (!ok) {
+                  showToast({ key: 'sessionDeleteFailed', type: 'error' })
+                }
+              })
+            }}>{t('delete')}</Button>
+          </>}>
+          {t(canUseVault ? 'historyVaultDeleteSession' : 'deleteSessionWithFilesDescription')}
+        </Modal>
+      )}
       <MemoryDialogs />
       <ChatModeDialog />
       <AgentGoalDialog />

@@ -18,6 +18,7 @@ export const runDiagnosticRetentionCases = async (run) => {
         historyRecoveryReason: 'checkpoint-timeout',
       })
       await page.getByRole('main').getByText(/暂时读取不到之前的聊天记录/).waitFor()
+      await page.getByRole('main').getByText('其他选项', { exact: true }).click()
       await page.getByRole('button', { name: '暂不恢复，进入首页', exact: true }).click()
       await page.getByTestId('chat-composer').waitFor()
     },
@@ -227,6 +228,7 @@ export const runDiagnosticRetentionCases = async (run) => {
           body: 'The original body remains.',
         })
         await main.getByText('Local chats are temporarily unavailable. Try again, or restore from an existing backup.', { exact: true }).waitFor()
+        await main.getByText('Other options', { exact: true }).click()
         await main.getByRole('button', { name: 'Open backup settings', exact: true }).waitFor()
         assert.equal(await main.getByRole('button', { name: 'Continue without restoring' }).count(), 0)
         await main.getByRole('button', { name: 'Retry', exact: true }).click()

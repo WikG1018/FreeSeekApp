@@ -17,6 +17,8 @@ import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.JSObject;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** ZIP imports use a native picker and pass the selected URI back to the existing WebView import. */
 final class BackupFilePicker extends BridgeWebChromeClient {
@@ -24,13 +26,19 @@ final class BackupFilePicker extends BridgeWebChromeClient {
     private static final String ZIP_ALTERNATE = "application/x-zip-compressed";
 
     private final Activity activity;
+    private final Bridge bridge;
+    private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private final ActivityResultLauncher<Intent> launcher;
     private ValueCallback<Uri[]> pending;
     private boolean documentsFallback;
+    private BackupImportSource source;
+    private boolean preparing;
 
     BackupFilePicker(Bridge bridge) {
         super(bridge);
+        this.bridge = bridge;
         activity = bridge.getActivity();
+        reader.execute(() -> BackupImportSource.sweepPreviousProcess(activity));
         launcher = bridge.registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), this::picked);
     }
@@ -118,12 +126,85 @@ final class BackupFilePicker extends BridgeWebChromeClient {
             uri = data.getClipData().getItemAt(0).getUri();
         }
         if (readGrant(uri)) {
-            finish(uri);
+            prepare(uri);
         } else {
             DiagnosticsLog.warn(activity, "backup", "import.picker-unreadable",
                 new JSObject().put("fallback", documentsFallback));
             openDocumentsFallback();
         }
+    }
+
+    private void prepare(Uri uri) {
+        if (source != null) releaseSource(source.id);
+        BackupImportSource selected = new BackupImportSource(activity);
+        source = selected;
+        preparing = true;
+        sourceEvent(selected, "opening", 0, -1);
+        reader.execute(() -> {
+            try {
+                Uri readable = selected.prepare(uri, (bytes, total) ->
+                    sourceEvent(selected, "copying", bytes, total));
+                activity.runOnUiThread(() -> {
+                    if (selected != source) { selected.discard(); return; }
+                    boolean copied = !uri.equals(readable);
+                    // A resumed WebView may process file input before queued JS events. Deliver the
+                    // File only after its final preparation event, so cancel/success owns the right copy.
+                    sourceEvent(selected, copied ? "ready" : "direct", 0, 0, () -> {
+                        if (selected != source) return;
+                        preparing = false;
+                        if (!copied) source = null;
+                        DiagnosticsLog.record(activity, "backup", "import.source-ready",
+                            new JSObject().put("sourceMode", copied ? "stream-copy" : "direct")
+                                .put("expectedBytes", selected.expectedBytes).put("copiedBytes", selected.copiedBytes));
+                        finish(readable);
+                    });
+                });
+            } catch (Exception error) {
+                selected.discard();
+                activity.runOnUiThread(() -> {
+                    if (selected != source) return;
+                    preparing = false;
+                    source = null;
+                    String reason = error instanceof BackupImportSource.NoSpace ? "no-space"
+                        : error instanceof BackupImportSource.CacheWriteError ? "cache-write" : "unreadable";
+                    DiagnosticsLog.warn(activity, "backup", "import.source-failed",
+                        new JSObject().put("reason", reason).put("errorName", error.getClass().getSimpleName())
+                            .put("phase", selected.needsCopy ? "stream-copy" : "open-source")
+                            .put("expectedBytes", selected.expectedBytes).put("copiedBytes", selected.copiedBytes));
+                    sourceEvent(selected, reason, 0, 0);
+                    finish(null);
+                });
+            }
+        });
+    }
+
+    private void sourceEvent(BackupImportSource selected, String state, long bytes, long total) {
+        sourceEvent(selected, state, bytes, total, null);
+    }
+
+    private void sourceEvent(BackupImportSource selected, String state, long bytes, long total, Runnable delivered) {
+        JSObject data = new JSObject().put("selection", selected.id).put("state", state)
+            .put("bytes", bytes).put("total", total);
+        bridge.eval("window.Capacitor.triggerEvent('freeseekBackupSource','window'," + data + ")",
+            delivered == null ? null : ignored -> delivered.run());
+    }
+
+    // Called on the UI thread. A late release must never delete a newer selection.
+    void releaseSource(String id) {
+        if (source == null || !source.id.equals(id)) return;
+        BackupImportSource previous = source;
+        source = null;
+        bridge.execute(previous::discard);
+        if (preparing) {
+            preparing = false;
+            finish(null);
+        }
+    }
+
+    void dispose() {
+        if (source != null) releaseSource(source.id);
+        if (pending != null) finish(null);
+        reader.shutdownNow();
     }
 
     private boolean readGrant(Uri uri) {
@@ -146,6 +227,6 @@ final class BackupFilePicker extends BridgeWebChromeClient {
     private void finish(Uri uri) {
         ValueCallback<Uri[]> callback = pending;
         pending = null;
-        callback.onReceiveValue(uri == null ? null : new Uri[]{ uri });
+        if (callback != null) callback.onReceiveValue(uri == null ? null : new Uri[]{ uri });
     }
 }

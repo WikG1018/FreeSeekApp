@@ -40,6 +40,29 @@ export type HistoryImportResult = {
 // 导入、导出与全部删除串行处理，避免读取归档时数据被清空或两个替换事务交错。
 let backupQueue: Promise<unknown> = Promise.resolve()
 
+const importFailure = (error: unknown, phase: unknown) => {
+  if (error instanceof BackupError) {
+    return error
+  }
+  if (error instanceof db.HistoryUpgradeBlockedError) {
+    return new BackupError('historyUpgradeBlocked')
+  }
+  if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+    return new BackupError('backupStorageFull')
+  }
+  if (phase === 'load-reader') {
+    return new BackupError('backupReaderUnavailable')
+  }
+  if (phase === 'prepare-local' || phase === 'check-conflicts' || phase === 'commit-local' ||
+    (error instanceof DOMException && [
+      'AbortError', 'ConstraintError', 'DataCloneError', 'InvalidStateError', 'NotFoundError',
+      'ReadOnlyError', 'SecurityError', 'TransactionInactiveError', 'UnknownError', 'VersionError',
+    ].includes(error.name))) {
+    return new BackupError('backupLocalStorageFailed')
+  }
+  return error
+}
+
 const enqueueBackup = <T>(
   operation: string,
   run: () => Promise<T>,
@@ -49,18 +72,15 @@ const enqueueBackup = <T>(
     const finish = beginDiagnosticOperation('backup', operation, details)
     try {
       const result = await run()
-      finish(operation === 'export' && result === undefined ? 'cancelled' : 'completed')
+      const cancelled = (operation === 'export' && result === undefined) || (operation === 'import' && result === null)
+      finish(cancelled ? 'cancelled' : 'completed')
       return result
     } catch (error) {
-      const failure =
-        operation === 'import' &&
-        error instanceof DOMException &&
-        error.name === 'QuotaExceededError'
-          ? new BackupError('backupStorageFull')
-          : error
+      const failure = operation === 'import' ? importFailure(error, details.phase) : error
       finish('failed', {
-        ...diagnosticError(error),
-        ...(failure instanceof BackupError ? { failureKey: failure.key } : {}),
+        ...diagnosticError(error instanceof BackupError ? error.cause ?? error : error),
+        ...(failure instanceof BackupError ? { failureKey: failure.key }
+          : operation === 'import' ? { failureKey: 'historyImportFailed' } : {}),
       })
       throw failure
     }
@@ -245,17 +265,21 @@ export const importHistory = (
   onProgress?: ImportProgress,
   choose?: (preview: HistoryImportPreview) => Promise<ReadonlySet<string> | null>,
   discardLegacyStaging = false
-): Promise<HistoryImportResult | null> =>
-  enqueueBackup(
+): Promise<HistoryImportResult | null> => {
+  const details: Record<string, unknown> = { bytes: file.size, phase: 'load-reader' }
+  return enqueueBackup(
     'import',
     async () => {
       const { checkArchiveFormat, importArchive } = await import('./history/importArchive.js')
-      await checkArchiveFormat(file)
+      details.phase = 'check-archive'
+      details.format = await checkArchiveFormat(file)
+      details.phase = 'prepare-local'
       let settings: NativeBackupSettings | undefined
       let skipped = 0
       let archivePartial: ArchivePartial | undefined
       const result = await mergeHistory(
         async (reservedFileIds) => {
+          details.phase = 'read-archive'
           const remapped = new Map<string, string>()
           const mapFileId = (id: string) => {
             if (!reservedFileIds.has(id)) {
@@ -268,18 +292,27 @@ export const importHistory = (
             }
             return next
           }
-          const parsed = await importArchive(file, mapFileId, onProgress)
+          const parsed = await importArchive(file, mapFileId, (processed, total, reading) => {
+            details.processedEntries = processed
+            details.entryCount = total
+            onProgress?.(processed, total, reading)
+          })
           settings = parsed.settings
           skipped = parsed.skipped
           archivePartial = parsed.archivePartial
+          details.phase = 'check-conflicts'
         },
         async (preview) => {
           if (choose && (preview.conflicts.length || skipped || archivePartial)) {
-            return choose({ ...preview, skipped, ...(archivePartial && { archivePartial }) })
+            details.phase = 'choose-conflicts'
+            const choices = await choose({ ...preview, skipped, ...(archivePartial && { archivePartial }) })
+            details.phase = choices ? 'commit-local' : 'cancel'
+            return choices
           }
           if (skipped) {
             throw new BackupError('backupInvalidBranches')
           }
+          details.phase = 'commit-local'
           return new Set<string>()
         },
         db.reconcileHistoryWorkspaces,
@@ -290,6 +323,7 @@ export const importHistory = (
         logEvent('backup', 'import.merge-cancelled')
         return null
       }
+      details.phase = 'finish'
       if (result.previousSessionCount === 0 && result.added > 0) {
         restoreNativeSettings(settings)
       }
@@ -314,8 +348,9 @@ export const importHistory = (
         firstImportedId: result.imported.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id,
       }
     },
-    { bytes: file.size }
+    details
   )
+}
 
 /** 确认删除后调用：以空历史原子替换全部本地会话与附件，保留 API Key 和其他设置。 */
 export const clearHistory = (): Promise<void> =>

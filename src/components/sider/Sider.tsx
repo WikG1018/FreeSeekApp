@@ -330,7 +330,9 @@ export const Sider = ({
               <div className={styles.historyStatus} role="status">
                 <p>
                   {t(
-                    historyMissing
+                    restoringVault
+                      ? 'historyRestoreTitle'
+                      : historyMissing
                       ? historyMissingMessage(historyRecoveryReason)
                       : initError
                         ? historyUpgradeBlocked
@@ -339,11 +341,10 @@ export const Sider = ({
                         : 'sessionLoading'
                   )}
                 </p>
-                {(initError || historyMissing) && (
+                {(initError || historyMissing) && !restoringVault && (
                   <Button
                     variant="outlined"
                     size="m"
-                    disabled={restoringVault}
                     onClick={() => void retryInitChat()}
                   >
                     {t('retry')}

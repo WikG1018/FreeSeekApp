@@ -179,6 +179,7 @@ const withCompressionRecord = (session: Session, record?: CompressionRecord['com
 
 export type HistoryRecoveryReason =
   | 'empty-after-known-history'
+  | 'partial-loss'
   | 'unreadable'
   | 'read-timeout'
   | 'checkpoint-timeout'
@@ -401,12 +402,39 @@ const openHistory = () => {
         void (async () => {
           try {
             const state = tx.objectStore('historyState')
-            const staged = (await state.get(ACTIVE_HISTORY_KEY)) === true
-            const sessions = tx.objectStore(staged ? 'sessionsStaging' : 'sessions')
-            const expected = await sessions.count()
-            const previous = new Map(
-              (await summaries.getAll()).map((summary) => [summary.id, summary])
-            )
+            const [selector, committed, empty, interrupted, stored] = await Promise.all([
+              state.get(ACTIVE_HISTORY_KEY), state.get(COMMITTED_HISTORY_KEY),
+              state.get(CONFIRMED_EMPTY_KEY), state.get(INCOMPLETE_STAGING_KEY), summaries.getAll(),
+            ])
+            const committedKnown = typeof committed === 'boolean'
+            const staged = (committedKnown ? committed : selector) === true
+            let sessions = tx.objectStore(staged ? 'sessionsStaging' : 'sessions')
+            const alternate = tx.objectStore(staged ? 'sessions' : 'sessionsStaging')
+            let expected = await sessions.count()
+            const alternateCount = await alternate.count()
+            const previous = new Map(stored.map((summary) => [summary.id, summary]))
+            if (!committedKnown && expected > 0 && alternateCount > 0 && !interrupted) {
+              logEvent('storage', 'history.upgrade-index-preserved', {
+                activeCount: expected, alternateCount, indexCount: stored.length,
+              }, 'warn')
+              return
+            }
+            if (!expected && stored.length && alternateCount && !empty && !interrupted &&
+              (!committedKnown || selector === committed)) {
+              const keys = await alternate.getAllKeys()
+              if (keys.length === alternateCount && previous.size === alternateCount &&
+                keys.every(id => validSummary(previous.get(id)))) {
+                sessions = alternate
+                expected = alternateCount
+                await Promise.all([state.put(!staged, ACTIVE_HISTORY_KEY), state.put(!staged, COMMITTED_HISTORY_KEY)])
+                logEvent('storage', 'history.upgrade-recovered-selection', { sessionCount: expected })
+              }
+            }
+            // Keep evidence for the ordinary startup checks when an upgrade cannot prove which bank committed.
+            if (!expected && stored.length && !empty) {
+              logEvent('storage', 'history.upgrade-index-preserved', { activeCount: expected, alternateCount, indexCount: stored.length }, 'warn')
+              return
+            }
             let incomplete = 0
             await summaries.clear()
             for (
@@ -833,15 +861,12 @@ export const loadSessionSummaries = async (
     selectionConflict: view.selectionConflict,
     interruptedImport: index.interruptedImport,
   })
-  // 数量骤降要留证据：下面的守卫只处理「变成 0」，而库被系统清空后往往只剩被回写的一两条，
-  // 从 205 掉到 1 反而一声不响地通过（线上真的发生过）。这里只记录，不动任何数据。
   const previousLocal = readLocalCheckpoint()
   const restoreOtherBank = canRestoreOtherBank(view, index)
   const committedCount = restoreOtherBank ? index.alternateCount : index.activeCount
   if (
     previousLocal.sessionCount !== undefined &&
-    previousLocal.sessionCount > committedCount &&
-    previousLocal.sessionCount - committedCount >= 5
+    previousLocal.sessionCount > committedCount
   ) {
     const dropped = previousLocal.sessionCount - committedCount
     logEvent(
@@ -857,7 +882,23 @@ export const loadSessionSummaries = async (
     )
   }
   if (!index.activeCount && !restoreOtherBank) {
-    await checkEmptyHistory(view, index, options)
+    try {
+      await checkEmptyHistory(view, index, options)
+    } catch (error) {
+      if (!(error instanceof HistoryMissingError) || error.reason !== 'empty-after-known-history') {
+        throw error
+      }
+      // Re-read both primary banks in a fresh transaction before asking for a recovery copy.
+      const proof = await vaultCommitProof()
+      if (proof.canRestoreAutomatically) {
+        throw error
+      }
+      const reread = await reconstructHistoryIndex(options)
+      if (reread.length) {
+        logEvent('storage', 'history.primary-read-recovered', { sessionCount: reread.length })
+      }
+      return reread
+    }
     return []
   }
   if (!restoreOtherBank && index.current && (view.selectionConfirmed || index.activeCount === 0)) {
@@ -1171,7 +1212,7 @@ export const loadSession = async (id: string): Promise<Session | undefined> => {
   return session
 }
 
-export type VaultReceipt = { id: string; revisions: Map<string, string> }
+export type VaultReceipt = { id: string; revisions: Map<string, string>; knownSessions?: number }
 const VAULT_COMMIT_KEY = 'lastCommittedRecoveryBatch'
 export const vaultCommitProof = async () => {
   const view = await historyTransaction('readonly')
@@ -1187,6 +1228,8 @@ export const vaultCommitProof = async () => {
     confirmedEmpty: allEmpty && empty === true,
     emptyAfterLoss,
     canRestoreAutomatically: emptyAfterLoss && !view.selectionConflict && interrupted !== true,
+    canRestoreMissing: active > 0 && index === active && alternate === 0 && empty !== true &&
+      view.selectionConfirmed && interrupted !== true,
   }
 }
 const vaultRevision = (summary: StoredSessionSummary) =>
@@ -1611,6 +1654,7 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
   const { sessions, files, summaries, state, tx } = history
   const removed: string[] = []
   let sessionCount: number | undefined
+  let remainingKnown: number | undefined
   await Promise.all([
     (async () => {
       try {
@@ -1635,7 +1679,10 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
         }
         if (summary) {
           sessionCount = await sessions.count()
-          if (sessionCount === 0) {
+          // A delete applies to this chat, including when some other rows have gone missing.
+          remainingKnown = Math.max(sessionCount, (readLocalCheckpoint().sessionCount ?? 0) - 1,
+            (receipt?.knownSessions ?? 0) - 1)
+          if (remainingKnown === 0) {
             await state.put(true, CONFIRMED_EMPTY_KEY)
           }
         }
@@ -1647,7 +1694,7 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
     tx.done,
   ])
   if (sessionCount !== undefined) {
-    recordHistoryCheckpoint(sessionCount > 0, sessionCount)
+    recordHistoryCheckpoint(Boolean(remainingKnown), remainingKnown, 'delete')
     logEvent('storage', 'history.delete-committed', { sessionCount })
   }
   if (removed.length) {
@@ -1961,7 +2008,7 @@ const commitStagedRecords = async (allowEmpty: boolean, receipt?: VaultReceipt):
     abortTransaction(history.tx)
     throw error
   }
-  recordHistoryCheckpoint(imported.length > 0, imported.length)
+  recordHistoryCheckpoint(imported.length > 0, imported.length, 'replace')
   logEvent('storage', 'history.replacement-committed', {
     previousSessionCount,
     sessionCount: imported.length,
@@ -2113,6 +2160,8 @@ const commitMergedRecords = async (
       await stagingFiles.delete(id)
     }
     const choices = new Map(preview.conflicts.map((conflict) => [conflict.local.id, conflict]))
+    // Native recovery owns only the missing rows. Never copy, clear or swap a healthy primary bank.
+    const appendMissing = repairs !== undefined && originalCount > 0 && useBackup.size === 0
     let scanned = 0
     for (let cursor = await stagingSessions.openCursor(); cursor; cursor = await cursor.continue()) {
       scanned += 1
@@ -2136,12 +2185,41 @@ const commitMergedRecords = async (
       summary.fileIds.forEach((file) => importedFiles.add(file))
       locals.set(id, summary)
       imported.push(summary)
+      if (appendMissing) {
+        await sessions.add(cursor.value)
+      }
     }
     if (scanned !== preview.added + preview.conflicts.length) {
       throw new BackupError('backupIncomplete')
     }
     merged = [...locals.values()].map(toSessionSummary)
-    if (imported.length) {
+    if (appendMissing && imported.length) {
+      const localFiles = new Set(current.flatMap(row => row.fileIds))
+      if ([...importedFiles].some(id => localFiles.has(id))) {
+        throw new BackupError('backupMergeChanged')
+      }
+      const stagedCount = await stagingFiles.count()
+      let listed = 0
+      for (let cursor = await stagingFiles.openCursor(); cursor; cursor = await cursor.continue()) {
+        listed++
+        if (importedFiles.has(cursor.primaryKey)) {
+          await files.add(cursor.value)
+        }
+      }
+      if (listed !== stagedCount || await sessions.count() !== originalCount + imported.length) {
+        throw new BackupError('backupIncomplete')
+      }
+      for (const summary of imported) {
+        await summaries.add(summary)
+        await state.delete(compressionKey(summary.id))
+        await deletePendingSends(state, summary.id)
+      }
+      // Concurrent edits can make a staged original unnecessary.
+      if (kept || repairs.size) {
+        keep = await diskKeys(files)
+      }
+      await Promise.all([state.delete(CONFIRMED_EMPTY_KEY), stagingSessions.clear(), stagingFiles.clear()])
+    } else if (imported.length) {
       const localFiles = new Set(current.flatMap(({ fileIds }) => fileIds))
       if ([...importedFiles].some((id) => localFiles.has(id))) {
         throw new BackupError('backupMergeChanged')

@@ -1,10 +1,11 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { blobBase64 } from '../utils/blobBase64.js'
-import { beginDiagnosticOperation, diagnosticError } from './diagnostics/log.js'
+import { beginDiagnosticOperation, diagnosticError, logEvent } from './diagnostics/log.js'
 import { BackupError } from './chat/history/errors.js'
 import type { DiskOriginal } from './chat/historyFiles.js'
 
 type BackupNative = {
+  releaseImportSource: (options: { selection: string }) => Promise<void>
   create: (options: {
     fileName: string
     size: number
@@ -16,6 +17,13 @@ type BackupNative = {
   cancel: (options: { id: string }) => Promise<void>
 }
 const Native = registerPlugin<BackupNative>('Backup')
+export const releaseBackupImportSource = (selection: string) => {
+  if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('Backup')) {
+    void Native.releaseImportSource({ selection }).catch((error) =>
+      logEvent('backup', 'import.source-release-failed', diagnosticError(error), 'warn')
+    )
+  }
+}
 const SAVE_CHUNK_BYTES = 256 * 1024
 const NATIVE_FAULT_CODES = new Set([
   'BACKUP_INVALID_NAME', 'BACKUP_INVALID_SIZE', 'BACKUP_INVALID_ARCHIVE',

@@ -219,15 +219,72 @@ export const runHistoryRecoveryCases = async (run) => {
     assert.equal(await page.getByText('手机空间不足。腾出空间后可以重试。', { exact: true }).count(), 0)
   }, (context) => vaultFixture(context))
 
+  await run('history upgrade preserves the matching primary index when the legacy selector is missing', async (page) => {
+    await page.waitForFunction(() => window.__audit && (
+      window.__audit.store.useChatStore.getState().ready || window.__audit.store.useChatStore.getState().initError
+    ))
+    const result = await page.evaluate(async () => {
+      const { db, store } = window.__audit
+      return {
+        ids: store.useChatStore.getState().sessions.map(row => row.id),
+        content: (await db.loadSession('old-history'))?.messages[0].content,
+        file: await (await db.loadFile('old-file'))?.text(),
+      }
+    })
+    assert.deepEqual(result, { ids: ['old-history'], content: '升级前的原文', file: '升级前的原件' })
+  }, (context) => context.addInitScript(() => {
+    const open = indexedDB.open('freeseek', 12)
+    open.onupgradeneeded = () => {
+      const db = open.result
+      const row = { id: 'old-history', title: '旧版聊天', createdAt: 10, updatedAt: 20, fileIds: ['old-file'], mode: 'chat' }
+      db.createObjectStore('sessionsStaging', { keyPath: 'id' }).put({ ...row,
+        messages: [{ id: 'u', role: 'user', content: '升级前的原文', createdAt: 10,
+          files: [{ id: 'old-file', name: '原件.txt', isImage: false, size: 18 }] }],
+      })
+      db.createObjectStore('filesStaging', { keyPath: 'id' }).put({ id: 'old-file', blob: new Blob(['升级前的原件']) })
+      db.createObjectStore('sessionSummaries', { keyPath: 'id' }).put(row)
+    }
+    open.onsuccess = () => open.result.close()
+  }), false)
+
+  await run('history visibility rechecks a transient empty primary read without restoring a backup', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      await a.seed([a.fixtures.session({ id: 'still-here', messages: [a.fixtures.user('u', '原文一直在')] })])
+      let first
+      const methods = ['count', 'getAllKeys', 'getAll']
+      const original = Object.fromEntries(methods.map(key => [key, IDBObjectStore.prototype[key]]))
+      try {
+        for (const key of methods) {
+          IDBObjectStore.prototype[key] = function (...args) {
+            if (this.transaction.db.name === 'freeseek' && ['sessions', 'sessionsStaging', 'sessionSummaries'].includes(this.name)) {
+              first ??= this.transaction
+              if (this.transaction === first) return original[key].call(this, 'missing-fixture-key')
+            }
+            return original[key].apply(this, args)
+          }
+        }
+        const list = await a.db.loadSessionSummaries({ previousSelection: true })
+        return { ids: list.map(row => row.id), body: (await a.db.loadSession('still-here')).messages[0].content }
+      } finally {
+        for (const key of methods) IDBObjectStore.prototype[key] = original[key]
+      }
+    })
+    assert.deepEqual(result, { ids: ['still-here'], body: '原文一直在' })
+  })
+
   await run('startup recovery offers the Android copy alongside retry and ZIP', async (page) => {
     await page.locator('#fs-startup').waitFor({ state: 'hidden' })
     const main = page.getByRole('main')
     const restore = main.getByRole('button', { name: '找回聊天和附件', exact: true })
     await restore.waitFor()
-    await main.getByText('本机备份里有 3 个对话可以找回。', { exact: true }).waitFor()
+    await main.getByText('在本机备份中找到了 3 个对话。', { exact: true }).waitFor()
     await main.getByRole('alert').getByText(/没能从备份找回聊天/).waitFor()
     const retry = main.getByRole('button', { name: '重试', exact: true })
     const zip = main.getByRole('button', { name: '打开备份设置', exact: true })
+    const options = main.getByText('其他选项', { exact: true })
+    assert.equal(await zip.count(), 0)
+    await options.click()
     assert.equal(await retry.isEnabled(), true)
     assert.equal(await zip.isEnabled(), true)
     assert.equal(await page.getByRole('button', { name: '重试', exact: true }).count(), 1)
@@ -238,16 +295,42 @@ export const runHistoryRecoveryCases = async (run) => {
       })
     }
     await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({
-      phase: 'restoring', processed: 1, total: 3,
+      phase: 'restoring', restoreStage: 'sessions', processed: 4, total: 127,
+      protectedSessions: 90, protectedOriginals: 37,
     }))
-    await main.getByText('正在找回，已检查 1/3 项。', { exact: true }).waitFor()
-    assert.equal(await restore.isEnabled(), false)
-    assert.equal(await retry.isEnabled(), false)
-    assert.equal(await zip.isEnabled(), false)
+    const progress = main.getByRole('progressbar', { name: '读取对话', exact: true })
+    await progress.waitFor()
+    assert.equal(await progress.getAttribute('value'), '4')
+    assert.equal(await progress.getAttribute('max'), '90')
+    assert.equal(await main.locator('section button').count(), 0)
+    if (process.env.FREESEEK_VAULT_UI_PROOF) {
+      await page.screenshot({ path: process.env.FREESEEK_VAULT_UI_PROOF + '/recovering-' + page.viewportSize().width + '-zh.png' })
+    }
+    await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ restoreStage: 'originals', processed: 94 }))
+    const attachments = main.getByRole('progressbar', { name: '检查附件', exact: true })
+    assert.equal(await attachments.getAttribute('value'), '4')
+    assert.equal(await attachments.getAttribute('max'), '37')
+    const viewport = page.viewportSize()
+    await page.setViewportSize({ width: 320, height: 640 })
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+    if (process.env.FREESEEK_VAULT_UI_PROOF) {
+      await page.screenshot({ path: process.env.FREESEEK_VAULT_UI_PROOF + '/recovering-dark-320-zh.png', animations: 'disabled' })
+    }
+    await page.evaluate(() => window.__audit.settings.setLocale('en-US'))
+    const englishProgress = main.getByRole('progressbar', { name: 'Checking attachments' })
+    await englishProgress.waitFor()
+    const bounds = await englishProgress.boundingBox()
+    assert.ok(bounds.width > 160 && bounds.x >= 0 && bounds.x + bounds.width <= 320)
+    await page.evaluate(() => window.__audit.settings.setLocale('zh-CN'))
+    await page.setViewportSize(viewport)
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' })
+    await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ restoreStage: 'commit', processed: 127 }))
+    assert.equal(await main.getByRole('progressbar', { name: '正在更新聊天列表' }).getAttribute('value'), null)
     await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ phase: 'idle' }))
     await restore.click()
     await main.getByRole('alert').getByText(/没能从备份找回聊天/).waitFor()
     assert.equal(await restore.isEnabled(), true)
+    await options.click()
     assert.equal(await retry.isEnabled(), true)
     assert.equal(await zip.isEnabled(), true)
     assert.equal(await page.getByRole('dialog', { name: '已从备份找回' }).count(), 0)
@@ -1005,6 +1088,7 @@ export const runHistoryRecoveryCases = async (run) => {
         })
         return btoa(String.fromCharCode(...new Uint8Array(await (await a.exportArchive([session])).arrayBuffer())))
       })
+      await page.getByRole('main').getByText('其他选项', { exact: true }).click()
       await page.getByRole('button', { name: '打开备份设置', exact: true }).click()
       const importButton = page.getByRole('button', { name: /导入历史对话/ })
       await importButton.waitFor()
@@ -1412,6 +1496,7 @@ export const runHistoryRecoveryCases = async (run) => {
       assert.equal(incident.activeCount, 0)
       assert.equal(incident.alternateCount, 0)
       assert.equal(incident.indexCount, 0)
+      await main.getByText('其他选项', { exact: true }).click()
       await page.getByRole('button', { name: '打开备份设置', exact: true }).waitFor()
       await page.evaluate(() => window.__audit.settings.setLocale('en-US'))
       await main.getByText(/No saved chats were found in local storage this time/).waitFor()
@@ -1928,6 +2013,11 @@ export const runHistoryRecoveryCases = async (run) => {
       })
       await page.getByText('对话加载失败，请重试', { exact: true }).waitFor()
       await page.getByRole('button', { name: '删除这条读不出的对话', exact: true }).click()
+      const confirm = page.getByRole('dialog', { name: '永久删除对话' })
+      await confirm.getByRole('button', { name: '取消', exact: true }).click()
+      assert.ok(await page.evaluate(() => window.__audit.store.useChatStore.getState().sessions.some(row => row.id === 'packed-bad')))
+      await page.getByRole('button', { name: '删除这条读不出的对话', exact: true }).click()
+      await confirm.getByRole('button', { name: '删除', exact: true }).click()
       await page.getByTestId('chat-composer').waitFor()
       const state = await page.evaluate(async () => {
         const store = window.__audit.store.useChatStore.getState()

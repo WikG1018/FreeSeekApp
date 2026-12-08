@@ -123,3 +123,12 @@
 .loadingState > :last-child {
   margin-bottom: auto;
 }
+
+.secondaryAction {
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+}

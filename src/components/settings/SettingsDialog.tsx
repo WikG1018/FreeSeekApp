@@ -30,7 +30,8 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { closeMobileSider } from '../sider/mobileSiderState.js'
 import { showToast } from '../base/toastState.js'
-import { saveBackup } from '../../services/saveBackup.js'
+import { releaseBackupImportSource, saveBackup } from '../../services/saveBackup.js'
+import { formatSize } from '../../services/attachments.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { saveNativeDiagnostics } from '../../services/diagnostics/native.js'
 import { shareDiagnostics } from '../../services/shareDiagnostics.js'
@@ -871,6 +872,22 @@ const ImportReview = ({
   )
 }
 
+// Another attempt with the same File cannot repair its content or renew the picker grant.
+const needsAnotherBackup = new Set<TranslationKey>([
+  'backupSourceUnreadable', 'backupUnrecognized', 'backupUnsupportedZip', 'backupIncomplete',
+  'backupInvalidJson', 'backupInvalidFiles', 'backupInvalidBranches', 'backupInvalidVersion',
+  'backupNewerVersion', 'backupEmptyHistory', 'backupJsonTooLarge', 'backupSessionJsonTooLarge',
+  'backupIndexJsonTooLarge', 'backupManifestJsonTooLarge',
+])
+
+const ImportProgressBar = ({ label, percent }: { label: string; percent: number | null }) => (
+  <div className={styles.importProgressTrack} role="progressbar" aria-label={label}
+    aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
+    <span className={percent === null ? styles.importProgressIndeterminate : styles.importProgressFill}
+      style={percent === null ? undefined : { width: `${percent}%` }} />
+  </div>
+)
+
 const ImportConfirm = ({
   historyImport,
 }: {
@@ -880,7 +897,7 @@ const ImportConfirm = ({
   const { busy, phase, progress, errorKey, preview, useBackup } = historyImport
   const showingProgress = busy && !preview
   const hasConflicts = Boolean(preview?.conflicts.length)
-  const branchFailure = errorKey === 'backupInvalidBranches'
+  const reselect = errorKey !== null && needsAnotherBackup.has(errorKey)
   const legacyStaging = errorKey === 'backupLegacyStaging'
   const unresolved = errorKey === 'backupUnresolvedHistory'
   const percent =
@@ -914,6 +931,8 @@ const ImportConfirm = ({
       : 'historyImportAvailableAction'
     : legacyStaging
       ? 'backupClearStagingAndImport'
+      : reselect
+      ? 'historyImportReselect'
       : errorKey
       ? 'historyImportRetry'
       : 'importStart'
@@ -950,12 +969,14 @@ const ImportConfirm = ({
                 <Button variant="outlined" size="m" onClick={historyImport.cancel}>
                   {t(errorKey ? 'close' : 'cancel')}
                 </Button>
-                {!branchFailure && !unresolved && (
+                {!unresolved && (
                   <Button
                     size="m"
                     onClick={() => {
                       if (preview) {
                         historyImport.acceptChoices()
+                      } else if (reselect) {
+                        historyImport.openPicker()
                       } else {
                         void historyImport.confirm(legacyStaging)
                       }
@@ -987,21 +1008,7 @@ const ImportConfirm = ({
       ) : null}
       {showingProgress && (
         <div className={styles.importProgress}>
-          <div
-            className={styles.importProgressTrack}
-            role="progressbar"
-            aria-label={t('historyImportBusyTitle')}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent ?? undefined}
-          >
-            <span
-              className={
-                percent === null ? styles.importProgressIndeterminate : styles.importProgressFill
-              }
-              style={percent === null ? undefined : { width: String(percent) + '%' }}
-            />
-          </div>
+          <ImportProgressBar label={t('historyImportBusyTitle')} percent={percent} />
           {phase === 'reading' && progress?.reading && progress.reading.total >= 1024 * 1024 && (
             <div className={styles.importProgressHint}>
               {t('historyImportReading', {
@@ -1016,10 +1023,10 @@ const ImportConfirm = ({
       {errorKey && (
         <div className={styles.importErrorBox} role="alert">
           <div className={styles.importErrorBody}>{t(errorKey)}</div>
-          <div className={styles.importErrorHint}>
-            {t(branchFailure || legacyStaging || unresolved
-              ? 'historyImportPreserved' : 'historyImportFailedHint')}
-          </div>
+          {!['backupEmptyHistory', 'backupJsonTooLarge', 'backupStorageFull', 'backupUnresolvedHistory',
+            'backupProtectionNoSpace', 'backupProtectionFailed'].includes(errorKey) && (
+            <div className={styles.importErrorHint}>{t('historyImportPreserved')}</div>
+          )}
         </div>
       )}
     </Modal>
@@ -1086,6 +1093,7 @@ const statusText = (t: ReturnType<typeof useTranslate>, status: Status): string 
   status ? t(status.key, status.reason ? { message: t(status.reason) } : status.params) : ''
 
 const useHistoryImport = () => {
+  const inputRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [status, setStatus] = useState<Status>(null)
   const [result, setResult] = useState<HistoryImportResult | null>(null)
@@ -1100,8 +1108,69 @@ const useHistoryImport = () => {
   const [useBackup, setUseBackup] = useState(() => new Set<string>())
   const importing = useRef(false)
   const pendingChoice = useRef<(ids: ReadonlySet<string> | null) => void>()
+  const source = useRef<string>()
+  const mounted = useRef(false)
+  const [preparing, setPreparing] = useState<{ bytes: number; total: number } | null>(null)
 
-  useEffect(() => () => pendingChoice.current?.(null), [])
+  const releaseSource = () => {
+    if (source.current) {
+      releaseBackupImportSource(source.current)
+    }
+    source.current = undefined
+  }
+
+  useEffect(() => {
+    mounted.current = true
+    let openingNotice: ReturnType<typeof setTimeout> | undefined
+    const update = (event: Event) => {
+      const { selection, state, bytes, total } = event as Event & {
+        selection: string; state: string; bytes: number; total: number
+      }
+      if (state === 'opening') {
+        clearTimeout(openingNotice)
+        source.current = selection
+        openingNotice = setTimeout(() => {
+          if (source.current === selection) {
+            setPreparing({ bytes: 0, total: -1 })
+          }
+        }, 350)
+      } else if (source.current === selection) {
+        clearTimeout(openingNotice)
+        if (state === 'copying') {
+          setPreparing({ bytes, total })
+        } else {
+          setPreparing(null)
+          if (state !== 'ready') {
+            source.current = undefined
+          }
+          if (state === 'no-space' || state === 'unreadable' || state === 'cache-write') {
+            const key = state === 'no-space' ? 'backupStorageFull'
+              : state === 'cache-write' ? 'backupTemporaryWriteFailed' : 'backupSourceUnreadable'
+            setStatus({ key, error: true })
+          }
+        }
+      }
+    }
+    window.addEventListener('freeseekBackupSource', update)
+    return () => {
+      mounted.current = false
+      clearTimeout(openingNotice)
+      window.removeEventListener('freeseekBackupSource', update)
+      pendingChoice.current?.(null)
+      if (!importing.current) {
+        releaseSource()
+      }
+    }
+  }, [])
+
+  const clearFile = () => {
+    releaseSource()
+    setPreparing(null)
+    if (inputRef.current) {
+      inputRef.current.value = ''
+    }
+    setFile(null)
+  }
 
   const resolveChoices = (ids: ReadonlySet<string> | null) => {
     const resolve = pendingChoice.current
@@ -1129,13 +1198,17 @@ const useHistoryImport = () => {
         },
         (preview) =>
           new Promise((resolve) => {
+            if (!mounted.current) {
+              resolve(null)
+              return
+            }
             pendingChoice.current = resolve
             setUseBackup(new Set())
             setPreview(preview)
           }),
         discardLegacyStaging
       )
-      setFile(null)
+      clearFile()
       if (result) {
         const { added, kept, replaced } = result
         setStatus({ key: 'historyImportDoneBody', params: { added, kept, replaced } })
@@ -1147,13 +1220,26 @@ const useHistoryImport = () => {
       setStatus({ key, error: true })
     } finally {
       importing.current = false
+      if (!mounted.current) {
+        releaseSource()
+      }
       setPhase('idle')
     }
   }
 
   return {
+    inputRef,
+    openPicker: () => {
+      const input = inputRef.current
+      if (!input || importing.current) {
+        return
+      }
+      clearFile()
+      input.click()
+    },
     file,
-    busy: phase !== 'idle',
+    busy: phase !== 'idle' || (!file && preparing !== null),
+    preparing,
     status,
     result,
     phase,
@@ -1164,6 +1250,9 @@ const useHistoryImport = () => {
     setUseBackup,
     acceptChoices: () => resolveChoices(useBackup),
     select: (next: File) => {
+      if (importing.current) {
+        return
+      }
       logEvent('backup', 'import.file-selected', { bytes: next.size })
       setErrorKey(null)
       setStatus(null)
@@ -1175,7 +1264,7 @@ const useHistoryImport = () => {
         resolveChoices(null)
       } else if (!importing.current) {
         logEvent('backup', 'import.confirmation-cancelled')
-        setFile(null)
+        clearFile()
       }
     },
     dismissResult: () => setResult(null),
@@ -1191,7 +1280,6 @@ const ImportHistory = ({
   disabled: boolean
 }) => {
   const t = useTranslate()
-  const inputRef = useRef<HTMLInputElement>(null)
   return (
     <div>
       <Row
@@ -1201,24 +1289,39 @@ const ImportHistory = ({
         disabled={disabled}
         onClick={() => {
           if (!disabled) {
-            inputRef.current?.click()
+            historyImport.openPicker()
           }
         }}
       />
       <input
-        ref={inputRef}
+        ref={historyImport.inputRef}
         type="file"
         accept=".zip,application/zip,application/x-zip-compressed"
         hidden
         onChange={(event) => {
           const file = event.target.files?.[0]
-          event.target.value = ''
           if (file) {
             historyImport.select(file)
           }
         }}
       />
-      {historyImport.status ? (
+      {!historyImport.file && historyImport.preparing && (
+        <div className={styles.importSourceProgress}>
+          <div className={styles.importSourceLine}>
+            <span>
+              {t('historyImportPreparingSource')} · {formatSize(historyImport.preparing.bytes)}
+              {historyImport.preparing.total > 0 && ` / ${formatSize(historyImport.preparing.total)}`}
+            </span>
+            <Button size="s" variant="outlined" onClick={historyImport.cancel}>{t('cancel')}</Button>
+          </div>
+          <ImportProgressBar
+            label={t('historyImportPreparingSource')}
+            percent={historyImport.preparing.total > 0
+              ? Math.min(100, Math.round(100 * historyImport.preparing.bytes / historyImport.preparing.total)) : null}
+          />
+        </div>
+      )}
+      {historyImport.status && !historyImport.file ? (
         <div className={clsx(styles.rowNote, historyImport.status.error && styles.errorNote)}>
           {statusText(t, historyImport.status)}
         </div>

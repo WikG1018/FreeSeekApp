@@ -25,6 +25,14 @@ public class BackupPlugin extends Plugin {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Map<String, Save> saves = new HashMap<>();
     private final java.util.concurrent.atomic.AtomicBoolean choosing = new java.util.concurrent.atomic.AtomicBoolean();
+    @PluginMethod public void releaseImportSource(PluginCall call) {
+        Activity activity = getActivity();
+        String id = call.getString("selection", "");
+        activity.runOnUiThread(() -> {
+            if (activity instanceof MainActivity) ((MainActivity) activity).releaseBackupSource(id);
+            call.resolve();
+        });
+    }
     private static final class Save {
         final Uri uri; final OutputStream stream; final long expected;
         final HistoryArchiveOutput archive;

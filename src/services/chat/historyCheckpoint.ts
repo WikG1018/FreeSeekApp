@@ -12,8 +12,16 @@ let recordedCount: number | undefined
 const native = () => Capacitor.getPlatform() === 'android'
 
 /** Keep a presence bit outside WebView IndexedDB. This never saves chat content or identifiers. */
-export const recordHistoryCheckpoint = (present: boolean, sessionCount?: number) => {
-  if (recorded === present && (sessionCount === undefined || sessionCount === recordedCount)) {
+export const recordHistoryCheckpoint = (
+  present: boolean, sessionCount?: number, change: 'observe' | 'delete' | 'replace' = 'observe'
+) => {
+  if (sessionCount !== undefined && change === 'observe') {
+    const previous = readLocalCheckpoint().sessionCount
+    if (previous !== undefined && sessionCount < previous) {
+      return
+    }
+  }
+  if (change === 'observe' && recorded === present && (sessionCount === undefined || sessionCount === recordedCount)) {
     return
   }
   recorded = present
@@ -29,7 +37,7 @@ export const recordHistoryCheckpoint = (present: boolean, sessionCount?: number)
   }
   if (native()) {
     pendingWrite = pendingWrite
-      .then(() => NativeDiagnostics.recordHistory({ present, sessionCount }))
+      .then(() => NativeDiagnostics.recordHistory({ present, sessionCount, change }))
       .catch((error: unknown) => {
         if (recorded === present && recordedCount === sessionCount) {
           recorded = undefined

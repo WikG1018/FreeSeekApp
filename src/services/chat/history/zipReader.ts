@@ -1,4 +1,4 @@
-import { Inflate } from 'fflate'
+import { FlateErrorCode, Inflate } from 'fflate'
 
 const READ_CHUNK_BYTES = 256 * 1024
 const PAYLOAD_CHUNK_BYTES = 2 * 1024 * 1024
@@ -7,10 +7,10 @@ const INFLATE_CHUNK_BYTES = 8 * 1024
 const ZIP64_16 = 0xffff
 const ZIP64_32 = 0xffffffff
 
-/** ZIP 结构损坏或使用了不支持的特性 */
+/** Preserve whether the failure came from the selected file, its encoding, or its ZIP records. */
 export class ArchiveError extends Error {
-  constructor() {
-    super('Invalid or unsupported history archive')
+  constructor(readonly reason: 'invalid' | 'unsupported' | 'unreadable' = 'invalid', options?: ErrorOptions) {
+    super(reason === 'unreadable' ? 'Cannot read the selected file' : 'Invalid or unsupported archive', options)
     this.name = 'ArchiveError'
   }
 }
@@ -21,7 +21,7 @@ const invalid = (): never => {
 
 /** 本地文件头签名 PK\x03\x04，用于在解析前区分 ZIP 与其他文件。 */
 export const isZipFile = async (file: File) => {
-  const bytes = new Uint8Array(await file.slice(0, 4).arrayBuffer())
+  const bytes = await readBytes(file, 0, Math.min(file.size, 4))
   return bytes.length === 4 && bytes.every((byte, index) => byte === [0x50, 0x4b, 3, 4][index])
 }
 
@@ -53,9 +53,16 @@ const readBytes = async (file: File, start: number, length: number) => {
   ) {
     invalid()
   }
-  const bytes = new Uint8Array(await file.slice(start, start + length).arrayBuffer())
+  let buffer: ArrayBuffer
+  try {
+    buffer = await file.slice(start, start + length).arrayBuffer()
+  } catch (cause) {
+    throw new ArchiveError('unreadable', { cause })
+  }
+  const bytes = new Uint8Array(buffer)
   if (bytes.length !== length) {
-    invalid()
+    // The range was inside the File when selected, but the provider no longer supplies all its bytes.
+    throw new ArchiveError('unreadable')
   }
   return bytes
 }
@@ -113,7 +120,12 @@ const decodePath = (bytes: Uint8Array, flags: number) => {
   if (!(flags & 0x800) && bytes.some((byte) => byte > 0x7f)) {
     invalid()
   }
-  const path = new TextDecoder('utf-8', { fatal: true }).decode(bytes).normalize('NFC')
+  let path: string
+  try {
+    path = new TextDecoder('utf-8', { fatal: true }).decode(bytes).normalize('NFC')
+  } catch (cause) {
+    throw new ArchiveError('invalid', { cause })
+  }
   if (!path || path.includes('\\') || path.includes('\0') || /^[A-Za-z]:/.test(path)) {
     invalid()
   }
@@ -243,9 +255,11 @@ const readDirectory = async (file: File): Promise<Directory> => {
     const extraLength = view.getUint16(30, true)
     const next = cursor + 46 + nameLength + extraLength + view.getUint16(32, true)
     // 只允许 deflate 选项、data descriptor 与 UTF-8 标志。
+    if ((flags & 1) || (method !== 0 && method !== 8)) {
+      throw new ArchiveError('unsupported')
+    }
     if (
       flags & ~0x80e ||
-      (method !== 0 && method !== 8) ||
       ((view.getUint32(38, true) >>> 16) & 0xf000) === 0xa000 ||
       next > size
     ) {
@@ -398,14 +412,31 @@ export const archiveSize = async (file: File) => {
   }
 }
 
+const inflateChunk = (inflate: Inflate, chunk: Uint8Array, final: boolean) => {
+  try {
+    inflate.push(chunk, final)
+  } catch (cause) {
+    const code = (cause as { code?: number } | null)?.code
+    if (typeof code === 'number' && code >= FlateErrorCode.UnexpectedEOF && code <= FlateErrorCode.InvalidDistance) {
+      throw new ArchiveError('invalid', { cause })
+    }
+    throw cause
+  }
+}
+
 /**
- * 按条目在文件中的物理顺序逐条、逐块解压，跳过目录条目。
+ * 默认按物理顺序逐条、逐块解压，跳过目录条目。自定义读取顺序时仍按原始物理边界校验。
  * 调用方必须消费完当前条目的数据，再请求下一个条目。
  */
-export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
+export async function* readArchive(file: File, priority?: (path: string) => number): AsyncGenerator<ArchiveEntry> {
   const directory = await directoryFor(file)
   const read = cachedReader(file)
-  for (const [index, entry] of directory.entries.entries()) {
+  const order = priority
+    ? directory.entries.map((entry, index) => ({ index, rank: priority(entry.path) }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index).map(({ index }) => index)
+    : directory.entries.keys()
+  for (const index of order) {
+    const entry = directory.entries[index]
     const boundary = directory.entries[index + 1]?.offset ?? directory.offset
     const start = await readEntryOffset(read, entry, boundary)
     if (entry.path.endsWith('/')) {
@@ -441,13 +472,13 @@ export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
         }
         for (let cursor = 0; cursor < chunk.length; cursor += INFLATE_CHUNK_BYTES) {
           const end = Math.min(cursor + INFLATE_CHUNK_BYTES, chunk.length)
-          inflate.push(chunk.subarray(cursor, end), offset + end === entry.compressedSize)
+          inflateChunk(inflate, chunk.subarray(cursor, end), offset + end === entry.compressedSize)
           // yield 暂停解压，等待调用方完成异步写入；不缓存整个条目。
           yield* pending.splice(0)
         }
       }
       if (inflate && entry.compressedSize === 0) {
-        inflate.push(new Uint8Array(), true)
+        inflateChunk(inflate, new Uint8Array(), true)
         yield* pending.splice(0)
       }
       if (written !== entry.size || (crc ^ 0xffffffff) >>> 0 !== entry.crc) {

@@ -1,10 +1,10 @@
 .recovery {
   display: grid;
-  justify-items: center;
+  justify-items: stretch;
   gap: 8px;
   padding: 4px 0;
   max-width: 28rem;
-  text-align: center;
+  text-align: start;
 }
 
 .note,
@@ -25,3 +25,68 @@
 .outcome p {
   margin: 0;
 }
+.startup {
+  width: min(100%, 22rem);
+  box-sizing: border-box;
+  text-align: start;
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 18px;
+  border-radius: 14px;
+  color: var(--fs-accent-text);
+  background: var(--fs-accent-wash);
+}
+
+.mark svg { width: 23px; height: 23px; }
+.startup h2 {
+  margin: 0 0 8px;
+  font-size: 1.375rem;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-primary);
+}
+
+.description { margin: 0; line-height: 1.65; }
+.startup .error { margin-top: 12px; }
+.progress { margin-top: 24px; }
+.progressLabel { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.progressLabel > :first-child { color: var(--dsw-alias-label-primary); }
+.count { font-variant-numeric: tabular-nums; }
+.progress progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: 10px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: var(--fs-accent-wash);
+  accent-color: var(--fs-accent-fill);
+}
+.progress progress::-webkit-progress-bar { background: var(--fs-accent-wash); }
+.progress progress::-webkit-progress-value { background: var(--fs-accent-fill); border-radius: 6px; }
+.progress progress::-moz-progress-bar { background: var(--fs-accent-fill); border-radius: 6px; }
+.progress progress:indeterminate { appearance: auto; }
+.actions { margin-top: 22px; }
+.options { margin-top: 8px; }
+.options summary, .optionList button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  cursor: pointer;
+  font: inherit;
+  color: var(--dsw-alias-label-secondary);
+}
+.options summary { width: fit-content; list-style: none; }
+.options summary::-webkit-details-marker { display: none; }
+.options[open] summary svg { transform: rotate(180deg); }
+.options summary:focus-visible, .optionList button:focus-visible { outline: 2px solid var(--fs-accent-text); outline-offset: 2px; }
+.optionList { display: grid; border-top: 1px solid var(--dsw-alias-border-l2); }
+.optionList button { width: 100%; border: 0; background: transparent; padding: 0; text-align: start; color: var(--dsw-alias-label-primary); }
+.optionList button:hover, .options summary:hover { color: var(--fs-accent-text); }

@@ -29,6 +29,26 @@ public class RetainedClientLogTest {
     }
 
     @Test
+    public void retainsEvidenceOfPartialHistoryLossWithoutChatContents() throws Exception {
+        JSONObject compared = retained("storage", "history.primary-rows-missing", new JSONObject()
+            .put("sessionCount", 1).put("protectedCount", 3).put("missingCount", 2)
+            .put("sessionId", "private-id").put("title", "private-title"));
+        assertEquals(1, compared.getInt("sessionCount"));
+        assertEquals(3, compared.getInt("protectedCount"));
+        assertEquals(2, compared.getInt("missingCount"));
+        assertEquals(3, compared.length());
+        JSONObject result = retained("storage", "history.vault-restored", new JSONObject()
+            .put("restoredCount", 2).put("keptCount", 1).put("missingOriginalCount", 0)
+            .put("skippedCount", 0).put("partial", true).put("content", "private-body"));
+        assertEquals(2, result.getInt("restoredCount"));
+        assertEquals(1, result.getInt("keptCount"));
+        assertEquals(0, result.getInt("missingOriginalCount"));
+        assertEquals(0, result.getInt("skippedCount"));
+        assertEquals(true, result.getBoolean("partial"));
+        assertFalse(result.has("content"));
+    }
+
+    @Test
     public void keepsOnlyKnownStartupRouteValues() throws Exception {
         String[] sources = { "native", "database", "legacy" };
         for (int index = 0; index < sources.length; index++) {

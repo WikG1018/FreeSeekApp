@@ -1034,6 +1034,20 @@ button.row:active:not(:disabled),
   margin-top: 12px;
 }
 
+.importSourceProgress {
+  padding: 0 14px 14px;
+}
+
+.importSourceLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+
 .importProgressTrack {
   position: relative;
   height: 6px;

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { showToast } from '../../components/base/toastState.js'
 import { openSettings } from '../../components/settings/settingsDialogState.js'
 import { historyVaultAvailable } from './historyVaultNative.js'
+import { readLocalCheckpoint } from './historyCheckpoint.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import { translate, type TranslationMessage, type TranslationParams } from '../../i18n/index.js'
@@ -975,7 +976,7 @@ const historyReadFailure = (error: unknown): db.HistoryRecoveryReason =>
       : 'unreadable'
 
 export const historyMissingMessage = (reason?: db.HistoryRecoveryReason) =>
-  reason === 'empty-after-known-history'
+  reason === 'partial-loss' ? 'historyPartialLoss' : reason === 'empty-after-known-history'
     ? 'historyEmptyAfterKnownHistory'
     : reason === 'selection-uncertain'
       ? 'historySelectionUncertain'
@@ -998,11 +999,12 @@ const resyncSessions = () => {
         return
       }
       const merged = new Map(summaries.map((session) => [session.id, session]))
+      const unexpectedlySmaller = summaries.length < (readLocalCheckpoint().sessionCount ?? 0)
       let unavailable = 0
       for (const session of before.sessions) {
         if (unsavedSessions.has(session.id)) {
           merged.set(session.id, session)
-        } else if (before.historyMissing && summaries.length > 0 && !merged.has(session.id)) {
+        } else if ((before.historyMissing || unexpectedlySmaller) && summaries.length > 0 && !merged.has(session.id)) {
           merged.set(session.id, session)
           unavailable += 1
         }
@@ -1012,12 +1014,16 @@ const resyncSessions = () => {
         sessions: sortSessions([...merged.values()]),
         activeId: activeId && merged.has(activeId) ? activeId : null,
         historyMissing: unavailable > 0,
-        historyRecoveryReason: unavailable ? 'unreadable' : undefined,
+        historyRecoveryReason: unavailable ? 'partial-loss' : undefined,
       })
       logEvent('storage', 'sessions.resynced', {
         sessionCount: summaries.length,
         unavailableCount: unavailable,
       })
+      if (summaries.length && historyVaultAvailable() && (unavailable ||
+        before.historyRecoveryReason === 'partial-loss' || before.sessions.some(row => !merged.has(row.id)))) {
+        void import('./historyVault.js').then(vault => vault.protectAllHistory(false, true))
+      }
     } catch (error) {
       const historyReason = historyReadFailure(error)
       if (current()) {
@@ -1025,6 +1031,10 @@ const resyncSessions = () => {
           historyMissing: before.sessions.length > 0 || error instanceof db.HistoryMissingError,
           historyRecoveryReason: historyReason,
         })
+        if (historyReason === 'empty-after-known-history' && historyVaultAvailable()) {
+          void import('./historyVault.js').then(vault => vault.restoreHistoryVault({ automatic: true }))
+            .catch(db.reportStorageError('recover missing chats after reconnect'))
+        }
       }
       logEvent(
         'storage',
@@ -1113,7 +1123,7 @@ export const initChat = (allowEmpty = false): Promise<void> => {
         }
         set({ ready: true, sessions: sortSessions(summaries), activeId: restore, sendQueues })
         if (historyVaultAvailable()) {
-          void import('./historyVault.js').then(vault => vault.protectAllHistory(false))
+          void import('./historyVault.js').then(vault => vault.protectAllHistory(false, !allowEmpty))
         }
         void requestPersistentStorage()
         const missingModes = summaries.filter(({ mode }) => mode === undefined).map(({ id }) => id)
@@ -1169,18 +1179,15 @@ export const initChat = (allowEmpty = false): Promise<void> => {
           // The merge waits for this startup read to finish before touching either history store.
           void import('./historyVault.js')
             .then(async ({ restoreHistoryVault }) => {
-              if (!(await db.vaultCommitProof()).canRestoreAutomatically) {
+              const proof = await db.vaultCommitProof()
+              if (!proof.canRestoreAutomatically) {
+                if (proof.canRestoreMissing && !get().ready) {
+                  await initChat()
+                }
                 return
               }
               logEvent('storage', 'history.auto-restore-started')
-              const result = await restoreHistoryVault({ automatic: true })
-              if (result && (result.sessions > 0 || result.skipped)) {
-                showToast({
-                  key: result.skipped ? 'historyVaultAutoRestoredSkipped'
-                    : result.missing > 0 ? 'historyVaultAutoRestoredPartial' : 'historyVaultAutoRestored',
-                  params: { count: result.sessions, missing: result.missing, skipped: result.skipped ?? 0 },
-                })
-              }
+              await restoreHistoryVault({ automatic: true })
             })
             .catch(db.reportStorageError('restore from on-device backup'))
         }
@@ -1430,7 +1437,7 @@ export const mergeHistory = (
   rollback: () => Promise<void>,
   repairs?: ReadonlyMap<string, string | null>,
   { onlyAfterLoss = false, discardLegacyStaging = false, importedWorkspaces }: {
-    onlyAfterLoss?: boolean
+    onlyAfterLoss?: boolean | 'missing'
     discardLegacyStaging?: boolean
     importedWorkspaces?: () => ReadonlyMap<string, readonly string[]> | undefined
   } = {}
@@ -1453,13 +1460,14 @@ export const mergeHistory = (
       if (saved.some((ok) => !ok)) {
         throw new BackupError('backupSaveBeforeMerge')
       }
-      if (onlyAfterLoss && (
-        get().ready ||
-        get().historyRecoveryReason !== 'empty-after-known-history' ||
-        !(await db.vaultCommitProof()).canRestoreAutomatically
-      )) {
-        logEvent('storage', 'history.auto-restore-skipped')
-        return null
+      if (onlyAfterLoss) {
+        const proof = await db.vaultCommitProof()
+        const eligible = onlyAfterLoss === 'missing' ? get().ready && proof.canRestoreMissing :
+          get().historyRecoveryReason === 'empty-after-known-history' && proof.canRestoreAutomatically
+        if (!eligible) {
+          logEvent('storage', 'history.auto-restore-skipped')
+          return null
+        }
       }
       const reserved = await db.prepareHistoryMerge(discardLegacyStaging)
       const discard = async () => {

@@ -4,7 +4,7 @@ import { logEvent } from '../../diagnostics/log.js'
 import { readJsonEntry as readJson, type ImportProgress } from './readJson.js'
 import { BackupError, fail } from './errors.js'
 import type { SessionIndexEntry } from './format.js'
-import { INDEX_PATH, MANIFEST_PATH, USER_PATH, parseSessionPath, sessionFilesDir } from './paths.js'
+import { INDEX_PATH, MANIFEST_PATH, USER_PATH, parseSessionPath } from './paths.js'
 import { checkManifest, readSessionFile, readSessionIndex } from './schema.js'
 import { BranchImportError, toLocalSession } from './toLocal.js'
 import {
@@ -22,6 +22,36 @@ import {
   type ArchiveEntry,
 } from './zipReader.js'
 import { stageArchiveFile, useDiskForArchive } from './stageArchiveFile.js'
+
+// ZIP entry order is independent of the references between conversations and images.
+const historyEntryPriority = (path: string): number => {
+  if (path === MANIFEST_PATH) {
+    return 0
+  }
+  if (path === USER_PATH) {
+    return 1
+  }
+  if (parseSessionPath(path) !== null) {
+    return 2
+  }
+  if (path === INDEX_PATH) {
+    return 3
+  }
+  return 4
+}
+
+const readBackup = async <T>(read: () => Promise<T>): Promise<T> => {
+  try {
+    return await read()
+  } catch (error) {
+    if (!(error instanceof ArchiveError)) {
+      throw error
+    }
+    const key = error.reason === 'unreadable' ? 'backupSourceUnreadable'
+      : error.reason === 'unsupported' ? 'backupUnsupportedZip' : 'backupIncomplete'
+    throw new BackupError(key, { cause: error.cause ?? error })
+  }
+}
 
 export type ArchivePartial = { skippedSessions: number; missingOriginals: number }
 
@@ -54,46 +84,42 @@ const imageType = (bytes: Uint8Array): string => {
 }
 
 /**
- * 检查 ZIP 格式、首个 manifest 条目及格式版本。
+ * 检查 ZIP 格式及根目录清单，无需依赖清单在 ZIP 中的物理位置。
  * 校验失败时保留正在生成的回答和现有暂存数据。
  */
-export const checkArchiveFormat = async (file: File): Promise<void> => {
+export const checkArchiveFormat = (file: File) => readBackup(async () => {
   if (!(await isZipFile(file))) {
     fail('backupUnrecognized')
   }
-  try {
-    for await (const entry of readArchive(file)) {
-      if (entry.path !== MANIFEST_PATH) {
-        fail('backupUnrecognized')
-      }
-      const data = await readJson(entry)
-      if (isNativeManifest(data)) {
-        const native = readNativeManifest(data)
-        if (!native.sessions.length) {
-          fail('backupEmptyHistory')
-        }
-        return
-      }
-      checkManifest(data)
-      return
+  for await (const entry of readArchive(file, historyEntryPriority)) {
+    if (entry.path !== MANIFEST_PATH) {
+      fail('backupUnrecognized')
     }
-  } catch (error) {
-    throw error instanceof ArchiveError ? new BackupError('backupIncomplete') : error
+    const data = await readJson(entry)
+    if (isNativeManifest(data)) {
+      const native = readNativeManifest(data)
+      if (!native.sessions.length) {
+        fail('backupEmptyHistory')
+      }
+      return 'freeseek' as const
+    }
+    checkManifest(data)
+    return 'deepseek' as const
   }
   return fail('backupUnrecognized')
-}
+})
 
 /**
  * 流式导入：manifest → user（不导入）→ 全部会话 JSON → index → 全部图片。
- * 也支持会话与图片交错排列、index 位于末尾的条目顺序。
+ * 归档中的物理顺序不影响 DeepSeek 会话及图片的关联。
  * 会话读完立即暂存，只保留图片路径映射；图片全部读完后逐会话回填 MIME，不改变图片身份。
- * 写入导入暂存存储；调用方负责先清空暂存，成功后替换正式数据，失败时清理暂存。
+ * 只写入暂存；调用方在检查重复项后合并，失败时清理暂存。
  */
-export const importArchive = async (
+export const importArchive = (
   file: File,
   mapFileId: (id: string) => string,
   onProgress?: ImportProgress
-): Promise<{ settings?: NativeBackupSettings; skipped: number; archivePartial?: ArchivePartial }> => {
+): Promise<{ settings?: NativeBackupSettings; skipped: number; archivePartial?: ArchivePartial }> => readBackup(async () => {
   if (!(await isZipFile(file))) {
     fail('backupUnrecognized')
   }
@@ -107,7 +133,6 @@ export const importArchive = async (
   const stored = new Map<string, string>()
   let manifest = false
   let index: SessionIndexEntry[] | undefined
-  let currentSessionId: string | undefined
   let processed = 0
   const { total, expandedBytes } = await archiveSize(file)
   const useDisk = await useDiskForArchive(expandedBytes)
@@ -131,85 +156,76 @@ export const importArchive = async (
   onProgress?.(processed, total)
   const read = (entry: ArchiveEntry, kind?: 'session') => readJson(entry, onRead, kind)
 
-  try {
-    const entries = readArchive(file)
-    for await (const entry of entries) {
-      const { path } = entry
-      const sessionId = parseSessionPath(path)
-      if (!manifest) {
-        if (path !== MANIFEST_PATH) {
-          fail('backupUnrecognized')
+  const entries = readArchive(file, historyEntryPriority)
+  for await (const entry of entries) {
+    const { path } = entry
+    const sessionId = parseSessionPath(path)
+    if (!manifest) {
+      if (path !== MANIFEST_PATH) {
+        fail('backupUnrecognized')
+      }
+      const data = await read(entry)
+      if (isNativeManifest(data)) {
+        const native = readNativeManifest(data)
+        logEvent('backup', 'import.format-detected', {
+          format: 'freeseek',
+          sessionCount: native.sessions.length,
+          partial: native.partial?.kind,
+        })
+        if (!native.sessions.length) {
+          fail('backupEmptyHistory')
         }
-        const data = await read(entry)
-        if (isNativeManifest(data)) {
-          const native = readNativeManifest(data)
-          logEvent('backup', 'import.format-detected', {
-            format: 'freeseek',
-            sessionCount: native.sessions.length,
-            partial: native.partial?.kind,
-          })
-          if (!native.sessions.length) {
-            fail('backupEmptyHistory')
-          }
-          const settings = await importNativeEntries(
-            entries, native, total, useDisk, mapFileId, onProgress
-          )
-          const archivePartial = native.partial?.kind === 'unreadable'
-            ? {
-                skippedSessions: native.partial.skippedSessions,
-                missingOriginals: native.partial.missingOriginals ?? 0,
-              }
-            : undefined
-          return { settings, skipped: 0, archivePartial }
-        }
-        checkManifest(data)
-        logEvent('backup', 'import.format-detected', { format: 'deepseek' })
-        manifest = true
-      } else if (path === USER_PATH && !index && seenSessions.size === 0) {
-        // 账号信息（已脱敏）不导入；文件可能缺失。
-        await skipEntry(entry)
-      } else if (sessionId !== null && !index) {
-        const session = readSessionFile(await read(entry, 'session'))
-        if (session.id !== sessionId || seenSessions.has(sessionId)) {
-          fail('backupIncomplete')
-        }
-        seenSessions.add(sessionId)
-        currentSessionId = sessionId
-        try {
-          const local = toLocalSession(session)
-          if (local.images.size > 0) {
-            sessionsWithImages.add(sessionId)
-          }
-          for (const [imagePath, id] of local.images) {
-            images.set(imagePath, mapFileId(id))
-          }
-          await db.addStagingSession(mapSessionFileIds(local.session, mapFileId))
-          recoveredSelections += Number(local.recoveredSelection)
-        } catch (error) {
-          if (!(error instanceof BranchImportError)) {
-            throw error
-          }
-          skipped += 1
-          branchErrors[error.reason] = (branchErrors[error.reason] ?? 0) + 1
-        }
-      } else if (path === INDEX_PATH && !index) {
-        index = readSessionIndex(await read(entry))
-      } else if (
-        index
-          ? seenSessions.has(/^chat_sessions\/([^/]+)_files\//.exec(path)?.[1] ?? '')
-          : currentSessionId && path.startsWith(sessionFilesDir(currentSessionId))
-      ) {
-        // 没有被引用的条目不保存，引用了但缺失的图片只展示文件名。
-        const id = images.get(path)
-        await (id === undefined ? skipEntry(entry) : saveImage(entry, id))
-      } else {
+        const settings = await importNativeEntries(
+          entries, native, total, useDisk, mapFileId, onProgress
+        )
+        const archivePartial = native.partial?.kind === 'unreadable'
+          ? {
+              skippedSessions: native.partial.skippedSessions,
+              missingOriginals: native.partial.missingOriginals ?? 0,
+            }
+          : undefined
+        return { settings, skipped: 0, archivePartial }
+      }
+      checkManifest(data)
+      logEvent('backup', 'import.format-detected', { format: 'deepseek' })
+      manifest = true
+    } else if (path === USER_PATH && !index && seenSessions.size === 0) {
+      // 账号信息（已脱敏）不导入；文件可能缺失。
+      await skipEntry(entry)
+    } else if (sessionId !== null && !index) {
+      const session = readSessionFile(await read(entry, 'session'))
+      if (session.id !== sessionId || seenSessions.has(sessionId)) {
         fail('backupIncomplete')
       }
-      processed += 1
-      onProgress?.(processed, total)
+      seenSessions.add(sessionId)
+      try {
+        const local = toLocalSession(session)
+        if (local.images.size > 0) {
+          sessionsWithImages.add(sessionId)
+        }
+        for (const [imagePath, id] of local.images) {
+          images.set(imagePath, mapFileId(id))
+        }
+        await db.addStagingSession(mapSessionFileIds(local.session, mapFileId))
+        recoveredSelections += Number(local.recoveredSelection)
+      } catch (error) {
+        if (!(error instanceof BranchImportError)) {
+          throw error
+        }
+        skipped += 1
+        branchErrors[error.reason] = (branchErrors[error.reason] ?? 0) + 1
+      }
+    } else if (path === INDEX_PATH && !index) {
+      index = readSessionIndex(await read(entry))
+    } else if (index && seenSessions.has(/^chat_sessions\/([^/]+)_files\//.exec(path)?.[1] ?? '')) {
+      // 没有被引用的条目不保存，引用了但缺失的图片只展示文件名。
+      const id = images.get(path)
+      await (id === undefined ? skipEntry(entry) : saveImage(entry, id))
+    } else {
+      fail('backupIncomplete')
     }
-  } catch (error) {
-    throw error instanceof ArchiveError ? new BackupError('backupIncomplete') : error
+    processed += 1
+    onProgress?.(processed, total)
   }
   if (!manifest) {
     fail('backupUnrecognized')
@@ -240,4 +256,4 @@ export const importArchive = async (
   }
   await db.updateStagingFileTypes(stored, sessionsWithImages)
   return { skipped }
-}
+})

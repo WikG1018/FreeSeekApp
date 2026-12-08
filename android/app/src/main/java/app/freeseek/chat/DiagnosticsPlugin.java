@@ -63,6 +63,7 @@ public class DiagnosticsPlugin extends Plugin {
     public void recordHistory(PluginCall call) {
         boolean present = Boolean.TRUE.equals(call.getBoolean("present", false));
         Integer count = call.getInt("sessionCount");
+        String change = call.getString("change", "observe");
         if (count != null && (count < 0 || present != (count > 0))) {
             call.reject("Invalid history verification");
             return;
@@ -70,10 +71,17 @@ public class DiagnosticsPlugin extends Plugin {
         historyWorker.execute(() -> {
             try {
                 SharedPreferences preferences = getContext().getSharedPreferences(HISTORY_PREFERENCES, Context.MODE_PRIVATE);
-                SharedPreferences.Editor edit = preferences.edit().putBoolean("has-conversations", present);
+                int prior = preferences.getInt("verified-count", 0);
+                if (count != null && count < prior && !"replace".equals(change) && !"delete".equals(change)) {
+                    call.resolve();
+                    return;
+                }
+                int verified = count == null ? 0 : "delete".equals(change) ? Math.max(count, prior - 1) : count;
+                boolean hasChats = count == null ? present : verified > 0;
+                SharedPreferences.Editor edit = preferences.edit().putBoolean("has-conversations", hasChats);
                 if (count != null) {
-                    edit.putInt("verified-count", count).putLong("verified-at", System.currentTimeMillis());
-                } else if (preferences.getBoolean("has-conversations", false) != present) {
+                    edit.putInt("verified-count", verified).putLong("verified-at", System.currentTimeMillis());
+                } else if (preferences.getBoolean("has-conversations", false) != hasChats) {
                     edit.remove("verified-count").remove("verified-at");
                 }
                 if (edit.commit()) call.resolve();

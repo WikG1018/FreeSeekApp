@@ -1,0 +1,1 @@
+Preserves saved conversations across legacy upgrades and automatically recovers missing chats and available attachments without overwriting newer edits. Recovery shows separate chat and attachment progress. Android backup imports work with more file providers, show preparation progress and can be cancelled.

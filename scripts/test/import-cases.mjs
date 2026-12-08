@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { zipSync, strToU8 } from 'fflate'
+import { unzipSync, zipSync, strToU8 } from 'fflate'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { capturePortableSummary, runPortableSummaryCases, savePortableSummaryArchive } from './portable-summary-cases.mjs'
@@ -155,6 +155,104 @@ const branchBackup = (sessions, images = {}) => {
 
 export const runImportCases = async ({ run }) => {
   await runPortableSummaryCases(run)
+  await run('history import reopens the picker when a selected backup becomes unreadable', async (page) => {
+    const path = resolve('tmp/regression', `selected-history-${process.pid}.zip`)
+    const bytes = branchBackup([branchSession('from-backup', [
+      branchMessage(1, null, 'USER', '备份里的正文'),
+    ], 1)])
+    await writeFile(path, bytes)
+    try {
+      await page.evaluate(async () => {
+        const a = window.__audit
+        await a.seed([a.fixtures.session({ id: 'local', messages: [a.fixtures.user('1', '本机原文')] })])
+        a.settingsDialog.openSettings('data')
+      })
+      const input = page.locator('input[type="file"][accept*="application/zip"]')
+      await input.setInputFiles(path)
+      const start = page.getByRole('button', { name: '开始导入', exact: true })
+      await start.waitFor()
+      // Returning from Android's picker can deliver queued progress after the File change.
+      await page.evaluate(() => {
+        for (const state of ['opening', 'copying', 'ready']) {
+          window.dispatchEvent(Object.assign(new Event('freeseekBackupSource'), {
+            selection: 'synthetic-source', state, bytes: 1, total: 1,
+          }))
+        }
+      })
+      assert.ok(await start.isVisible())
+      await unlink(path)
+      await start.click()
+      const failure = page.getByRole('dialog', { name: '导入失败', exact: true })
+      await failure.waitFor()
+      assert.match(await failure.innerText(), /无法读取所选备份/)
+      const state = await page.evaluate(async () => {
+        const { db, diagnostics } = window.__audit
+        const event = (await diagnostics.readDiagnosticLogs()).events.findLast((e) => e.event === 'import.failed')
+        return {
+          present: (await db.loadSession('local')).messages[0].content,
+          added: Boolean(await db.loadSession('from-backup')),
+          failureKey: event?.details?.failureKey,
+          phase: event?.details?.phase,
+        }
+      })
+      assert.deepEqual(state, { present: '本机原文', added: false, failureKey: 'backupSourceUnreadable', phase: 'check-archive' })
+      await writeFile(path, bytes)
+      const [picker] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        failure.getByRole('button', { name: '重新选择备份', exact: true }).click(),
+      ])
+      await picker.setFiles(path)
+      await start.click()
+      await page.getByRole('dialog', { name: '导入完成', exact: true }).waitFor()
+      assert.deepEqual(await page.evaluate(async () =>
+        Promise.all(['local', 'from-backup'].map(async (id) =>
+          (await window.__audit.db.loadSession(id)).messages[0].content
+        ))
+      ), ['本机原文', '备份里的正文'])
+    } finally {
+      await unlink(path).catch((error) => { if (error.code !== 'ENOENT') throw error })
+    }
+  })
+  await run('history import distinguishes an invalid deflate block from a local storage failure', async (page) => {
+    const corrupt = Buffer.from(zipSync({
+      'manifest.json': strToU8('{"export_format_version":3}'),
+    }, { level: 6 }))
+    assert.equal(corrupt.readUInt16LE(8), 8)
+    const data = 30 + corrupt.readUInt16LE(26) + corrupt.readUInt16LE(28)
+    corrupt[data] |= 6 // Reserved DEFLATE block type in the manifest.
+    const result = await page.evaluate(async (encoded) => {
+      const a = window.__audit
+      await a.seed([a.fixtures.session({ id: 'keep', messages: [a.fixtures.user('m', '原有正文')] })])
+      const errorFor = async (file) => {
+        try { await a.backup.importHistory(file); return null }
+        catch (error) { return error.key }
+      }
+      const invalid = await errorFor(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], 'broken.zip'))
+      const valid = new File([await a.exportArchive([a.fixtures.session({ id: 'incoming' })])], 'valid.zip')
+      const add = IDBObjectStore.prototype.add
+      let storage
+      try {
+        IDBObjectStore.prototype.add = function (...args) {
+          if (this.name === 'sessionsStaging') throw new DOMException('Test database unavailable', 'InvalidStateError')
+          return add.apply(this, args)
+        }
+        storage = await errorFor(valid)
+      } finally { IDBObjectStore.prototype.add = add }
+      const { events } = await a.diagnostics.readDiagnosticLogs()
+      const report = events.filter(e => e.event === 'import.failed').map(e => [
+        e.details.failureKey, e.details.phase,
+      ]).sort()
+      const before = await a.db.getStorageSummary()
+      const retried = await a.backup.importHistory(valid)
+      return { invalid, storage, report, staged: before.alternateSessionCount, added: retried.added,
+        original: (await a.db.loadSession('keep')).messages[0].content }
+    }, corrupt.toString('base64'))
+    assert.deepEqual(result, {
+      invalid: 'backupIncomplete', storage: 'backupLocalStorageFailed',
+      report: [['backupIncomplete', 'check-archive'], ['backupLocalStorageFailed', 'read-archive']],
+      staged: 0, added: 1, original: '原有正文',
+    })
+  })
   await run('merge import selects duplicate versions and keeps both sets of attachment bytes', async (page) => {
     const encoded = await page.evaluate(async () => {
       const a = window.__audit
@@ -387,13 +485,16 @@ export const runImportCases = async ({ run }) => {
       branchMessage(1, 2, 'USER', '环中的提问'),
       branchMessage(2, 1, 'ASSISTANT', '环中的回复'),
     ], 2)
+    const archived = branchBackup([healthy, duplicate, bad, cycle], {
+      [attach(healthy, 'readable-image')]: png,
+      [attach(bad, 'broken-image')]: png,
+    })
+    // A ZIP's physical order does not define its contents. Keep the same entry bytes
+    // and put the images and index first, with the manifest last.
     const pack = {
       name: '聊天迁移.zip',
       mimeType: 'application/zip',
-      buffer: branchBackup([healthy, duplicate, bad, cycle], {
-        [attach(healthy, 'readable-image')]: png,
-        [attach(bad, 'broken-image')]: png,
-      }),
+      buffer: Buffer.from(zipSync(Object.fromEntries(Object.entries(unzipSync(archived)).reverse()))),
     }
     await page.setViewportSize({ width: 320, height: 680 })
     await page.evaluate(async () => {

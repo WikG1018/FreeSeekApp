@@ -30,6 +30,7 @@ final class RetainedClientLog {
     private static final ArrayList<JSONObject> events = new ArrayList<>();
     private static final Set<String> scopes = fields("app api upload chat storage backup update speech search settings persona usage ui diagnostics");
     private static final Set<String> measures = fields("sessionCount previousSessionCount indexCount alternateCount restoredCount previousCount "
+        + "protectedCount missingCount keptCount skippedCount missingOriginalCount "
         + "activeCount actualKeyCount indexEntryCount databaseVersion previousVersion requestedVersion alternateKeyCount "
         + "verifiedAt elapsedMs timeoutMs attempt attempts retry retries status httpStatus statusCode code bytes "
         + "writtenBytes receivedBytes expectedBytes totalBytes expandedBytes fileCount originalBytes attachmentCount entryCount processed total "
@@ -77,7 +78,7 @@ final class RetainedClientLog {
     private static final Set<String> limitKeys = fields("contextLimitTokens requestedTokens outputLimitTokens");
     private static final Set<String> startupSources = fields("native database legacy");
     private static final Set<String> startupPages = fields("last-chat new-chat");
-    private static final Set<String> historyReasons = fields("empty-after-known-history unreadable read-timeout checkpoint-timeout selection-uncertain");
+    private static final Set<String> historyReasons = fields("empty-after-known-history partial-loss unreadable read-timeout checkpoint-timeout selection-uncertain");
     private static final Set<String> historyRepairStates = fields("both-empty consistent conflict one-store");
     private static final Set<String> compressionPhases = fields("leaf merge");
     private static final Set<String> compressionTransports = fields("streaming non-streaming");

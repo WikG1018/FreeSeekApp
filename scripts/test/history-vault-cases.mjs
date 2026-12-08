@@ -427,6 +427,7 @@ export const runHistoryVaultCases = async (run) => {
     })
     await page.reload()
     const button = page.getByRole('button', { name: '导出本机恢复副本', exact: true })
+    await page.getByRole('main').getByText('其他选项', { exact: true }).click()
     await button.click()
     await page.getByText('备份已保存', { exact: true }).waitFor().catch(async (error) => {
       const notices = await page.getByRole('alert').allTextContents()
@@ -531,6 +532,7 @@ export const runHistoryVaultCases = async (run) => {
     vault.faults.set('readSession', 'UNREADABLE')
     await page.reload()
     await page.getByRole('alert').getByText(/没能从备份找回聊天/).waitFor()
+    await page.getByRole('main').getByText('其他选项', { exact: true }).click()
     await page.getByRole('main').getByRole('button', { name: '暂不恢复，进入首页', exact: true }).click()
     await page.getByTestId('chat-composer').waitFor()
     await page.evaluate(() => window.__audit.settingsDialog.openSettings('data'))
@@ -571,6 +573,80 @@ export const runHistoryVaultCases = async (run) => {
     assert.equal(vault.calls.filter(({ method }) => method === 'restoreOriginal').length, 1)
     await inspectAfterReload(page)
     assert.equal(vault.calls.filter(({ method }) => method === 'restoreOriginal').length, 1)
+  })
+
+  await nativeApp(run, 'restores only missing chats when new chats have concealed partial primary loss', async (page, vault) => {
+    await saveChats(page, { gone: '应当找回', survivor: '旧内容', deleted: '主动删除' })
+    await page.evaluate(async () => {
+      const { db, fixtures } = window.__audit
+      const blob = new Blob(['附件原文'])
+      await db.saveSession(fixtures.session({ id: 'with-file', messages: [fixtures.user('u', '带附件', {
+        files: [{ id: 'partial-file', name: '附件.txt', size: blob.size, isImage: false, mimeType: 'text/plain' }],
+      })] }), [{ id: 'partial-file', blob }])
+      await db.deleteSession('deleted')
+    })
+    assert.equal(vault.sessions.size, 3)
+    await page.evaluate(async () => {
+      const db = await new Promise(resolve => {
+        const open = indexedDB.open('freeseek')
+        open.onsuccess = () => resolve(open.result)
+      })
+      const tx = db.transaction(['sessions', 'sessionsStaging', 'sessionSummaries', 'files', 'filesStaging'], 'readwrite')
+      for (const name of ['sessions', 'sessionsStaging', 'sessionSummaries']) {
+        for (const id of ['gone', 'with-file']) tx.objectStore(name).delete(id)
+      }
+      for (const name of ['files', 'filesStaging']) tx.objectStore(name).delete('partial-file')
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error) })
+      db.close()
+    })
+    await saveChats(page, { survivor: '保留本机修改', fresh: '刚写的新对话' })
+    const baseline = await page.evaluate(async () => {
+      await window.__audit.db.loadSessionSummaries()
+      return window.__audit.historyCheckpoint.readLocalCheckpoint().sessionCount
+    })
+    assert.equal(baseline, 3)
+    const before = vault.calls.length
+    await inspectAfterReload(page)
+    await page.waitForFunction(() => window.__audit.store.useChatStore.getState().sessions.length === 4, null, { timeout: 6000 })
+    assert.deepEqual(await localState(page), {
+      gone: '应当找回', survivor: '保留本机修改', 'with-file': '带附件', fresh: '刚写的新对话',
+    })
+    assert.equal(await digestLocalOriginal(page, 'partial-file'), digest(Buffer.from('附件原文')))
+    assert.deepEqual(vault.calls.slice(before).filter(({ method }) => method === 'readSession')
+      .map(({ args }) => args.sessionId).sort(), ['gone', 'with-file'])
+    assert.equal(vault.calls.slice(before).filter(({ method }) => method === 'restoreOriginal').length, 1)
+    await inspectAfterReload(page)
+    assert.equal(vault.calls.slice(before).filter(({ method }) => method === 'restoreOriginal').length, 1)
+  })
+
+  await nativeApp(run, 'deleting the last visible chat does not confirm deletion of invisible chats', async (page, vault) => {
+    await saveChats(page, { absent: '仍要保留', visible: '确认删除这一条' })
+    await losePrimaryHistory(page)
+    await saveChats(page, { visible: '确认删除这一条' })
+    await page.evaluate(async () => {
+      for (const key of ['history-had-conversations', 'history-count', 'history-verified']) {
+        localStorage.removeItem('freeseek:' + key)
+      }
+      await window.__audit.db.deleteSession('visible')
+    })
+    assert.deepEqual([...vault.sessions.keys()], ['absent'])
+    await inspectAfterReload(page)
+    assert.deepEqual(await localState(page), { absent: '仍要保留' })
+  })
+
+  await nativeApp(run, 'keeps a surviving chat usable and retries only the unavailable history', async (page, vault) => {
+    await saveChats(page, { missing: '稍后能找回', survivor: '仍然可读' })
+    await losePrimaryHistory(page)
+    await saveChats(page, { survivor: '留在首页的正文' })
+    vault.faults.set('readSession', 'UNREADABLE')
+    await inspectAfterReload(page)
+    await page.waitForFunction(() => window.__audit.store.useChatStore.getState().historyRecoveryReason === 'partial-loss')
+    assert.deepEqual(await localState(page), { survivor: '留在首页的正文' })
+    vault.faults.delete('readSession')
+    await page.evaluate(() => window.__audit.store.retryInitChat())
+    await page.waitForFunction(() => window.__audit.store.useChatStore.getState().sessions.length === 2)
+    assert.deepEqual(await localState(page), { survivor: '留在首页的正文', missing: '稍后能找回' })
+    assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().historyMissing), false)
   })
 
   await nativeApp(run, 'honors a confirmed empty marker even with an older on-device copy still present', async (page, vault) => {

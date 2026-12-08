@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { showToast } from '../../components/base/toastState.js'
 import { blobBase64 } from '../../utils/blobBase64.js'
 import { createId } from '../../utils/id.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
@@ -32,6 +33,7 @@ type VaultState = {
   retainedCopies?: number
   processed: number
   total: number
+  restoreStage?: 'sessions' | 'originals' | 'commit'
   lastVerifiedAt?: number
   issue?: Issue
 }
@@ -154,6 +156,7 @@ const writeBlob = async (id: string, blob: Blob) => {
 }
 type Batch = {
   id: string
+  knownSessions: number
   generation: number
   staged: boolean
   originals: Set<string>
@@ -248,9 +251,9 @@ const storeSession = async (batch: Batch, sessionId: string, savedRevision?: str
   batch.revisions.set(sessionId, saved.revision)
 }
 const newBatch = async (mode: 'merge' | 'replace', staged: boolean): Promise<Batch> => {
-  const { generation } = await settledStatus()
+  const { generation, sessionCount } = await settledStatus()
   const { id } = await NativeVault.begin({ mode, generation })
-  return { id, generation, staged, originals: new Set(), revisions: new Map() }
+  return { id, generation, staged, knownSessions: sessionCount, originals: new Set(), revisions: new Map() }
 }
 const abort = (id: string) => NativeVault.cancel({ id }).catch(() => {})
 const writeCurrent = (ids: readonly string[], verifyExisting = false) =>
@@ -356,23 +359,25 @@ export const queueChangedSession = (id: string, revision: string) => {
   scheduleProtection()
 }
 
-export const protectAllHistory = (force = true): Promise<boolean> => {
+export const protectAllHistory = (force = true, checkMissing = false): Promise<boolean> => {
   if (!historyVaultAvailable() || restore) {
     return Promise.resolve(false)
   }
   if (scan) {
     // A version-only startup pass must not satisfy a request to check the actual bytes.
-    return force && !scanVerifiesOriginals ? scan.then(() => protectAllHistory(true)) : scan
+    return checkMissing || (force && !scanVerifiesOriginals)
+      ? scan.then(() => protectAllHistory(force, checkMissing)) : scan
   }
   scanVerifiesOriginals = force
   scan = (async () => {
     try {
       const { useChatStore } = await import('./store.js')
       const main = useChatStore.getState()
-      if (!main.ready || main.historyMissing || main.importingHistory) {
+      if (!main.ready || (main.historyMissing && !checkMissing) || main.importingHistory) {
         return false
       }
       const index = await db.vaultSessionIndex()
+      let recoveryIssue: Issue | undefined
       const versions = await serial(async () => {
         const state = await settledStatus()
         const revisions = new Map<string, string>()
@@ -385,6 +390,20 @@ export const protectAllHistory = (force = true): Promise<boolean> => {
         }
         return revisions
       })
+      if (checkMissing && index.length) {
+        const present = new Set(index.map(row => row.id))
+        const missing = [...versions.keys()].filter(id => !present.has(id)).length
+        if (missing && (await db.vaultCommitProof()).canRestoreMissing) {
+          logEvent('storage', 'history.primary-rows-missing', {
+            sessionCount: present.size, protectedCount: versions.size, missingCount: missing,
+          }, 'warn')
+          const result = await restoreHistoryVault({ automatic: 'missing' })
+          recoveryIssue = result?.skipped ? 'unreadable' : !result ? useHistoryVault.getState().issue : undefined
+          if (recoveryIssue && useChatStore.getState().ready) {
+            useChatStore.setState({ historyMissing: true, historyRecoveryReason: 'partial-loss' })
+          }
+        }
+      }
       const work = index.filter(
         (row) => force || unsynchronized.has(row.id) || versions.get(row.id) !== row.revision
       )
@@ -425,8 +444,8 @@ export const protectAllHistory = (force = true): Promise<boolean> => {
         set({ processed: index.length - work.length + Math.min(work.length, i + 16) })
         await new Promise<void>((resolve) => setTimeout(resolve, 0))
       }
-      if (unsynchronized.size) {
-        set({ phase: 'error', issue: useHistoryVault.getState().issue ?? 'unreadable' })
+      if (unsynchronized.size || recoveryIssue) {
+        set({ phase: 'error', issue: recoveryIssue ?? useHistoryVault.getState().issue ?? 'unreadable' })
         return false
       }
       set({ phase: 'idle', issue: undefined })
@@ -523,7 +542,7 @@ const protectMutation = <T>(
       await stage(batch)
       await NativeVault.prepare({ id: batch.id })
       prepared = true
-      const result = await apply({ id: batch.id, revisions: batch.revisions })
+      const result = await apply({ id: batch.id, revisions: batch.revisions, knownSessions: batch.knownSessions })
       primaryCommitted = true
       try {
         applyStatus(await NativeVault.commit({ id: batch.id }))
@@ -677,7 +696,7 @@ export const saveHistoryVaultCopy = () => db.withHistoryReplacement(() => serial
     await removeDiskOriginals(created).catch(db.reportStorageError('clear exported recovery originals'))
   }
 }))
-export const restoreHistoryVault = ({ automatic = false } = {}): Promise<RestoreResult | null> => {
+export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean | 'missing' } = {}): Promise<RestoreResult | null> => {
   if (!historyVaultAvailable()) {
     return Promise.resolve(null)
   }
@@ -697,6 +716,7 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
       }
       set({
         phase: 'restoring',
+        restoreStage: 'sessions',
         processed: 0,
         total: state.sessionCount + state.originalCount,
         issue: undefined,
@@ -719,6 +739,11 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
               NativeVault.listSessions(args)
             )) {
               const keep = existing.has(row.id)
+              if (keep && automatic === 'missing') {
+                kept++
+                set({ processed: savedCount + kept + skipped })
+                continue
+              }
               let session: Session
               try {
                 if (keep) {
@@ -773,6 +798,7 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
               throw Object.assign(new Error('No readable chats in the recovery copy'), { code: 'UNREADABLE' })
             }
             let listed = 0
+            set({ restoreStage: 'originals' })
             for await (const row of pages(state.generation, (args) =>
               NativeVault.listOriginals(args)
             )) {
@@ -808,6 +834,7 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
             if (listed !== state.originalCount) {
               throw new Error('Incomplete original index')
             }
+            set({ restoreStage: 'commit' })
           }),
         async () => (savedCount || kept ? new Set<string>() : null),
         () => removeDiskOriginals(created),
@@ -828,7 +855,18 @@ export const restoreHistoryVault = ({ automatic = false } = {}): Promise<Restore
       }
       recovered = true
       set({ phase: 'idle', totalSessions: restored.summaries.length, issue: undefined })
-      logEvent('storage', 'history.vault-restored', { ...result, automatic })
+      logEvent('storage', 'history.vault-restored', {
+        restoredCount: result.sessions, keptCount: result.kept, skippedCount: result.skipped ?? 0,
+        fileCount: result.originals, missingOriginalCount: result.missing,
+        automatic: Boolean(automatic), partial: automatic === 'missing',
+      })
+      if (automatic && (result.sessions || result.skipped)) {
+        showToast({
+          key: result.skipped ? 'historyVaultAutoRestoredSkipped'
+            : result.missing ? 'historyVaultAutoRestoredPartial' : 'historyVaultAutoRestored',
+          params: { count: result.sessions, missing: result.missing, skipped: result.skipped ?? 0 },
+        })
+      }
       return result
     } catch (error) {
       failed(error, automatic ? 'restore-automatic' : 'restore')

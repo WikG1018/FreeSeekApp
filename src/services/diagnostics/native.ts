@@ -28,7 +28,7 @@ declare global {
 }
 export const NativeDiagnostics = registerPlugin<{
   checkHistory: () => Promise<{ present: boolean; sessionCount?: number; verifiedAt?: number }>
-  recordHistory: (options: { present: boolean; sessionCount?: number }) => Promise<void>
+  recordHistory: (options: { present: boolean; sessionCount?: number; change: 'observe' | 'delete' | 'replace' }) => Promise<void>
   retainClientEvents: (options: { events: DiagnosticEvent[] }) => Promise<void>
   snapshot: () => Promise<NativeSnapshot>
   storageUsage: () => Promise<{ appBytes: number; dataBytes: number; cacheBytes: number }>

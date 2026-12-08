@@ -16,6 +16,7 @@ import com.getcapacitor.JSObject;
 public class MainActivity extends BridgeActivity {
     private StartupSplash startupSplash;
     private WebViewHealth webViewHealth;
+    private BackupFilePicker backupPicker;
     private AlertDialog recovery;
     private boolean firstForeground = true;
     private boolean rendererLost;
@@ -56,7 +57,8 @@ public class MainActivity extends BridgeActivity {
             .put("webviewAvailable", hasWebView)
             .put("elapsedMs", SystemClock.elapsedRealtime() - createdAt);
         if (hasWebView) {
-            bridge.getWebView().setWebChromeClient(new BackupFilePicker(bridge));
+            backupPicker = new BackupFilePicker(bridge);
+            bridge.getWebView().setWebChromeClient(backupPicker);
             bridge.getWebView().setOverScrollMode(View.OVER_SCROLL_NEVER);
             DiagnosticsLog.record(this, "app", "bridge.ready", ready);
             webViewHealth = new WebViewHealth(this);
@@ -213,8 +215,13 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    void releaseBackupSource(String id) {
+        if (backupPicker != null) backupPicker.releaseSource(id);
+    }
+
     @Override
     public void onDestroy() {
+        if (backupPicker != null) backupPicker.dispose();
         BackgroundReplyService.releaseWebView();
         TaskNotifications.viewing(this, null);
         if (webViewHealth != null) webViewHealth.stop();
