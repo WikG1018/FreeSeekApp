@@ -8,4 +8,6 @@ Attach photos and files, or preview supported PDF, Word, Excel, and PowerPoint d
 
 Set up personas for different conversations and turn on automatic memory if you want FreeSeek to remember your preferences. On Android and the web, Agent mode can research a topic, carry out a task step by step, and create files. The Usage & cost dashboard shows token counts, cache hit rates, and estimated costs by chat and model.
 
+Choose from Classic Blue, Morning Clay, Dusk Terracotta, and Firefly Moss. Use your system font or select MiSans. Press and hold a message to select text or share several messages as text or a long image. On Android, share the installed standalone APK from About FreeSeek.
+
 FreeSeek is an independent third-party client with no affiliation with DeepSeek. An API key is required to chat.

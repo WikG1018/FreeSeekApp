@@ -12,8 +12,8 @@
 
 ## 字体
 
-- **MiSans** — 小米科技有限责任公司。本项目在界面中使用 MiSans 字体（Regular / Medium / Semibold 三档 woff2），遵循《MiSans 字体知识产权许可协议》：
-  - 已在应用内「设置 → 关于」与「字体大小」页注明使用了 MiSans 字体；
+- **MiSans** — 小米科技有限责任公司。FreeSeek 随应用提供 MiSans 作为可选字体（Regular / Medium / Semibold 三档 woff2），遵循《MiSans 字体知识产权许可协议》：
+  - 应用内可在「设置 → 外观与语言 → 字体选择」选用 MiSans，并查看字体来源；
   - 未对字体文件进行改编或二次开发；
   - 不单独对外分发字体文件本身，仅随应用打包使用。
 
@@ -21,5 +21,5 @@
 
 ## 图标
 
-- 应用图标（一蓝一粉像素鲸鱼）由本项目绘制生成（`scripts/make_icons.py`），不含第三方素材。
+- 应用图标为本项目绘制的蓝色双鲸。
 - API 服务商模板图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 的 `@lobehub/icons-static-png` 2.8.0。MIT 许可和 LobeHub 版权声明随应用展示。品牌标识用于辨认服务商。

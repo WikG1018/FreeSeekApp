@@ -23,6 +23,8 @@
 
 Compare the installer hash against the release's `SHA256SUMS` file. In PowerShell, use `Get-FileHash -Algorithm SHA256 -LiteralPath 'your installer path'`.
 
+On Android, choose **Settings → About FreeSeek → Share installer**, then choose an app from the system share sheet. If FreeSeek says the installation uses multiple files, download the complete APK from the release page and share that file.
+
 On first launch, read the notice and choose to set up chat or import your history. Installed apps can prepare downloads when an update is available. Open the version button in the sidebar to read the notes and confirm installation. **Settings → About FreeSeek → Check for updates** also checks manually. When the web update is ready, finish any reply in progress and send or remove draft attachments before choosing **Reload to update**. Text drafts are kept. In browsers that support offline access, you can reopen the fully loaded app offline and read local chats.
 
 ## Connect a model
@@ -48,6 +50,7 @@ Web endpoints need to accept cross-origin requests from the FreeSeek website. Us
 
 - Tap the conversation title to go to the top. Press and hold it to open the chat assistant. Editing a prompt or regenerating an answer creates versions you can switch between.
 - Press and hold a message and choose **Select text**. Pressing the space beside a line starts at a nearby word. Drag either handle to adjust the selection, or hold it at a screen edge to select more. You can scroll away, come back and copy the selected text.
+- Press and hold a message and choose **Share conversation**. Check the questions and replies you want to send. Choose **Share text** or **Create long image**. After previewing the image, you can share it or save it to your gallery on Android. [Message selection example](../screenshots/current/android-share-conversation.png)
 - Sidebar search matches titles and text in the visible conversation branch. Expand a chat to see more results and choose a match to jump to it. Reopening the sidebar restores the query and page. Switching reply versions refreshes the results. Scroll to load adjacent older or newer messages. Tap **Latest** to return to the newest messages.
 - Pin conversations from their menu. Use the sidebar sort control to group chats by time or type. Enable model and reasoning controls in Chat preferences to change them above the composer.
 - In an ordinary Flash chat, Smart search uses DeepSeek's server-side tools. For V4 Pro or a compatible custom model, configure a search service under Advanced API configuration. The model calls search when needed and can cite its sources.
@@ -85,7 +88,7 @@ Agent is experimental on Android and the web. Turn on the option to choose a mod
 | Plan | Research and draft steps. Review the plan, request changes, or confirm execution. |
 | Goal | Work toward completion criteria. View progress and pause or resume the run. |
 
-Open the plan above the composer to see its steps. File reads and tool activity appear in the reply for that turn. Find outputs by turn in **Results** in the header, then preview, save, or share an original. Android 10 and later can open HTML files in the app. On earlier Android versions, save the file and open it in a browser. Automatic animation checks require Android 9 or later.
+Open the plan above the composer to see its steps. File reads and tool activity appear in the reply for that turn. Find outputs by turn in **Files** in the header, then preview, save, or share an original. Android 10 and later can open HTML files in the app. On earlier Android versions, save the file and open it in a browser. Automatic animation checks require Android 9 or later.
 
 Configure network, file, calculation, and project tools in Agent settings. Tool calling depends on the model. Browser restrictions affect web tools and background work. Windows can open Agent history and artifacts restored from backups. Use **Chat preferences → Background and notifications** on Android to enable completion notices. Background work depends on system policy and notification permissions.
 
@@ -109,7 +112,7 @@ Supported ZIP64 archives can contain large backups. Individual decoded sessions 
 - **Usage & cost** shows model and chat totals, estimated prices, and cache hit rates where the service reports cache data. Open an individual reply's usage label for a breakdown. Custom pricing applies to estimates. Check the provider's invoice for actual charges.
 - **Screen time** shows local usage and conversation rankings.
 - **Chat preferences** controls the startup page, the chat composer's Enter behavior, automatic compression, model controls, and usage labels.
-- **Appearance & language** opens with Classic Blue and the system font. Choose Morning Clay, Dusk Terracotta or Firefly Moss, switch to MiSans, adjust text size, or change the interface language.
+- **Appearance & language**. Use **Theme style** to choose Classic Blue, Morning Clay, Dusk Terracotta, or Firefly Moss. **Font family** uses your system font by default and also offers MiSans. This page also has text size and interface language settings. [Theme selection example](../screenshots/current/android-appearance.png)
 
 ## Where your data goes
 

@@ -31,16 +31,20 @@ FreeSeek 是一个自带模型 API Key 的开源聊天客户端，支持 Android
 | --- | --- |
 | **切模型、调思考、按需联网** | API 服务可配置 DeepSeek 或自定义模型。对话偏好可显示模型和思考强度选择。开启「智能搜索」后，模型在需要时查网页并展示来源。 |
 | **搜索和整理聊天** | 侧边栏搜索标题与正文，展开会话内的多条命中，逐条定位。对话可置顶、按时间或类型排序、修改提问和切换回答版本。 |
+| **选字与分享对话** | 长按消息选中文字，拖动手柄跨段选择，滚动时保留选区。也可勾选几条消息，分享文字或生成长图。 |
 | **阅读长对话** | 输入区圆环查看预计上下文占用。侧边栏会话菜单可整理并压缩较早历史，留下近期原文继续聊。也可以在对话偏好开启自动压缩。 |
 | **处理附件与成果** | 点输入框的「＋」选文件或图片。支持的内容取决于模型。图片可缩放，支持的 PDF、Word、Excel、PowerPoint 和 3D 成果可在应用内预览。 |
 | **听语音和角色配音** | 麦克风转写语音，回复可朗读。配置小米 MiMo 后，在「对话偏好 → 朗读方式」选角色配音，分别管理旁白和人物音色。 |
 | **使用人设、记忆和 Agent** | 设置中管理人设与自动记忆。在 Android 和网页端开启 Agent 后，可让它查资料、分步执行并生成文件。后台和工具能力随平台而异。 |
 | **看用量和使用时长** | 「用量与费用」按会话、模型查看 Token、缓存命中率和费用估算。「使用时长」查看记录和会话排行。 |
+| **换主题与字体** | 在「外观与语言」选经典蓝、晨雾陶土、暮色暖陶或萤夜苔绿。默认跟随系统字体，也可切换到 MiSans。 |
 | **迁移历史和反馈问题** | 数据管理支持备份和合并导入，对重复会话逐条选择版本。「关于 FreeSeek」可保存或分享诊断包。 |
+
+Android 用户也可以在「关于 FreeSeek」点「分享安装包」，通过系统分享发送已安装的完整 APK。
 
 ## 使用截图
 
-以下为 FreeSeek v3.1.11 Android 和 Windows 正式包的简体中文界面，使用演示会话。点图可查看原图。
+以下为 FreeSeek 3.3.1 Android 和 Windows 正式包的简体中文界面，使用演示会话。点图可查看原图。
 
 | Android 对话 | 侧边栏正文搜索 | 角色配音 |
 | :---: | :---: | :---: |
@@ -49,6 +53,10 @@ FreeSeek 是一个自带模型 API Key 的开源聊天客户端，支持 Android
 | API 服务 | Agent 成果 | 合并导入 |
 | :---: | :---: | :---: |
 | <a href="docs/screenshots/current/android-api-service.png"><img src="docs/screenshots/current/android-api-service.png" alt="官方 DeepSeek 密钥配置和模型选项" width="240" /></a> | <a href="docs/screenshots/current/android-agent-results.png"><img src="docs/screenshots/current/android-agent-results.png" alt="Agent 成果预览与保存原件" width="240" /></a> | <a href="docs/screenshots/current/android-backup-duplicates.png"><img src="docs/screenshots/current/android-backup-duplicates.png" alt="合并导入时选择重复会话的版本" width="240" /></a> |
+
+| 主题风格 | 分享对话 |
+| :---: | :---: |
+| <a href="docs/screenshots/current/android-appearance.png"><img src="docs/screenshots/current/android-appearance.png" alt="四套主题风格的选择列表" width="240" /></a> | <a href="docs/screenshots/current/android-share-conversation.png"><img src="docs/screenshots/current/android-share-conversation.png" alt="勾选消息后分享文字或生成长图" width="240" /></a> |
 
 <a href="docs/screenshots/current/windows-chat.png"><img src="docs/screenshots/current/windows-chat.png" alt="Windows 版 FreeSeek 的会话侧栏和对话区" width="840" /></a>
 

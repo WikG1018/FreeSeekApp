@@ -31,16 +31,20 @@ Install updates over the existing app to keep its local data. Export a backup un
 | --- | --- |
 | **Change models, thinking, and search** | Configure DeepSeek or a custom provider in API service. Enable model and thinking controls in Chat preferences. With Smart search enabled, compatible models can search when needed and cite sources. |
 | **Search and organize chats** | Search titles and messages in the sidebar, expand multiple matches in a conversation, and jump to each one. Pin chats, sort by date or type, edit prompts, and switch reply versions. |
+| **Select and share messages** | Press and hold a message to select text. Drag the handles across paragraphs and keep your selection while scrolling. Choose messages to share as text or a long image. |
 | **Work with long conversations** | The ring beside the composer shows estimated context use. Compress older turns from a conversation's menu, or enable automatic compression in Chat preferences. |
 | **Read attachments and results** | Use the composer’s plus button to attach files or photos. Supported inputs depend on the model. Zoom into images and preview supported PDF, Word, Excel, PowerPoint, and 3D results. |
 | **Use voice and character voices** | Transcribe microphone input or play a reply aloud. Set up Xiaomi MiMo and choose Character voices in Chat preferences to give narration and characters separate voices. |
 | **Use personas, memory, and agents** | Manage personas and automatic memory in Settings. Enable Agent on Android or the web for multi-step tasks and file creation. Available tools and background behavior depend on the platform. |
 | **Review usage and time** | Usage & cost shows tokens, cache hit rates, and estimated charges by chat and model. Screen time shows activity and conversation rankings. |
+| **Change the theme and font** | Choose Classic Blue, Morning Clay, Dusk Terracotta, or Firefly Moss in Appearance & language. Use the system font or select MiSans. |
 | **Move chats and report issues** | Back up or merge chat history in Data management. Choose which copy to keep when a conversation is duplicated. Save or share diagnostics from About FreeSeek. |
+
+On Android, choose **Share installer** in About FreeSeek to send the installed standalone APK through the system share sheet.
 
 ## Screenshots
 
-Screenshots show the FreeSeek v3.1.11 Android and Windows release builds with sample conversations. Open an image for the full-resolution view.
+Screenshots show the FreeSeek 3.3.1 Android and Windows release builds in Simplified Chinese with sample conversations. Open an image for the full-resolution view.
 
 | Android chat | Message search | Character voices |
 | :---: | :---: | :---: |
@@ -49,6 +53,10 @@ Screenshots show the FreeSeek v3.1.11 Android and Windows release builds with sa
 | API service | Agent results | Merge import |
 | :---: | :---: | :---: |
 | <a href="docs/screenshots/current/android-api-service.png"><img src="docs/screenshots/current/android-api-service.png" alt="DeepSeek API key and model settings" width="240" /></a> | <a href="docs/screenshots/current/android-agent-results.png"><img src="docs/screenshots/current/android-agent-results.png" alt="Agent artifact preview with round and save controls" width="240" /></a> | <a href="docs/screenshots/current/android-backup-duplicates.png"><img src="docs/screenshots/current/android-backup-duplicates.png" alt="Choosing a version of a duplicate chat during import" width="240" /></a> |
+
+| Theme styles | Share conversation |
+| :---: | :---: |
+| <a href="docs/screenshots/current/android-appearance.png"><img src="docs/screenshots/current/android-appearance.png" alt="The four theme choices" width="240" /></a> | <a href="docs/screenshots/current/android-share-conversation.png"><img src="docs/screenshots/current/android-share-conversation.png" alt="Selecting messages to share as text or a long image" width="240" /></a> |
 
 <a href="docs/screenshots/current/windows-chat.png"><img src="docs/screenshots/current/windows-chat.png" alt="FreeSeek for Windows with the conversation sidebar open" width="840" /></a>
 
