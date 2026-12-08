@@ -50,7 +50,7 @@ Web endpoints need to accept cross-origin requests from the FreeSeek website. Us
 
 - Tap the conversation title to go to the top. Press and hold it to open the chat assistant. Editing a prompt or regenerating an answer creates versions you can switch between.
 - Press and hold a message and choose **Select text**. Pressing the space beside a line starts at a nearby word. Drag either handle to adjust the selection, or hold it at a screen edge to select more. You can scroll away, come back and copy the selected text.
-- Press and hold a message and choose **Share conversation**. Check the questions and replies you want to send. Choose **Share text** or **Create long image**. After previewing the image, you can share it or save it to your gallery on Android. [Message selection example](../screenshots/current/android-share-conversation.png)
+- Press and hold a message and choose **Share conversation**. Check the questions and replies you want to send. Choose **Share text** or **Create long image**. After previewing the image, you can share it or save it to your gallery on Android. [Message selection example](../screenshots/current/en-US/android-share-conversation.png)
 - Sidebar search matches titles and text in the visible conversation branch. Expand a chat to see more results and choose a match to jump to it. Reopening the sidebar restores the query and page. Switching reply versions refreshes the results. Scroll to load adjacent older or newer messages. Tap **Latest** to return to the newest messages.
 - Pin conversations from their menu. Use the sidebar sort control to group chats by time or type. Enable model and reasoning controls in Chat preferences to change them above the composer.
 - In an ordinary Flash chat, Smart search uses DeepSeek's server-side tools. For V4 Pro or a compatible custom model, configure a search service under Advanced API configuration. The model calls search when needed and can cite its sources.
@@ -112,7 +112,7 @@ Supported ZIP64 archives can contain large backups. Individual decoded sessions 
 - **Usage & cost** shows model and chat totals, estimated prices, and cache hit rates where the service reports cache data. Open an individual reply's usage label for a breakdown. Custom pricing applies to estimates. Check the provider's invoice for actual charges.
 - **Screen time** shows local usage and conversation rankings.
 - **Chat preferences** controls the startup page, the chat composer's Enter behavior, automatic compression, model controls, and usage labels.
-- **Appearance & language**. Use **Theme style** to choose Classic Blue, Morning Clay, Dusk Terracotta, or Firefly Moss. **Font family** uses your system font by default and also offers MiSans. This page also has text size and interface language settings. [Theme selection example](../screenshots/current/android-appearance.png)
+- **Appearance & language**. Use **Theme style** to choose Classic Blue, Morning Clay, Dusk Terracotta, or Firefly Moss. **Font family** uses your system font by default and also offers MiSans. This page also has text size and interface language settings. [Theme selection example](../screenshots/current/en-US/android-appearance.png)
 
 ## Where your data goes
 

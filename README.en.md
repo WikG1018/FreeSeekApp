@@ -44,21 +44,21 @@ On Android, choose **Share installer** in About FreeSeek to send the installed s
 
 ## Screenshots
 
-Screenshots show the FreeSeek 3.3.1 Android and Windows release builds in Simplified Chinese with sample conversations. Open an image for the full-resolution view.
+Screenshots show the FreeSeek 3.3.1 Android and Windows release builds in English with sample conversations. Open an image for the full-resolution view.
 
 | Android chat | Message search | Character voices |
 | :---: | :---: | :---: |
-| <a href="docs/screenshots/current/android-chat.png"><img src="docs/screenshots/current/android-chat.png" alt="Android chat with a table in the reply" width="240" /></a> | <a href="docs/screenshots/current/android-history-search.png"><img src="docs/screenshots/current/android-history-search.png" alt="Multiple search results grouped by conversation" width="240" /></a> | <a href="docs/screenshots/current/android-role-voices.png"><img src="docs/screenshots/current/android-role-voices.png" alt="Character list and voice settings" width="240" /></a> |
+| <a href="docs/screenshots/current/en-US/android-chat.png"><img src="docs/screenshots/current/en-US/android-chat.png" alt="Android chat with a table in the reply" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-history-search.png"><img src="docs/screenshots/current/en-US/android-history-search.png" alt="Multiple search results grouped by conversation" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-role-voices.png"><img src="docs/screenshots/current/en-US/android-role-voices.png" alt="Character list and voice settings" width="240" /></a> |
 
 | API service | Agent results | Merge import |
 | :---: | :---: | :---: |
-| <a href="docs/screenshots/current/android-api-service.png"><img src="docs/screenshots/current/android-api-service.png" alt="DeepSeek API key and model settings" width="240" /></a> | <a href="docs/screenshots/current/android-agent-results.png"><img src="docs/screenshots/current/android-agent-results.png" alt="Agent artifact preview with round and save controls" width="240" /></a> | <a href="docs/screenshots/current/android-backup-duplicates.png"><img src="docs/screenshots/current/android-backup-duplicates.png" alt="Choosing a version of a duplicate chat during import" width="240" /></a> |
+| <a href="docs/screenshots/current/en-US/android-api-service.png"><img src="docs/screenshots/current/en-US/android-api-service.png" alt="DeepSeek API key and model settings" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-agent-results.png"><img src="docs/screenshots/current/en-US/android-agent-results.png" alt="Agent artifact preview with round and save controls" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-backup-duplicates.png"><img src="docs/screenshots/current/en-US/android-backup-duplicates.png" alt="Choosing a version of a duplicate chat during import" width="240" /></a> |
 
 | Theme styles | Share conversation |
 | :---: | :---: |
-| <a href="docs/screenshots/current/android-appearance.png"><img src="docs/screenshots/current/android-appearance.png" alt="The four theme choices" width="240" /></a> | <a href="docs/screenshots/current/android-share-conversation.png"><img src="docs/screenshots/current/android-share-conversation.png" alt="Selecting messages to share as text or a long image" width="240" /></a> |
+| <a href="docs/screenshots/current/en-US/android-appearance.png"><img src="docs/screenshots/current/en-US/android-appearance.png" alt="The four theme choices" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-share-conversation.png"><img src="docs/screenshots/current/en-US/android-share-conversation.png" alt="Selecting messages to share as text or a long image" width="240" /></a> |
 
-<a href="docs/screenshots/current/windows-chat.png"><img src="docs/screenshots/current/windows-chat.png" alt="FreeSeek for Windows with the conversation sidebar open" width="840" /></a>
+<a href="docs/screenshots/current/en-US/windows-chat.png"><img src="docs/screenshots/current/en-US/windows-chat.png" alt="FreeSeek for Windows with the conversation sidebar open" width="840" /></a>
 
 *Conversation and sidebar on Windows*
 
