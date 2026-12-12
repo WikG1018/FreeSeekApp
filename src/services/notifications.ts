@@ -1,4 +1,5 @@
 import { hasAndroidBackgroundWork, requestTaskNotifications } from './tasks/goalBridge.js'
+import { diagnosticError, logEvent } from './diagnostics/log.js'
 
 /**
  * 通知权限引导：整个安装周期只申请一次。
@@ -12,6 +13,8 @@ import { hasAndroidBackgroundWork, requestTaskNotifications } from './tasks/goal
  * 对已经明确拒绝过的用户是骚扰。
  */
 const PROMPTED_KEY = 'freeseek:notification-prompted'
+let attemptedThisLaunch = false
+let requesting = false
 
 const read = (): string | null => {
   try {
@@ -21,29 +24,44 @@ const read = (): string | null => {
   }
 }
 
-const write = (): void => {
+export const markNotificationPermissionHandled = (): void => {
+  attemptedThisLaunch = true
   try {
     localStorage.setItem(PROMPTED_KEY, '1')
   } catch {
-    // 存储不可用时最多多弹一次，不影响主流程
+    // 存储不可用时仍记住本次启动的处理结果。
   }
 }
+
+export const needsNotificationPermissionPrompt = () =>
+  hasAndroidBackgroundWork() && !attemptedThisLaunch && read() !== '1'
+
+export const notificationPromptInProgress = () => requesting
 
 /**
  * 启动后调用：只要还没问过，就向系统发起一次通知权限申请。
  * 返回是否真的发起了申请（便于调试与测试）。
  */
 export const ensureNotificationPermission = async (): Promise<boolean> => {
-  if (!hasAndroidBackgroundWork() || read() === '1') {
+  if (!needsNotificationPermissionPrompt()) {
     return false
   }
+  attemptedThisLaunch = true
+  requesting = true
   try {
-    // 先落标记：权限弹窗可能停留很久，期间重复触发会造成并发请求
-    write()
-    await requestTaskNotifications()
+    const result = await requestTaskNotifications()
+    if (result && 'deferred' in result) {
+      attemptedThisLaunch = false
+      logEvent('app', 'onboarding.notifications-deferred', {})
+      return false
+    }
+    markNotificationPermissionHandled()
+    logEvent('app', 'onboarding.notifications-checked', { granted: result?.granted })
     return true
-  } catch {
-    // 申请失败不阻塞启动；用户仍可到设置里手动开启
+  } catch (error) {
+    logEvent('app', 'onboarding.notifications-failed', diagnosticError(error), 'warn')
     return false
+  } finally {
+    requesting = false
   }
 }

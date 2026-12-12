@@ -277,7 +277,7 @@ const splitSessionEntries = (session: Session): ZipEntry[] => {
   return entries
 }
 
-const packSession = (original: Session) => {
+const archiveSnapshot = (original: Session) => {
   const session = mapSessionMessages(normalizeSession(original), (message) => {
     if (message.role !== 'assistant') {
       return message
@@ -322,6 +322,14 @@ const packSession = (original: Session) => {
     compressionCheckpoint: undefined,
     retainedCompressionCheckpoint: undefined,
   }
+  return { session, snapshot }
+}
+
+/** 通过原生备份字段白名单投影，移除本地实现附加的字段，并保留扩展长摘要。 */
+export const portableSession = (session: Session) => readNativeSession(archiveSnapshot(session).snapshot)
+
+const packSession = (original: Session) => {
+  const { session, snapshot } = archiveSnapshot(original)
   readNativeSession(snapshot)
   try {
     return { session, entries: [{ name: sessionPath(session.id), blob: json(snapshot) }] }
@@ -535,7 +543,11 @@ export const importNativeEntries = async (
   total: number,
   useDisk: boolean,
   mapFileId: (id: string) => string,
-  onProgress?: ImportProgress
+  onProgress?: ImportProgress,
+  destination?: {
+    session: (session: Session) => Promise<void>
+    file?: (entry: ArchiveEntry, id: string, mimeType: string) => Promise<void>
+  }
 ): Promise<NativeBackupSettings> => {
   const sessions = new Map(manifest.sessions.map((id) => [sessionPath(id), id]))
   const splits = new Map((manifest.splitSessions ?? []).map(({ id, parts }) => [id, parts]))
@@ -617,13 +629,17 @@ export const importNativeEntries = async (
             ),
           ])
         }
-        await db.addStagingSession(imported)
+        await (destination?.session ?? db.addStagingSession)(imported)
         sessions.delete(entry.path)
       } else if (file) {
         if (entry.size !== file.size) {
           fail('backupIncomplete')
         }
-        await stageArchiveFile(entry, mapFileId(file.id), file.type, onRead, useDisk)
+        if (destination?.file) {
+          await destination.file(entry, mapFileId(file.id), file.type)
+        } else {
+          await stageArchiveFile(entry, mapFileId(file.id), file.type, onRead, useDisk)
+        }
         files.delete(entry.path)
         onProgress?.(++processed, total)
       } else {

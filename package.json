@@ -1,6 +1,6 @@
 {
   "name": "freeseek",
-  "version": "3.3.2",
+  "version": "3.4.0",
   "description": "FreeSeek 畅聊：自带 API Key 的开源 AI 聊天客户端，支持 Android / Windows / 网页，接入 DeepSeek 或自定义模型，本地保存、ZIP 备份迁移",
   "license": "MIT",
   "private": true,
@@ -64,6 +64,7 @@
     "pdfjs-dist": "6.5.438",
     "pptx-browser": "4.1.5",
     "prismjs": "1.30.0",
+    "qr": "0.7.2",
     "quickjs-emscripten-core": "0.32.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",

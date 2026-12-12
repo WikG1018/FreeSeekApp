@@ -18,6 +18,7 @@ import {
 import { Row, Section } from './SettingsRows.js'
 import { themeModeLabels, themeStyleLabels } from './appearanceOptions.js'
 import { parentSettingsPage, type SettingsPageId } from './settingsDialogState.js'
+import styles from './Settings.module.css'
 
 export const pageTitles: Record<SettingsPageId, TranslationKey> = {
   home: 'settings',
@@ -51,6 +52,9 @@ export const pageTitles: Record<SettingsPageId, TranslationKey> = {
   usageModel: 'usageModelTitle',
   screenTime: 'screenTimeTitle',
   data: 'settingsDataManage',
+  dataSync: 'syncTitle',
+  syncCloud: 'syncCloudTitle',
+  syncLan: 'syncLanTitle',
   historyBackup: 'historyVaultTitle',
   about: 'settingsAboutApp',
   aboutInfo: 'settingsPrivacyLicenses',
@@ -119,6 +123,7 @@ export const SettingsDirectory = ({
           {group.items.map(([id, Icon]) => (
             <Row
               key={id}
+              className={rail ? undefined : styles.directoryRow}
               label={t(id === 'assistantSettings' && assistantExperimental ? 'assistantSettingsLabel' : pageTitles[id])}
               icon={<Icon />}
               value={rail ? undefined : values[id]}
@@ -128,6 +133,7 @@ export const SettingsDirectory = ({
                 rail &&
                 (active === id ||
                   parentSettingsPage(active) === id ||
+                  (id === 'data' && parentSettingsPage(active) === 'dataSync') ||
                   (id === 'assistantSettings' && active === 'agentEdit') ||
                   (id === 'usage' && active === 'usageModel') ||
                   (id === 'account' && active.startsWith('provider')))

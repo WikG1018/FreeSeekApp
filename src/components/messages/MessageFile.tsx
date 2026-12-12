@@ -19,9 +19,13 @@ import { releaseMessageFileUrl, showImageViewer } from './imageViewerState.js'
 import styles from './MessageFile.module.css'
 
 /** 原件从 IndexedDB 读出并生成本地地址；undefined 表示加载中，null 表示原件缺失。 */
-const useFileUrl = (id: string) => {
+const useFileUrl = (id: string, lazy: boolean) => {
   const [fileUrl, setFileUrl] = useState<{ id: string; url: string | null } | null>(null)
   useEffect(() => {
+    // 还没滚动到附件附近：先不读原件，避免整屏附件同时解码撑爆内存。
+    if (lazy) {
+      return
+    }
     let objectUrl: string | null = null
     let cancelled = false
     void loadFile(id)
@@ -46,7 +50,7 @@ const useFileUrl = (id: string) => {
         releaseMessageFileUrl(objectUrl)
       }
     }
-  }, [id])
+  }, [id, lazy])
   return fileUrl?.id === id ? fileUrl.url : undefined
 }
 
@@ -71,15 +75,18 @@ export const MessageFile = ({
   onRetry,
   sessionId,
   createdAt,
+  lazy = false,
 }: {
   file: FileAttachment
   sessionId: string
   createdAt: number
   /** 本条消息补传失败且可重试时提供 */
   onRetry: (() => void) | null
+  /** 附件还没进入视口附近：暂不读取原件，滚动到时再加载 */
+  lazy?: boolean
 }) => {
   const t = useTranslate()
-  const url = useFileUrl(file.id)
+  const url = useFileUrl(file.id, lazy)
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const [document, setDocument] = useState<SessionArtifact>()

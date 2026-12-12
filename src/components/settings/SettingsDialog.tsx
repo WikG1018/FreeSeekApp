@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { Capacitor } from '@capacitor/core'
-import logo from '../../assets/logo.png'
+import { useAppMark } from '../../services/appIcon.js'
 import { LICENSE_TEXT } from '../../assets/licenseText.js'
 import {
   IconBookOutline16,
@@ -76,6 +76,7 @@ import { AppearancePage, ChatPreferencesPage } from './PreferencesPages.js'
 import { SettingsShell } from './SettingsShell.js'
 import { HistoryVaultSettings } from './HistoryVaultSettings.js'
 import { StorageUsage } from './StorageUsage.js'
+import { SyncCloudPage, SyncLanPage, SyncPage } from './SyncSettings.js'
 import { AboutLinks } from './AboutLinks.js'
 import type { Persona } from '../../services/personas.js'
 import { PersonaEditor, PersonaLibrary } from '../personas/PersonaLibrary.js'
@@ -296,8 +297,15 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
                   disabled={!ready || historyBusy}
                   importDisabled={(!ready && !initError) || historyBusy}
                   openBackup={() => open('historyBackup')}
+                  openSync={() => open('dataSync')}
                 />
               )
+            case 'dataSync':
+              return <SyncPage open={open} />
+            case 'syncCloud':
+              return <SyncCloudPage />
+            case 'syncLan':
+              return <SyncLanPage />
             case 'historyBackup':
               return (
                 <HistoryVaultSettings
@@ -382,12 +390,14 @@ const DataPage = ({
   disabled,
   importDisabled,
   openBackup,
+  openSync,
 }: {
   historyImport: ReturnType<typeof useHistoryImport>
   historyDelete: ReturnType<typeof useHistoryDelete>
   disabled: boolean
   importDisabled: boolean
   openBackup: () => void
+  openSync: () => void
 }) => {
   const t = useTranslate()
   const hasHistory = useChatStore((state) => state.sessions.length > 0)
@@ -416,6 +426,16 @@ const DataPage = ({
             />
           </div>
         )}
+      </Section>
+      <Section>
+        <Row
+          icon={<IconRefreshOutline16 />}
+          label={t('syncTitle')}
+          description={t('syncEntry')}
+          onClick={openSync}
+          target="dataSync"
+          disabled={disabled}
+        />
       </Section>
       <SettingsDisclosure
         guide
@@ -446,6 +466,7 @@ const DataPage = ({
 
 /** 二级页：关于 */
 const AboutPage = ({ open }: { open: (page: SettingsPageId) => void }) => {
+  const logo = useAppMark()
   const t = useTranslate()
   const hasEasterEggs = useScreenTimeMilestones((state) => state.triggered.length > 0)
   const [notes, setNotes] = useState<'installed' | 'incoming' | null>(null)
@@ -557,7 +578,7 @@ const AboutPage = ({ open }: { open: (page: SettingsPageId) => void }) => {
       <Section title={t('updateSectionTitle')}>
         <button
           type="button"
-          className={styles.row}
+          className={clsx(styles.row, styles.updateCheck)}
           disabled={updateStatus === 'checking' && !hasIncoming}
           onClick={async () => {
             if (hasIncoming || (await checkForUpdate({ force: true }))) {
@@ -566,7 +587,7 @@ const AboutPage = ({ open }: { open: (page: SettingsPageId) => void }) => {
           }}
         >
           <span className={styles.rowLabel}>{t('updateCheck')}</span>
-          <span className={styles.rowValue}>{updateStatusText}</span>
+          <span className={styles.rowValue} aria-live="polite">{updateStatusText}</span>
           <span className={styles.rowChevron}>
             <IconRefreshOutline16 />
           </span>
@@ -682,7 +703,7 @@ const DeleteAllConfirm = ({
         <div className={styles.deleteActions} aria-busy={historyDelete.busy}>
           <Button
             variant="outlined"
-            autoFocus
+            data-modal-initial-focus
             disabled={historyDelete.busy}
             onClick={historyDelete.cancel}
           >

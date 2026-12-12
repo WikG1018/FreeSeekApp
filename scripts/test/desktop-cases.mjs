@@ -5,6 +5,35 @@ import { unzipSync } from 'fflate'
 const desktop = (page) => page.setViewportSize({ width: 1366, height: 900 })
 
 export async function runDesktopCases(run) {
+  await run('desktop usage tracks changed reply charges and pricing during streaming', async (page) => {
+    await desktop(page)
+    await page.evaluate(async () => {
+      const a = window.__audit
+      const f = a.fixtures
+      const usage = { input_tokens: 1000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+      const reply = f.assistant('usage-reply', '第一批', { usage, status: 'streaming' })
+      const session = a.branches.normalizeSession(f.session({ id: 'usage-session', messages: [f.user('usage-q', '提问'), reply] }))
+      await a.seed([session])
+      const update = (output, text) => {
+        const next = { ...reply, usage: { ...usage, output_tokens: output }, blocks: [{ type: 'text', text }] }
+        a.store.useChatStore.setState({
+          sessionCache: { [session.id]: a.branches.replaceReplyBody(session, next) },
+          streaming: { [session.id]: true },
+        })
+      }
+      window.__addUsage = () => update(1000, '第二批')
+      update(0, '第一批')
+    })
+    const header = page.getByTestId('chat-header')
+    await header.getByText(/1\.0k tok/).waitFor()
+    await page.evaluate(() => window.__addUsage())
+    await header.getByText(/2\.0k tok/).waitFor()
+    await page.evaluate(() => {
+      const { usage } = window.__audit
+      usage.setPricing({ ...usage.usePricing.getState().pricing, offPeakOut: 1000, peakOut: 1000 })
+    })
+    await header.getByText(/2\.0k tok · ¥1\.00/).waitFor()
+  })
   await run('desktop web shortcuts focus conversation search and respect composition and overlays', async (page) => {
     await desktop(page)
     await page.evaluate(async () => {

@@ -349,6 +349,8 @@ const Input = ({
     !(filesDisabled && attachments.length)
   const hasDraft = Boolean(text.trim() || attachments.length)
   const questionDisabled = importingHistory || busy || voice.active
+  const stopSession = replyStop ? sessionId : null
+  const sendLabel = t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')
   const answerLength = text.trim().length
   const answerTooLong = answerLength > TASK_ANSWER_LIMIT
   const writingAnswer = !!decision && (answerEditorId === decision.id || !decision.choices.length)
@@ -659,7 +661,7 @@ const Input = ({
                 </div>
               )}
               <div ref={mirrorRef} className={styles.mirror} aria-hidden>
-                {!voice.active && text}
+                {!voice.active && composerEditor.mirrorText}
                 {'\u200b'}
               </div>
               {composerEditor.open && (
@@ -703,31 +705,26 @@ const Input = ({
                   </button>
                 )}
                 {voiceAvailable && !replyStop && !composerEditor.open && voiceControl}
-                {replyStop && sessionId ? (
+                {(stopSession || !voice.active && (composerEditor.open || !isMobile || hasDraft || !voiceAvailable || queueing)) && (
                   <button
                     type="button"
                     className={styles.sendButton}
-                    aria-label={t('chatInputStopButtonTooltip')}
+                    aria-label={stopSession ? t('chatInputStopButtonTooltip') : sendLabel}
+                    title={stopSession ? undefined : sendLabel}
+                    data-chat-mode-send={stopSession ? undefined : ''}
+                    disabled={!stopSession && (decision ? questionDisabled || !answerLength || answerTooLong : !canSend)}
                     onClick={() => {
-                      stopReadAloud()
-                      stopReply(sessionId)
+                      if (stopSession) {
+                        stopReadAloud()
+                        stopReply(stopSession)
+                      } else {
+                        send()
+                      }
                     }}
                   >
-                    <IconStopFill16 />
+                    {stopSession ? <IconStopFill16 key="stop" /> : <IconSendOutline16 key="send" />}
                   </button>
-                ) : !voice.active && (composerEditor.open || !isMobile || hasDraft || !voiceAvailable || queueing) ? (
-                  <button
-                    type="button"
-                    className={styles.sendButton}
-                    aria-label={t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')}
-                    title={t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')}
-                    data-chat-mode-send
-                    disabled={decision ? questionDisabled || !answerLength || answerTooLong : !canSend}
-                    onClick={send}
-                  >
-                    <IconSendOutline16 />
-                  </button>
-                ) : null}
+                )}
               </div>
             </div>
           </div>
@@ -829,7 +826,7 @@ const Input = ({
           onClose={voice.dismissPermission}
           footer={
             <>
-              <Button variant="outlined" autoFocus onClick={voice.dismissPermission}>
+              <Button variant="outlined" data-modal-initial-focus onClick={voice.dismissPermission}>
                 {t('cancel')}
               </Button>
               <Button

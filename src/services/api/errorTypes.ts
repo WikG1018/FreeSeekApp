@@ -25,3 +25,9 @@ export class ApiError extends Error {
     this.localMessage = localMessage ?? (typeof message === 'string' ? undefined : message)
   }
 }
+
+export class ReplyConnectionLost extends ApiError {
+  constructor(readonly endingReceived: boolean) {
+    super('network', { key: 'streamConnectionLost' })
+  }
+}

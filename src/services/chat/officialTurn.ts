@@ -39,6 +39,8 @@ type Options = {
   files: FileAttachment[]
   original: (id: string) => Promise<Blob | undefined>
   onMessages: (messages: MessageParam[], requestId: string) => void
+  recoverAfterOffline?: boolean
+  continuePreviousQuestion?: boolean
 }
 
 const weight = (part: UserContentPart | ProviderPart) =>
@@ -224,19 +226,26 @@ const readCurrentDocuments = async (
 
 const answerSystem =
   '\nThe final user submission spans the consecutive parts separated by the placeholder OK. Use those parts in order as a single submission and answer its original request.'
+const continuationSystem =
+  '\nThe earlier user submission spans the consecutive parts separated by the placeholder OK. Use those parts as one request when continuing the unfinished answer.'
+const submissionIndex = (messages: readonly { role: string }[], continuing?: boolean) => {
+  const last = messages.findLastIndex(({ role }) => role === 'user')
+  return continuing ? messages.findLastIndex(({ role }, index) => index < last && role === 'user') : last
+}
 const partTokens = (parts: (UserContentPart | ProviderPart)[]) =>
   parts.reduce((sum, part) => sum + weight(part), 0)
 const MAX_INPUT_REPAIRS = 3
 
 /** The fixed DeepSeek preset has its own transport and already prepares attachment content locally. */
 export async function* streamPresetDeepSeekTurn({
-  profile, model, messages, system, signal, requestId, sessionId, replyId, tools, send,
+  profile, model, messages, system, signal, requestId, sessionId, replyId, tools, send, continuePreviousQuestion,
 }: {
   profile: ProviderProfile; model: string; messages: ProviderMessage[]; system: string;
   signal: AbortSignal; requestId: string; sessionId: string; replyId: string; tools: boolean;
+  continuePreviousQuestion?: boolean;
   send: (messages: ProviderMessage[], system: string, id: string) => AsyncIterable<MessageStreamEvent>;
 }): AsyncGenerator<MessageStreamEvent> {
-  const index = messages.findLastIndex(({ role }) => role === 'user')
+  const index = submissionIndex(messages, continuePreviousQuestion)
   const endpoint = profile.preset?.id === 'deepseek' && new URL(profile.url)
   if (tools || model !== 'deepseek-flash' || !endpoint || endpoint.origin !== 'https://api.deepseek.com' || index < 0) {
     yield* send(messages, system, requestId)
@@ -247,10 +256,11 @@ export async function* streamPresetDeepSeekTurn({
   let budget = 32768
   let next = messages
   let id = requestId
+  const instruction = continuePreviousQuestion ? continuationSystem : answerSystem
   for (let attempt = 0; ; attempt++) {
     let started = false
     try {
-      for await (const event of send(next, next === messages ? system : system + answerSystem, id)) {
+      for await (const event of send(next, next === messages ? system : system + instruction, id)) {
         started = true
         yield event
       }
@@ -297,10 +307,10 @@ export async function* streamOfficialChat(
   task: TaskToolset | undefined,
   options: Options
 ): AsyncGenerator<MessageStreamEvent> {
-  const index = body.messages.findLastIndex((message) => message.role === 'user')
+  const index = submissionIndex(body.messages, options.continuePreviousQuestion)
   const user = body.messages[index]
   if (task || !supportsOfficialChatExtensions(body.model) || user?.role !== 'user') {
-    yield* streamMessage(key, body, signal, firstId, search, task)
+    yield* streamMessage(key, body, signal, firstId, search, task, options.recoverAfterOffline)
     return
   }
   let parts: UserContentPart[] =
@@ -311,13 +321,14 @@ export async function* streamOfficialChat(
     repairs = 0,
     previousBudget = Infinity
   let next = body
+  const instruction = options.continuePreviousQuestion ? continuationSystem : answerSystem
   for (;;) {
     let started = false
     try {
       if (next !== body) {
         options.onMessages(next.messages, requestId)
       }
-      for await (const event of streamMessage(key, next, signal, requestId, search)) {
+      for await (const event of streamMessage(key, next, signal, requestId, search, undefined, options.recoverAfterOffline)) {
         started = true
         yield event
       }
@@ -381,7 +392,7 @@ export async function* streamOfficialChat(
       )
       next = {
         ...body,
-        system: (body.system ?? '') + (groups.length > 1 ? answerSystem : ''),
+        system: (body.system ?? '') + (groups.length > 1 ? instruction : ''),
         messages: [
           ...body.messages.slice(0, index),
           ...submission,

@@ -8,14 +8,6 @@
   /* 底部悬浮输入栏预留：最后一条消息能滚到栏边 */
   --composer-height: 140px;
   --composer-inset: 180px;
-  animation: pageIn var(--fs-duration-base) var(--fs-ease-out) both;
-}
-
-@keyframes pageIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
 }
 
 /* 顶部栏：dsh-Go 式浮动玻璃件（标题胶囊 + 圆键），滚动内容从下方穿过 */

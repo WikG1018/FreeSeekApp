@@ -42,6 +42,55 @@ public class AndroidCompatibilityTest {
             return reader.lines().collect(Collectors.joining("\n"));
         }
     }
+    @Test public void changingLauncherKeepsChatAndPendingNotificationsAlive() throws Exception {
+        var test = InstrumentationRegistry.getInstrumentation();
+        var context = test.getTargetContext();
+        boolean before = AppIcons.classic(context);
+        var manager = context.getPackageManager();
+        Intent entry = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage(context.getPackageName());
+        var monitor = test.addMonitor(MainActivity.class.getName(), null, false);
+        MainActivity activity;
+        try {
+            context.startActivity(manager.getLaunchIntentForPackage(context.getPackageName()));
+            activity = (MainActivity) monitor.waitForActivityWithTimeout(15000);
+        } finally {
+            test.removeMonitor(monitor);
+        }
+        assertNotNull("Launcher must enter the real chat", activity);
+        String session = "icon-test-" + java.util.UUID.randomUUID();
+        try {
+            awaitTrue(activity, "document.readyState==='complete' && !!window.Capacitor && !document.documentElement.hasAttribute('data-fs-starting')");
+            evaluate(activity, "window.__iconPage=true; Capacitor.addListener('WorkspaceFiles','reminder'," +
+                "function(event){window.__iconSession=event.sessionId});");
+            var pending = TaskNotifications.open(activity, session, "reply");
+            int previous = AppIcons.notification(context);
+            for (boolean classic : new boolean[]{!before, before}) {
+                test.runOnMainSync(() -> AppIcons.select(activity, classic));
+                // Package changes can finish an aliased Activity asynchronously, after the bridge resolved.
+                android.os.SystemClock.sleep(2800);
+                assertFalse(activity.isFinishing() || activity.isDestroyed());
+                assertEquals("true", evaluate(activity, "window.__iconPage"));
+                var entries = manager.queryIntentActivities(entry, 0);
+                assertEquals(1, entries.size());
+                assertEquals((classic ? ClassicLauncher.class : WhalesLauncher.class).getName(),
+                    entries.get(0).activityInfo.name);
+                assertNotEquals(previous, AppIcons.notification(context));
+                previous = AppIcons.notification(context);
+                if (classic != before) {
+                    pending.send();
+                    awaitTrue(activity, "window.__iconSession==='" + session + "'");
+                }
+            }
+        } finally {
+            TaskNotifications.forget(context, session);
+            test.runOnMainSync(() -> {
+                if (AppIcons.classic(context) != before) AppIcons.select(activity, before);
+                activity.finish();
+            });
+        }
+    }
+
     private void verifyNativeDiagnosticArchive(MainActivity activity) throws Exception {
         evaluate(activity, "window.__nativeExport=null;" +
             "Capacitor.nativePromise('Diagnostics','exportStartup'," +

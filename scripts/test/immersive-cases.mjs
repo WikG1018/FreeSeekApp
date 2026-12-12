@@ -74,6 +74,8 @@ export const runImmersiveCases = async ({ run }) => {
     }
   )
   await run('streaming reply previews five thought lines and holds the opening of a long answer', async (page) => {
+    const parsers = []
+    page.on('worker', worker => parsers.push(worker))
     await page.evaluate(async () => {
       const a = window.__audit
       const f = a.fixtures
@@ -112,13 +114,16 @@ export const runImmersiveCases = async ({ run }) => {
             thinking: Array.from({ length: 9 }, (_, index) => '推敲故事第 ' + (index + 1) + ' 处细节。').join('\n'),
           } })
           window.__streamingView = {
+            think: (text) => emit({
+              type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: text },
+            }),
             answer: () => {
               emit({ type: 'content_block_stop', index: 0 })
               emit({ type: 'content_block_start', index: 1, content_block: {
                 type: 'text', text: '故事从这里开始。',
               } })
             },
-            extend: (marker) => add('\n\n' + paragraphs(16) + '\n\n' + marker),
+            extend: (marker) => add('\n\n' + paragraphs(60) + '\n\n' + marker),
             finish: () => {
               emit({ type: 'content_block_stop', index: 1 })
               emit({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 512 } })
@@ -147,22 +152,54 @@ export const runImmersiveCases = async ({ run }) => {
     const thinkingPosition = await questionTop()
     assert.ok(Math.abs(thinkingPosition) < 4, 'latest question is aligned below the chat header')
     assert.equal(await thought.getAttribute('aria-expanded'), 'false')
+    await page.waitForFunction(() => {
+      const element = document.querySelector('[data-testid="thought-preview"]')
+      return element && element.firstElementChild.getBoundingClientRect().bottom <=
+        element.getBoundingClientRect().bottom + 1
+    })
     const lines = await preview.evaluate((element) => {
       const clip = element.getBoundingClientRect()
-      const textNode = element.firstElementChild.firstChild
+      const walker = document.createTreeWalker(element.firstElementChild, NodeFilter.SHOW_TEXT)
+      const first = walker.nextNode()
+      let last = first
+      while (walker.nextNode()) last = walker.currentNode
       const firstLine = document.createRange()
-      firstLine.setStart(textNode, 0)
-      firstLine.setEnd(textNode, 1)
+      firstLine.setStart(first, 0)
+      firstLine.setEnd(first, 1)
       const lastLine = document.createRange()
-      lastLine.setStart(textNode, textNode.length - 1)
-      lastLine.setEnd(textNode, textNode.length)
+      lastLine.setStart(last, last.length - 1)
+      lastLine.setEnd(last, last.length)
       return {
         capacity: clip.height / parseFloat(getComputedStyle(element).lineHeight),
         clipped: firstLine.getBoundingClientRect().bottom <= clip.top,
         newestVisible: lastLine.getBoundingClientRect().bottom <= clip.bottom,
       }
     })
-    assert.deepEqual(lines, { capacity: 5, clipped: true, newestVisible: true })
+    assert.ok(Math.abs(lines.capacity - 5) < 0.01)
+    assert.ok(lines.clipped && lines.newestVisible)
+    const thoughtMotion = await preview.evaluate(node => new Promise(resolve => {
+      const line = '再看灯光从哪里照进这条小巷。'
+      const body = node.firstElementChild
+      const offset = body.textContent.length + 1
+      const started = performance.now()
+      const samples = []
+      const frame = (now) => {
+        const glyphs = [...body.querySelectorAll('[data-reply-reveal]')]
+          .filter(glyph => Number(glyph.dataset.replyReveal) > offset)
+        const visible = glyphs.filter(glyph => Number(getComputedStyle(glyph).opacity) > 0.55).length
+        const top = Math.round(body.getBoundingClientRect().top - node.getBoundingClientRect().top)
+        samples.push({ visible, top })
+        if (visible === line.length || now - started > 1350) resolve({ samples, length: line.length })
+        else requestAnimationFrame(frame)
+      }
+      window.__streamingView.think('\n' + line)
+      requestAnimationFrame(frame)
+    }))
+    assert.equal(thoughtMotion.samples.at(-1).visible, thoughtMotion.length)
+    assert.ok(new Set(thoughtMotion.samples.map(sample => sample.visible)).size >= 5, 'new thought glyphs are revealed individually')
+    assert.ok(new Set(thoughtMotion.samples.map(sample => sample.top)).size >= 4, 'new thought lines travel through the preview')
+    assert.ok(thoughtMotion.samples.every(({ top }, index) => index === 0 || top <= thoughtMotion.samples[index - 1].top + 1),
+      'entering a new thought line must not scroll past the last visible row and rebound')
     const thoughtBox = await thought.boundingBox()
     const voiceBox = await voice.boundingBox()
     assert.ok(thoughtBox && voiceBox && thoughtBox.x + thoughtBox.width < voiceBox.x)
@@ -173,18 +210,48 @@ export const runImmersiveCases = async ({ run }) => {
 
     await thought.click()
     await scroll.locator('.ds-think-content').waitFor()
+    const expandedPosition = await questionTop()
+    const expandedText = scroll.locator('.ds-think-content').last()
+    assert.equal(await expandedText.locator('[data-reply-reveal]').count(), 0)
+    await expandedText.evaluate(async node => {
+      const disclosure = node.closest('[data-expanded-thought]')
+      await Promise.all(disclosure.getAnimations().map(animation => animation.finished))
+      // Wait for the animation's clip to clear before sending text into the visible tail.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    })
+    await page.evaluate(() => window.__streamingView.think(' 继续梳理场景的细节。'))
+    await expandedText.getByText(/继续梳理场景/).waitFor()
+    assert.ok(await expandedText.locator('[data-reply-reveal]').count() > 0)
     await page.evaluate(() => window.__streamingView.answer())
     const start = scroll.getByText('故事从这里开始。', { exact: true })
     await start.waitFor()
     assert.equal(await scroll.locator('.ds-think-content').count(), 0)
     assert.equal(await preview.count(), 0)
     assert.equal(await thought.isDisabled(), true)
-    assert.ok(Math.abs(await questionTop() - thinkingPosition) < 2)
+    const firstAnswerPosition = await questionTop()
+    assert.ok(Math.abs(firstAnswerPosition - thinkingPosition) < 2,
+      `question placement at thinking ${thinkingPosition}, expanded ${expandedPosition}, answer ${firstAnswerPosition}`)
     assert.ok(await start.evaluate((element) =>
       element.getBoundingClientRect().bottom <
         document.querySelector('[data-testid="chat-dock"]').getBoundingClientRect().top
     ))
-    await page.evaluate(() => window.__streamingView.extend('后续段落已到达。'))
+    const glide = await scroll.evaluate((node) => new Promise(resolve => {
+      const starting = node.scrollTop
+      const time = performance.now()
+      const positions = [starting]
+      window.__streamingView.extend('后续段落已到达。')
+      const frame = (now) => {
+        positions.push(node.scrollTop)
+        const reply = [...node.querySelectorAll('[data-message-id]')].at(-1)
+        const target = reply.offsetTop - parseFloat(getComputedStyle(node).scrollPaddingTop)
+        if (Math.abs(node.scrollTop - target) < 2 || now - time > 1750) resolve(positions)
+        else requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+    }))
+    assert.ok(new Set(glide.map(Math.round)).size >= 5, `the viewport should ease between lines: ${glide}`)
+    assert.ok(glide.every((position, i) => i === 0 || position >= glide[i - 1] - 1),
+      `the opening should not jump backward as the answer grows: ${glide}`)
     await scroll.getByText('后续段落已到达。', { exact: true }).waitFor()
     await page.waitForFunction(() => {
       const viewport = document.querySelector('[data-testid="message-scroll"]')
@@ -203,7 +270,11 @@ export const runImmersiveCases = async ({ run }) => {
     })
     assert.equal(opening, true, 'the first sentence stays between the floating header and dock')
     await page.evaluate(() => window.__streamingView.extend('更多段落已到达。'))
-    await scroll.getByText('更多段落已到达。', { exact: true }).waitFor()
+    const laterText = scroll.getByText('更多段落已到达。', { exact: true })
+    await laterText.waitFor()
+    assert.equal(await laterText.evaluate(node => node.closest('p').querySelectorAll('[data-reply-reveal]').length), 0,
+      'offscreen output should not create new text animations')
+    assert.equal(parsers.length, 1, 'long streaming text uses a single parser worker')
     assert.ok(Math.abs(await scroll.evaluate((element) => element.scrollTop) - anchoredPosition) < 2)
     if (process.env.FREESEEK_SPEECH_PREVIEWS) {
       await page.screenshot({ path: 'tmp/regression/reply-turn-beginning-zh.png', animations: 'disabled' })
@@ -219,6 +290,7 @@ export const runImmersiveCases = async ({ run }) => {
       window.__streamingView.finish()
     })
     await page.evaluate(() => window.__audit.waitIdle())
+    await scroll.getByText('最后一段仍然可见。', { exact: true }).waitFor()
     await page.waitForFunction(() => {
       const element = document.querySelector('[data-testid="message-scroll"]')
       return element.scrollHeight - element.scrollTop - element.clientHeight < 2

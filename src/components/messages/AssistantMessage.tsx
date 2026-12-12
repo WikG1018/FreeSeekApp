@@ -1,7 +1,8 @@
 import { useTranslate } from '../../i18n/index.js'
+import { watchUiMotion } from '../../utils/uiMotion.js'
 import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
 import clsx from 'clsx'
-import { memo, useRef, useState, type MouseEvent } from 'react'
+import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { IconBranchOutline16, IconEllipsisOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
 import { contextReplyWasRejected, describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
@@ -19,7 +20,7 @@ import type { AssistantMessage as AssistantMessageType } from '../../services/ch
 import { openSettings } from '../settings/settingsDialogState.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
-import { Markdown } from '../markdown/Markdown.js'
+import { Markdown, type ReplySettling } from '../markdown/Markdown.js'
 import { ExpandableContent } from './ExpandableContent.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
@@ -89,6 +90,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const playback = useReadAloud((state) => state.messageId === message.id ? state.status : 'idle')
   // 新回复（含重新生成）挂载时创建不足 800ms 播放一次入场动画
   const [fresh] = useState(() => Date.now() - message.createdAt < 800)
+  const [replySettling, setReplySettling] = useState<ReplySettling>(null)
   const panelEntry = useSearchPanel((state) => state.entry)
   const compressionPrompt = message.error?.localMessage?.key === 'compressionSuggested'
   const notice = streaming || (isLast && compressionPrompt) ? null : describeReply(message)
@@ -114,6 +116,58 @@ export const AssistantMessage = memo(function AssistantMessage({
   }
   const outputExhausted = !agentMode && !streaming && !notice && message.status === 'done' &&
     message.stopReason === 'max_tokens'
+  const revealFooter = !!responseText && !notice && !outputExhausted && message.status === 'done'
+  const holdFooter = revealFooter && replySettling !== null
+  const layoutPending = holdFooter && replySettling === 'layout'
+  const footerFrame = useRef<HTMLDivElement>(null)
+  const footerStart = useRef<number>()
+  useLayoutEffect(() => {
+    const frame = footerFrame.current
+    if (!frame) {
+      return undefined
+    }
+    frame.style.removeProperty('height')
+    if (streaming) {
+      footerStart.current = 0
+      return undefined
+    }
+    if (holdFooter) {
+      if (layoutPending) {
+        footerStart.current = frame.offsetHeight
+      } else if (footerStart.current) {
+        // Keep the layout message's space until the last glyph has appeared.
+        frame.style.height = footerStart.current + 'px'
+      }
+      return undefined
+    }
+    const start = footerStart.current
+    footerStart.current = undefined
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    if (start === undefined || !revealFooter || motion.matches || document.hidden || !frame.animate) {
+      return undefined
+    }
+    // Measure after wrapping so every row enters in a single transition.
+    const height = frame.offsetHeight
+    const animation = frame.animate([
+      { height: start + 'px', opacity: 0, easing: 'cubic-bezier(0.23, 0.65, 0.3, 1)' },
+      { height: height + 'px', opacity: 0.12, offset: 0.55, easing: 'ease-out' },
+      { height: height + 'px', opacity: 1 },
+    ], { duration: 220, fill: 'both' })
+    frame.dataset.opening = ''
+    frame.setAttribute('inert', '')
+    const unlock = () => {
+      delete frame.dataset.opening
+      frame.removeAttribute('inert')
+    }
+    const cancel = watchUiMotion(animation, () => {
+      animation.cancel()
+      unlock()
+    })
+    return () => {
+      cancel()
+      unlock()
+    }
+  }, [streaming, holdFooter, layoutPending, revealFooter])
   const thinkingOnly = !responseText.trim() && message.blocks.some((block) => block.type === 'thinking')
   const copyText = responseText || message.task?.run?.question || notice?.text
   const compressing = useChatStore((s) => (streaming ? s.compressing[sessionId] : undefined))
@@ -144,6 +198,9 @@ export const AssistantMessage = memo(function AssistantMessage({
           cacheKey={message.id}
           disableLink={false}
           sources={view.sources}
+          stabilizeLinks
+          revealText={streaming || message.status === 'done'}
+          onRevealSettling={setReplySettling}
         />
       )}
     />
@@ -351,90 +408,99 @@ export const AssistantMessage = memo(function AssistantMessage({
           </div>
         </div>
       ) : null}
-      {!streaming ? (
-        <div className={styles.footer}>
-          <MessageUsage
-            message={message}
-            leading={
-              <>
-                <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
-                {!refused && view.searchResults.length > 0 ? (
-                  <button
-                    type="button"
-                    className={clsx(styles.chip, panelEntry === summaryEntry && styles.chipActive)}
-                    onClick={() => toggleSearchPanel(summaryEntry, view.searchResults)}
-                  >
-                    <SiteThumbnails sources={view.searchResults} />
-                    <span className={styles.chipLabel}>
-                      {t(
-                        view.searchResults.length === 1
-                          ? 'messageSearchSummary'
-                          : 'messageSearchSummaries',
-                        { count: view.searchResults.length }
-                      )}
-                    </span>
-                  </button>
-                ) : null}
-              </>
-            }
+      <div ref={footerFrame} className={styles.footerFrame} data-reveal-pending={holdFooter || undefined}>
+        {!streaming && layoutPending && (
+          <span className={styles.layoutProgress} role="status">{t('replyLayoutPending')}</span>
+        )}
+        {!streaming && (
+          <div
+            className={styles.footer}
+            data-testid="reply-footer"
+            aria-hidden={holdFooter || undefined}
           >
-            <div
-              className={clsx(styles.actions, (isLast || playback !== 'idle') && styles.alwaysShow)}
+            <MessageUsage
+              message={message}
+              leading={
+                <>
+                  <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+                  {!refused && view.searchResults.length > 0 ? (
+                    <button
+                      type="button"
+                      className={clsx(styles.chip, panelEntry === summaryEntry && styles.chipActive)}
+                      onClick={() => toggleSearchPanel(summaryEntry, view.searchResults)}
+                    >
+                      <SiteThumbnails sources={view.searchResults} />
+                      <span className={styles.chipLabel}>
+                        {t(
+                          view.searchResults.length === 1
+                            ? 'messageSearchSummary'
+                            : 'messageSearchSummaries',
+                          { count: view.searchResults.length }
+                        )}
+                      </span>
+                    </button>
+                  ) : null}
+                </>
+              }
             >
-              {playback === 'loading' && !roleSpeaking ? (
-                <span className={styles.speakingRole} role="status">
-                  {t('ttsPreparing')}
-                </span>
-              ) : null}
-              {copyText ? <CopyButton text={copyText} /> : null}
-              {responseText && !refused && !hasRoleSpeech ? (
-                <ReadAloudButton message={message} text={responseText} sessionId={sessionId} />
-              ) : null}
-              {canBranchFromReply(message) && (
+              <div
+                className={clsx(styles.actions, (isLast || playback !== 'idle') && styles.alwaysShow)}
+              >
+                {playback === 'loading' && !roleSpeaking ? (
+                  <span className={styles.speakingRole} role="status">
+                    {t('ttsPreparing')}
+                  </span>
+                ) : null}
+                {copyText ? <CopyButton text={copyText} /> : null}
+                {responseText && !refused && !hasRoleSpeech ? (
+                  <ReadAloudButton message={message} text={responseText} sessionId={sessionId} />
+                ) : null}
+                {canBranchFromReply(message) && (
+                  <IconButton
+                    hitArea="layout"
+                    icon={<IconBranchOutline16 />}
+                    tooltip={t('branchFromReply')}
+                    tooltipPlacement="bottom"
+                    onClick={() => onBranchReply(message.id)}
+                  />
+                )}
                 <IconButton
                   hitArea="layout"
-                  icon={<IconBranchOutline16 />}
-                  tooltip={t('branchFromReply')}
+                  icon={<IconRefreshOutline16 />}
+                  tooltip={t('regenerate')}
                   tooltipPlacement="bottom"
-                  onClick={() => onBranchReply(message.id)}
+                  disabled={busy || refused}
+                  onClick={() => void regenerateReply(sessionId, message.id)}
                 />
-              )}
-              <IconButton
-                hitArea="layout"
-                icon={<IconRefreshOutline16 />}
-                tooltip={t('regenerate')}
-                tooltipPlacement="bottom"
-                disabled={busy || refused}
-                onClick={() => void regenerateReply(sessionId, message.id)}
-              />
-              {answer && onMessageActions && (
-                <IconButton
-                  hitArea="layout"
-                  icon={<IconEllipsisOutline16 />}
-                  tooltip={t('messageActions')}
-                  tooltipPlacement="bottom"
-                  aria-haspopup="dialog"
-                  onClick={onMessageActions}
-                />
-              )}
-            </div>
-          </MessageUsage>
-          {isLast && !message.task?.run && canContinueReply(message) ? (
-            <Button
-              variant="outlined"
-              size="s"
-              className={styles.continueButton}
-              disabled={busy}
-              onClick={() => {
-                stopReadAloud()
-                continueReply(sessionId, message.id)
-              }}
-            >
-              {t('continueGenerating')}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+                {answer && onMessageActions && (
+                  <IconButton
+                    hitArea="layout"
+                    icon={<IconEllipsisOutline16 />}
+                    tooltip={t('messageActions')}
+                    tooltipPlacement="bottom"
+                    aria-haspopup="dialog"
+                    onClick={onMessageActions}
+                  />
+                )}
+              </div>
+            </MessageUsage>
+            {isLast && !message.task?.run && canContinueReply(message) ? (
+              <Button
+                variant="outlined"
+                size="s"
+                className={styles.continueButton}
+                disabled={busy}
+                onClick={() => {
+                  stopReadAloud()
+                  continueReply(sessionId, message.id)
+                }}
+              >
+                {t('continueGenerating')}
+              </Button>
+            ) : null}
+          </div>
+        )}
+      </div>
     </div>
   )
 })

@@ -1,4 +1,6 @@
 import { useEffect, useId, useState } from 'react'
+import { Capacitor } from '@capacitor/core'
+import { markFor, setAppIcon, useAppIcon, type AppIcon } from '../../services/appIcon.js'
 import { App as CapacitorApp } from '@capacitor/app'
 import {
   hasAndroidBackgroundWork,
@@ -7,6 +9,7 @@ import {
   setLiveTaskProgress,
 } from '../../services/tasks/goalBridge.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
+import { markNotificationPermissionHandled } from '../../services/notifications.js'
 import {
   setFontScale,
   setAutoCompress,
@@ -47,6 +50,60 @@ const fontChoices: { value: number; label: TranslationKey }[] = [
   { value: 1.1, label: 'fontLarge' },
   { value: 1.2, label: 'fontExtraLarge' },
 ]
+
+const iconLabels = { whales: 'appIconWhales', classic: 'appIconClassic' } as const
+const IconPicker = () => {
+  const t = useTranslate()
+  const name = useId()
+  const current = useAppIcon()
+  const [pending, setPending] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const choose = async (icon: AppIcon) => {
+    setFailed(false)
+    setPending(true)
+    setFailed(!(await setAppIcon(icon)))
+    setPending(false)
+  }
+  return (
+    <Section title={t('appIconTitle')}>
+      <div
+        className={styles.themeChoices + ' ' + styles.iconChoices}
+        role="radiogroup"
+        aria-label={t('appIconTitle')}
+        aria-busy={pending}
+      >
+        {(['whales', 'classic'] as const).map((icon) => (
+          <label
+            key={icon}
+            className={styles.themeChoice}
+            data-app-icon-choice={icon}
+            data-selected={current === icon}
+          >
+            <input
+              type="radio"
+              name={name}
+              checked={current === icon}
+              disabled={pending}
+              onChange={() => void choose(icon)}
+            />
+            <img src={markFor(icon)} alt="" draggable={false} />
+            <span>{t(iconLabels[icon])}</span>
+            {current === icon && <IconCheckOutline16 aria-hidden />}
+          </label>
+        ))}
+      </div>
+      {failed ? (
+        <p className={styles.errorNote} role="alert">{t('appIconFailed')}</p>
+      ) : (
+        <p className={styles.iconNote}>
+          {t(Capacitor.getPlatform() === 'android'
+            ? 'appIconAndroidHint'
+            : window.freeseekCaption ? 'appIconWindowsHint' : 'appIconWebHint')}
+        </p>
+      )}
+    </Section>
+  )
+}
 
 export const AppearancePage = () => {
   const t = useTranslate()
@@ -101,6 +158,7 @@ export const AppearancePage = () => {
                   <i />
                 </span>
                 <span>{t(themeModeLabels[mode])}</span>
+                {themePreference === mode && <IconCheckOutline16 aria-hidden />}
               </label>
             ))}
           </div>
@@ -113,6 +171,7 @@ export const AppearancePage = () => {
           />
         )}
       </Section>
+      <IconPicker />
       <Section title={t('settingsFont')}>
         <Select
           ariaLabel={t('settingsFontFamily')}
@@ -240,6 +299,7 @@ const BackgroundNotifications = () => {
           setError(undefined)
           try {
             setStatus(await openTaskNotificationSettings())
+            markNotificationPermissionHandled()
           } catch {
             setError('settingsBackgroundOpenError')
           } finally {

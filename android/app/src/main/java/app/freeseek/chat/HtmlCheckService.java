@@ -20,12 +20,20 @@ import org.json.JSONObject;
 /** Short offline startup check in a separate process. No app bridge, file access or credentials. */
 public final class HtmlCheckService extends Service {
     private static final String ENTRY = "https://page-check.invalid/index.html";
+    private static final long LOAD_MS = 6000;
+    private static final long OBSERVE_MS = 2500;
+    // Include time for Android to start the separate preview process and initialize WebView.
+    static final long REQUEST_MS = LOAD_MS + OBSERVE_MS + 3000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView page;
     private ResultReceiver reply;
     private int observed;
     private int latestStart;
-    private final Runnable timeout = () -> finish("unavailable", null);
+    private String stage;
+    private final Runnable timeout = () -> {
+        stage += "-timeout";
+        finish("unavailable", null);
+    };
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -38,6 +46,7 @@ public final class HtmlCheckService extends Service {
         }
         reply = receiver;
         observed = 0;
+        stage = "prepare";
         final boolean inspectMotion = intent != null && intent.getBooleanExtra("inspectMotion", false);
         String html = intent == null ? null : intent.getStringExtra("html");
         if (reply == null || html == null || html.length() > 256 * 1024 || Build.VERSION.SDK_INT < 28 || WorkspacePreviewActivity.showing) {
@@ -57,7 +66,9 @@ public final class HtmlCheckService extends Service {
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             CookieManager.getInstance().setAcceptCookie(false);
             byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
+            final WebView origin = page;
             page.setWebViewClient(new WebViewClient() {
+                private boolean inspecting;
                 @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     return true;
                 }
@@ -68,14 +79,22 @@ public final class HtmlCheckService extends Service {
                         new ByteArrayInputStream(entry ? bytes : new byte[0]));
                 }
                 @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                    if (view == page) finish("unavailable", null);
+                    if (view == page) {
+                        stage = "renderer-gone";
+                        finish("unavailable", null);
+                    }
                     return true;
                 }
                 @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                    if (request.isForMainFrame() && page == view) finish("unavailable", null);
+                    if (request.isForMainFrame() && page == view) {
+                        stage = "load-error";
+                        finish("unavailable", null);
+                    }
                 }
                 @Override public void onPageFinished(WebView view, String url) {
-                    if (view == page && ENTRY.equals(url)) {
+                    if (view == page && ENTRY.equals(url) && !inspecting) {
+                        inspecting = true;
+                        stage = "document";
                         handler.postDelayed(() -> {
                             if (page != view) return;
                             view.evaluateJavascript("!!document.body", value -> {
@@ -91,15 +110,15 @@ public final class HtmlCheckService extends Service {
                 @Override public boolean onConsoleMessage(ConsoleMessage message) {
                     String text = message.message();
                     if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR && text != null && text.startsWith("Uncaught")) {
-                        WebView origin = page;
                         String detail = "Line " + message.lineNumber() + ": " + text.substring(0, Math.min(text.length(), 240));
-                        handler.post(() -> { if (origin != null && page == origin) finish("error", detail); });
+                        handler.post(() -> { if (page == origin) finish("error", detail); });
                     }
                     return true;
                 }
             });
             page.layout(0, 0, 390, 640);
-            handler.postDelayed(timeout, 4500);
+            stage = "load";
+            handler.postDelayed(timeout, LOAD_MS);
             page.loadUrl(ENTRY);
         } catch (RuntimeException error) {
             finish("unavailable", null);
@@ -108,6 +127,10 @@ public final class HtmlCheckService extends Service {
     }
 
     private void inspectPage(WebView view) {
+        // A slow first navigation must not consume the time needed for pause and resume.
+        stage = "observe";
+        handler.removeCallbacks(timeout);
+        handler.postDelayed(timeout, OBSERVE_MS);
         // Only the bundled observer can define a receipt. It never gains a native interface.
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 getAssets().open("public/static/html-observer.js.txt"), StandardCharsets.UTF_8))) {
@@ -117,13 +140,15 @@ public final class HtmlCheckService extends Service {
             String slot = JSONObject.quote("fs_" + UUID.randomUUID().toString());
             String probe = "(function(){let bits=-1;Object.defineProperty(window," + slot +
                 ",{get:()=>bits});const inspect=" + script + ";inspect(f=>{bits=(f.motion?1:0)|(f.paused?2:0)|(f.resumed?4:0)})})()";
-            view.evaluateJavascript(probe, ignored -> pollObservation(view, slot, 12));
+            view.evaluateJavascript(probe, ignored -> {
+                if (page == view) pollObservation(view, slot);
+            });
         } catch (Exception unavailable) {
             finish("opened", null);
         }
     }
 
-    private void pollObservation(WebView view, String slot, int remaining) {
+    private void pollObservation(WebView view, String slot) {
         handler.postDelayed(() -> {
             if (page != view) return;
             view.evaluateJavascript("window[" + slot + "]", value -> {
@@ -131,8 +156,9 @@ public final class HtmlCheckService extends Service {
                 if (value != null && value.matches("[0-7]")) {
                     observed = Integer.parseInt(value);
                     finish("opened", null);
-                } else if (remaining > 1) pollObservation(view, slot, remaining - 1);
-                else finish("opened", null);
+                } else {
+                    pollObservation(view, slot);
+                }
             });
         }, 140);
     }
@@ -146,6 +172,7 @@ public final class HtmlCheckService extends Service {
     private void finish(String status, String detail) {
         if (reply != null) {
             Bundle data = result(status, detail);
+            data.putString("stage", stage);
             if ("opened".equals(status)) data.putInt("observed", observed);
             reply.send(0, data);
         }

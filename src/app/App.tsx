@@ -1,15 +1,11 @@
 import { ContextSummaryDialog } from '../components/messages/ContextSummaryDialog.js'
+import { bindAutomaticSync } from '../services/sync/automatic.js'
 import { ImageViewer } from '../components/messages/ImageViewer.js'
 import { useImageViewer } from '../components/messages/imageViewerState.js'
+import { AuthorNote } from '../components/onboarding/AuthorNote.js'
 import { Onboarding } from '../components/onboarding/Onboarding.js'
 import { ThemeIntro } from '../components/onboarding/ThemeIntro.js'
 import { RoleVoiceIntro } from '../components/onboarding/RoleVoiceIntro.js'
-import {
-  initialOnboardingStep,
-  initialUpgradeIntro,
-  markIntroHandled,
-} from '../services/onboarding.js'
-import { isStartupVisible, startupEndedEvent } from '../services/startup.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { MemoryDialogs } from '../components/settings/MemoryDialogs.js'
 import { refreshAssistantLibrary } from '../services/assistants/library.js'
@@ -30,7 +26,8 @@ import {
 } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
 import { useTranslate } from '../i18n/index.js'
-import { useSettings, usesDarkPalette, type FsTheme } from '../services/settings.js'
+import { useSettings, usesDarkPalette } from '../services/settings.js'
+import { Appearance } from '../services/appIcon.js'
 import {
   onReminderTarget,
   reminderTarget,
@@ -41,7 +38,9 @@ import { bindNativeGoalActivity, reportViewedConversation } from '../services/ta
 import { useScreenTimeMilestones } from '../services/screenTimeMilestones.js'
 import { useAutomaticScreenTimeMilestones } from './useScreenTimeMilestones.js'
 import { useTheme } from './theme.js'
+import { prepareNativeAppearance, type NativeAppearance } from './nativeAppearance.js'
 import { useAppShortcuts } from './useAppShortcuts.js'
+import { useStartupGuidance, useStartupPermissions } from './useStartupGuidance.js'
 import { installWebBack, registerWebBack } from './webBack.js'
 import { logEvent } from '../services/diagnostics/log.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
@@ -57,7 +56,7 @@ import {
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
-import { closeTopModal, hasOpenModal, modalClosedEvent, Modal } from '../components/base/Modal.js'
+import { closeTopModal, hasOpenModal, Modal } from '../components/base/Modal.js'
 import { closeTransientPanel } from '../components/base/transientPanel.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { ChatModeDialog } from '../components/session/ChatModeDialog.js'
@@ -75,10 +74,10 @@ import { useSiderGesture } from '../components/sider/useSiderGesture.js'
 import { DonateDialog } from '../components/donate/DonateDialog.js'
 import { UsageMilestoneDialog } from '../components/milestones/UsageMilestone.js'
 import styles from './App.module.css'
-import { hasChatConnection } from '../services/providers.js'
 import { bindEdgeFeedback } from './edgeFeedback.js'
 import { ChatSaveNotice } from './ChatSaveNotice.js'
 import {
+  HistoryRestoreProgress,
   HistoryStartupState,
   HistoryVaultOutcome,
   type HistoryVaultResult,
@@ -88,9 +87,6 @@ import { historyVaultAvailable, useHistoryVault } from '../services/chat/history
 /** 字体大小原生插件（Android WebView textZoom） */
 const FontScale = registerPlugin<{ setFontScale(options: { scale: number }): Promise<void> }>(
   'FontScale'
-)
-const Appearance = registerPlugin<{ setTheme(options: { dark: boolean; style: FsTheme; followSystem: boolean }): Promise<void> }>(
-  'Appearance'
 )
 
 const StableSider = memo(Sider)
@@ -128,24 +124,9 @@ export const App = () => {
       void listener.then((current) => current.remove()).catch(() => {})
     }
   }, [ready])
-  // 声明版本和新手指南分别记录。
-  const [onboarding, setOnboarding] = useState(() =>
-    initialOnboardingStep(Boolean(hasChatConnection() || useSettings.getState().apiKey))
-  )
-  const [upgradeIntro, setUpgradeIntro] = useState(
-    () => initialUpgradeIntro(Boolean(hasChatConnection() || useSettings.getState().apiKey))
-  )
-  useLayoutEffect(() => {
-    if (upgradeIntro === 'fresh-install') {
-      markIntroHandled('themes', 'fresh-install')
-      markIntroHandled('role-voice', 'fresh-install')
-      setUpgradeIntro(null)
-    }
-  }, [upgradeIntro])
-  const intro = upgradeIntro === 'fresh-install' ? null : upgradeIntro
-  const introOpen = intro?.state === 'open'
   const [donationOpen, setDonationOpen] = useState(false)
   const [donationFullscreen, setDonationFullscreen] = useState(false)
+  const [authorNoteFromDonation, setAuthorNoteFromDonation] = useState(false)
   const openDonation = useCallback(() => setDonationOpen(true), [])
   const milestone = useScreenTimeMilestones((state) => state.playing)
   const initError = useChatStore((state) => state.initError)
@@ -171,19 +152,43 @@ export const App = () => {
   const frameRef = useMobileViewport(true, Capacitor.getPlatform() === 'android' ? 1 : fontScale)
   const siderOpen = useMobileSider((state) => state.open) && isMobile
   const settingsOpen = useSettingsDialog((state) => state.open)
+  const searchOpen = useSearchPanel((state) => state.entry !== null)
+  const previewImage = useImageViewer((state) => state.image)
   useSiderGesture(frameRef, isMobile)
   const streaming = useChatStore((state) =>
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
   const activeId = useChatStore((state) => state.activeId)
-  useAutomaticScreenTimeMilestones(
+  const hasStreaming = useChatStore((state) => Object.keys(state.streaming).length > 0)
+  const startupReady =
     ready &&
-      activeId === null &&
-      !siderOpen &&
-      !settingsOpen &&
-      !donationOpen &&
-      !onboarding &&
-      upgradeIntro === null
+    (activeId === null || loadedChatId !== null) &&
+    !initError &&
+    !sessionLoadError &&
+    !historyMissing &&
+    !restoringVault &&
+    !importingHistory
+  const startupBlocked =
+    hasStreaming ||
+    siderOpen ||
+    settingsOpen ||
+    searchOpen ||
+    donationOpen ||
+    !!previewImage ||
+    !!vaultResult ||
+    unreadableDelete !== null ||
+    saveError
+  const guidance = useStartupGuidance(startupReady, startupBlocked || milestone !== null, initError || restoringVault)
+  const { onboarding, intro } = guidance
+  const authorNoteAtStartup = intro === 'author-note'
+  const authorNoteOpen = authorNoteAtStartup || authorNoteFromDonation
+  const idleAfterGuidance = startupReady && !startupBlocked && !guidance.pending
+  useAutomaticScreenTimeMilestones(idleAfterGuidance && activeId === null && !guidance.recoveredOnLaunch)
+  useStartupPermissions(idleAfterGuidance && milestone === null, !guidance.recoveredOnLaunch)
+  useAppShortcuts(
+    ready && !onboarding && !intro && !donationOpen && milestone === null && !previewImage,
+    isMobile,
+    locale
   )
   const visibleChat =
     ready &&
@@ -193,7 +198,7 @@ export const App = () => {
     !settingsOpen &&
     !donationOpen &&
     !onboarding &&
-    !introOpen
+    !intro
       ? loadedChatId
       : null
 
@@ -222,6 +227,12 @@ export const App = () => {
   useEffect(() => onUploadNotice(showToast), [])
   useEffect(bindChatPersistence, [])
   useEffect(() => {
+    if (ready && !historyMissing && !initError && !restoringVault && !onboarding && !intro) {
+      return bindAutomaticSync()
+    }
+    return undefined
+  }, [ready, historyMissing, initError, restoringVault, onboarding, intro])
+  useEffect(() => {
     void refreshAssistantLibrary()
   }, [])
 
@@ -247,58 +258,11 @@ export const App = () => {
   const theme = useTheme()
   const themeStyle = useSettings((state) => state.fsTheme)
   const followSystem = useSettings((state) => state.themePreference === 'system' && !usesDarkPalette(state.fsTheme))
-  const previewImage = useImageViewer((state) => state.image)
-  useAppShortcuts(
-    ready && !onboarding && !introOpen && !donationOpen && milestone === null && !previewImage,
-    isMobile,
-    locale
-  )
-  const canOpenIntro =
-    intro?.state === 'pending' &&
-    !streaming &&
-    ready &&
-    (activeId === null || loadedChatId !== null) &&
-    !onboarding &&
-    !importingHistory &&
-    !sessionLoadError &&
-    !siderOpen &&
-    !settingsOpen &&
-    !donationOpen &&
-    !previewImage &&
-    milestone === null
-  useEffect(() => {
-    if (!canOpenIntro || !intro) {
-      return
-    }
-    let handled = false
-    let frame = 0
-    const show = () => {
-      if (handled || document.hidden || isStartupVisible() || hasOpenModal()) {
-        return
-      }
-      handled = true
-      setUpgradeIntro(markIntroHandled(intro.feature, 'shown') ? { ...intro, state: 'open' } : null)
-    }
-    const schedule = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(show)
-    }
-    schedule()
-    window.addEventListener(startupEndedEvent, schedule)
-    window.addEventListener(modalClosedEvent, schedule)
-    document.addEventListener('visibilitychange', schedule)
-    return () => {
-      cancelAnimationFrame(frame)
-      window.removeEventListener(startupEndedEvent, schedule)
-      window.removeEventListener(modalClosedEvent, schedule)
-      document.removeEventListener('visibilitychange', schedule)
-    }
-  }, [canOpenIntro, intro])
-  const nativeTheme = useRef<{ key: string; ready: Promise<void> }>()
+  const nativeTheme = useRef<NativeAppearance>()
   const appDark = theme === 'dark'
   const darkMilestone = milestone !== null && milestone > 100
-  const darkStatus = appDark || !!previewImage || (darkMilestone && !donationFullscreen)
-  const darkNavigation = appDark || !!previewImage || (darkMilestone && !donationOpen)
+  const darkStatus = appDark || !!previewImage || (darkMilestone && !donationFullscreen && !authorNoteOpen)
+  const darkNavigation = appDark || !!previewImage || (darkMilestone && !donationOpen && !authorNoteOpen)
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) {
       return
@@ -307,10 +271,9 @@ export const App = () => {
     void (async () => {
       if (Capacitor.getPlatform() === 'android') {
         const key = themeStyle + ':' + appDark + ':' + followSystem
-        if (nativeTheme.current?.key !== key) {
-          nativeTheme.current = { key, ready: Appearance.setTheme({ dark: appDark, style: themeStyle, followSystem }) }
-        }
-        await nativeTheme.current.ready
+        await prepareNativeAppearance(nativeTheme, key, () =>
+          Appearance.setTheme({ dark: appDark, style: themeStyle, followSystem })
+        )
       }
       if (stale) {
         return
@@ -318,7 +281,7 @@ export const App = () => {
       await SystemBars.setStyle({
         style: darkStatus ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
         bar: SystemBarType.StatusBar,
-      })
+      }).catch(() => {})
       if (stale) {
         return
       }
@@ -435,7 +398,11 @@ export const App = () => {
           <StableSider listPosition={siderListPosition} donationOpen={donationOpen} onDonate={openDonation} />
         )}
         <main className={styles.main} aria-hidden={siderOpen || undefined}>
-          {saveError && <ChatSaveNotice />}
+          {ready && restoringVault ? (
+            <section className={styles.historyNotice} aria-label={t('historyRestoreTitle')}>
+              <HistoryRestoreProgress compact />
+            </section>
+          ) : !restoringVault && saveError ? <ChatSaveNotice /> : null}
           <div className={styles.content}>
             {siderCollapsed ? <CollapsedSider /> : null}
             {!ready || (activeId !== null && loadedChatId === null) ? (
@@ -471,7 +438,7 @@ export const App = () => {
                   !settingsOpen &&
                   !donationOpen &&
                   !onboarding &&
-                  !introOpen &&
+                  !intro &&
                   milestone === null
                 }
               />
@@ -480,17 +447,38 @@ export const App = () => {
         </main>
         <SearchPanel />
       </div>
+      {authorNoteAtStartup && (
+        <AuthorNote
+          covered={donationOpen}
+          onClose={() => guidance.finishIntro('author-note')}
+          onDonate={openDonation}
+        />
+      )}
       {milestone !== null && (
         <UsageMilestoneDialog hours={milestone} covered={donationOpen} onDonate={openDonation} />
       )}
       {donationOpen && (
         <DonateDialog
+          onAuthorNote={() => {
+            if (authorNoteAtStartup) {
+              closeTopModal()
+            } else {
+              logEvent('app', 'onboarding.author-note.opened', { source: 'donation' })
+              setAuthorNoteFromDonation(true)
+            }
+          }}
           onFullscreenChange={setDonationFullscreen}
           onClose={() => {
             setDonationFullscreen(false)
             setDonationOpen(false)
           }}
         />
+      )}
+      {authorNoteFromDonation && (
+        <AuthorNote onClose={() => {
+          setAuthorNoteFromDonation(false)
+          guidance.finishIntro('author-note')
+        }} />
       )}
       <ContextSummaryDialog />
       <SettingsDialog onVaultResult={setVaultResult} />
@@ -517,13 +505,12 @@ export const App = () => {
       {onboarding ? (
         <Onboarding
           initial={onboarding}
-          configured={Boolean(hasChatConnection() || useSettings.getState().apiKey)}
-          onDone={() => setOnboarding(null)}
+          hasExistingContent={guidance.hasExistingContent}
+          onDone={guidance.finishOnboarding}
         />
       ) : null}
-      {introOpen && (intro.feature === 'themes'
-        ? <ThemeIntro onDone={() => setUpgradeIntro(null)} />
-        : <RoleVoiceIntro onDone={() => setUpgradeIntro(null)} />)}
+      {intro === 'themes' && <ThemeIntro onDone={() => guidance.finishIntro('themes')} />}
+      {intro === 'role-voice' && <RoleVoiceIntro onDone={() => guidance.finishIntro('role-voice')} />}
       {previewImage && <ImageViewer image={previewImage} />}
       <Toast />
     </>

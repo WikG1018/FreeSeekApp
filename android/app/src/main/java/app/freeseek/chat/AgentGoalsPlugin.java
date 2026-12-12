@@ -151,13 +151,17 @@ public final class AgentGoalsPlugin extends Plugin {
      */
     @PluginMethod public void requestNotices(PluginCall call) {
         Activity activity = getActivity();
-        if (!visible(activity) || Build.VERSION.SDK_INT < 33) {
+        if (!visible(activity)) {
+            call.resolve(new JSObject().put("deferred", true));
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 33) {
             // 33 以下没有运行时权限，直接返回当前状态
             noticeStatus(call);
             return;
         }
         PermissionState state = getPermissionState("notifications");
-        if (state == PermissionState.PROMPT || state == PermissionState.PROMPT_WITH_RATIONALE) {
+        if (state == PermissionState.PROMPT) {
             requestPermissionForAlias("notifications", call, "noticePermission");
             return;
         }

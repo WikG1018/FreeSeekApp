@@ -271,8 +271,8 @@ final class HistoryVault implements AutoCloseable {
                 || hasControl(mediaType) || (expectedDigest != null && !HistoryVaultObjects.validDigest(expectedDigest))) {
                 throw new IllegalArgumentException("Invalid original metadata");
             }
-            Item saved = findOriginal("pending_originals", fileId);
-            if (saved == null) saved = findOriginal("originals", fileId);
+            Item pending = findOriginal("pending_originals", fileId);
+            Item saved = pending == null ? findOriginal("originals", fileId) : pending;
             boolean unchangedSource = saved != null && sourceRevision != null && sourceRevision.equals(saved.revision);
             if (unchangedSource) {
                 if (size != saved.size || (expectedDigest != null && !expectedDigest.equals(saved.sha256))) {
@@ -283,7 +283,8 @@ final class HistoryVault implements AutoCloseable {
             }
             if (unchangedSource && mediaType.equals(saved.type)
                 && objects.contains(saved.sha256, size, verifyExisting)) {
-                stageOriginal(new Item(fileId, saved.sha256, size, mediaType, sourceRevision));
+                // A merge can reference the committed original directly. A replacement needs its own row.
+                if (batch.replacing && pending == null) stageOriginal(saved);
                 return false;
             }
             if (source != null) {
@@ -513,9 +514,13 @@ final class HistoryVault implements AutoCloseable {
         }
         String query = "SELECT EXISTS(SELECT original_id FROM (" + refs + ") EXCEPT SELECT id FROM (" + originals + "))";
         if (scalar(query, null) != 0) throw new Fault("UNREADABLE", "The next history generation is missing an original");
-        try (Cursor files = db.rawQuery(
-            "SELECT sha,size FROM pending_sessions WHERE removed=0 UNION SELECT sha,size FROM pending_originals", null
-        )) {
+        String checks = "SELECT sha,size FROM pending_sessions WHERE removed=0 UNION SELECT sha,size FROM pending_originals";
+        if (!batch.replacing) {
+            checks += " UNION SELECT originals.sha, originals.size FROM pending_refs"
+                + " JOIN originals ON originals.id=pending_refs.original_id WHERE pending_refs.missing=0"
+                + " AND NOT EXISTS(SELECT 1 FROM pending_originals WHERE id=originals.id)";
+        }
+        try (Cursor files = db.rawQuery(checks, null)) {
             while (files.moveToNext()) objects.requireAvailable(files.getString(0), files.getLong(1));
         }
     }

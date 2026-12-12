@@ -22,7 +22,7 @@ export const RoleVoiceIntro = ({ onDone }: { onDone: () => void }) => {
   const pricingUrl =
     locale === 'zh-CN'
       ? 'https://mimo.mi.com/docs/zh-CN/price/pay-as-you-go'
-      : 'https://mimo.mi.com/docs/price'
+      : 'https://mimo.mi.com/docs/pricing'
 
   return (
     <Modal

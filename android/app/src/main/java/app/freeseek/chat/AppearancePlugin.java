@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.util.TypedValue;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.Plugin;
+import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
@@ -26,6 +27,26 @@ public class AppearancePlugin extends Plugin {
         dark = followSystem ? systemDark(getContext().getResources().getConfiguration())
             : saved.getBoolean("dark", false);
         getActivity().runOnUiThread(this::apply);
+    }
+    @PluginMethod public void getIcon(PluginCall call) {
+        call.resolve(new JSObject().put("classic", AppIcons.classic(getContext())));
+    }
+    @PluginMethod public void selectIcon(PluginCall call) {
+        Boolean classic = call.getBoolean("classic");
+        if (classic == null) {
+            call.reject("Missing icon selection");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                AppIcons.select(getActivity(), classic);
+                call.resolve();
+            } catch (RuntimeException error) {
+                DiagnosticsLog.warn(getContext(), "app", "appearance.icon-failed",
+                    new JSObject().put("reason", error.getClass().getSimpleName()));
+                call.reject("Could not switch launcher icon", error);
+            }
+        });
     }
     @PluginMethod public void setTheme(PluginCall call) {
         boolean value = Boolean.TRUE.equals(call.getBoolean("dark", false));

@@ -1,6 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { IconBookOutline16, IconEditOutline16, IconEllipsisOutline16 } from '../base/icons.js'
 import { editMessage, retryUpload, useChatStore } from '../../services/chat/store.js'
@@ -49,10 +49,36 @@ export const UserMessage = memo(function UserMessage({
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(message.content)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const filesRef = useRef<HTMLDivElement>(null)
   const isMobile = useIsMobile()
   const canSend = !busy && (draft.trim() !== '' || message.files.length > 0)
   // 刚发送的消息（挂载时创建不足 800ms）播放一次气泡入场动画，历史消息不受影响
   const [fresh] = useState(() => Date.now() - message.createdAt < 800)
+  // Start reading originals shortly before the attachments come into view.
+  const [filesNear, setFilesNear] = useState(
+    () => message.files.length === 0 || typeof IntersectionObserver !== 'function'
+  )
+  useEffect(() => {
+    if (filesNear) {
+      return
+    }
+    const element = filesRef.current
+    if (!element) {
+      setFilesNear(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setFilesNear(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '600px 0px' }
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [filesNear])
 
   useLayoutEffect(() => {
     const textarea = textareaRef.current
@@ -79,6 +105,7 @@ export const UserMessage = memo(function UserMessage({
     >
       {message.files.length > 0 ? (
         <div
+          ref={filesRef}
           className={clsx(
             styles.files,
             message.files.some((file) => !file.isImage) && styles.filesWithDocuments
@@ -90,6 +117,7 @@ export const UserMessage = memo(function UserMessage({
               file={file}
               sessionId={sessionId}
               createdAt={message.createdAt}
+              lazy={!filesNear}
               onRetry={retryUploadId ? () => retryUpload(sessionId, retryUploadId) : null}
             />
           ))}

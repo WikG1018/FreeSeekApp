@@ -1,5 +1,4 @@
-.sheet,
-.thanks {
+.palette {
   --rose: #bd2257;
   --rose-end: #a91744;
   --rose-ink: #942248;
@@ -7,14 +6,16 @@
   --rose-line: #efd1dd;
   --rose-copy: #704455;
   --ticket: #fff7fa;
+}
+.sheet,
+.thanks {
   --modal-header-gap: 0px;
 }
 .sheet {
   --modal-footer-gap: 12px;
   background: linear-gradient(155deg, var(--rose-mist) 0, var(--fs-settings-surface) 39%);
 }
-[data-ds-dark-theme] .sheet,
-[data-ds-dark-theme] .thanks {
+[data-ds-dark-theme] .palette {
   --rose: #ae1e50;
   --rose-end: #9c1d49;
   --rose-ink: #ffafcd;
@@ -32,6 +33,13 @@
   letter-spacing: -0.03em;
   color: var(--rose-ink);
 }
+.headingGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .mark {
   position: relative;
   display: grid;
@@ -48,6 +56,51 @@
 .mark svg {
   width: 27px;
   height: 27px;
+}
+.authorEntry {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rose-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.authorEntryFace {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 9px;
+  border: 1px solid var(--rose-line);
+  border-radius: 20px;
+  background: var(--ticket);
+  font-size: 13px;
+  font-weight: 580;
+  line-height: 1.35;
+  transition: background-color var(--fs-duration-fast) var(--fs-ease-out),
+    transform var(--fs-duration-fast) var(--fs-ease-out);
+}
+.authorEntry svg { flex: none; }
+.authorEntry:disabled { opacity: .48; cursor: default; }
+.authorEntry:active:not(:disabled) .authorEntryFace { transform: scale(.97); }
+.authorEntry:focus-visible { outline: 2px solid var(--rose-ink); outline-offset: 1px; border-radius: 14px; }
+@media (hover: hover) {
+  .authorEntry:hover:not(:disabled) .authorEntryFace { background: var(--rose-mist); }
+}
+@media (max-width: 360px) {
+  .headingGroup { gap: 6px; }
+  .headingGroup .heading { font-size: 20px; letter-spacing: -.025em; }
+  .headingGroup .mark { width: 35px; height: 35px; margin-right: 7px; }
+  .headingGroup .mark svg { width: 23px; height: 23px; }
+  .authorEntryFace { padding-inline: 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .authorEntryFace { transition: none; }
 }
 .body {
   --channel-ink: #116647;

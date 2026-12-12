@@ -13,6 +13,7 @@ const registerAgentHost = (isTrusted, openWindow) => {
     waitingToQuit = false,
     closing = false
   let seq = 0
+  let mark = path.join(__dirname, '..', 'dist', 'startup-mark.png')
   const pending = new Map()
   const chinese = app.getLocale().toLowerCase().startsWith('zh')
   const label = (zh, en) => (chinese ? zh : en)
@@ -67,7 +68,7 @@ const registerAgentHost = (isTrusted, openWindow) => {
       tray = undefined
     } else {
       if (!tray) {
-        tray = new Tray(path.join(__dirname, '..', 'dist', 'startup-mark.png'))
+        tray = new Tray(mark)
         tray.on('click', openWindow)
       }
       const running = nextStatus === 'running'
@@ -152,6 +153,10 @@ const registerAgentHost = (isTrusted, openWindow) => {
   })
 
   return {
+    setIcon(next) {
+      mark = next
+      tray?.setImage(next)
+    },
     attach(window) {
       const clearHidden = () => {
         if (hiddenWindow === window) {

@@ -47,6 +47,7 @@ export const AboutLinks = () => {
   const linkRow = (link: Link) => (
     <div>
       <Row
+        className={styles.aboutLink}
         label={link.label}
         description={link.account}
         value={t(link.platform === 'xiaohongshu' ? 'aboutCopyAndSearch' : 'aboutCopyAndOpen')}

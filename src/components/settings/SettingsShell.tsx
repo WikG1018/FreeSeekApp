@@ -12,12 +12,12 @@ import { useTranslate } from '../../i18n/index.js'
 import { useSettings } from '../../services/settings.js'
 import { useMobileViewport } from '../../app/viewport.js'
 import { listenMediaQuery } from '../../utils/mediaQuery.js'
-import { IconChevronLeftOutline16, IconCloseOutline16 } from '../base/icons.js'
+import { IconChevronLeftOutline16 } from '../base/icons.js'
 import { Button } from '../base/Button.js'
 import { closeTopModal, hasOpenModal } from '../base/Modal.js'
 import { closeTransientPanel, hasTransientPanel } from '../base/transientPanel.js'
 import { registerWebBack } from '../../app/webBack.js'
-import { useDialogFocus } from '../base/useDialogFocus.js'
+import { useDialogFocus, useRevealDialogInput } from '../base/useDialogFocus.js'
 import {
   closeSettings,
   finishCloseSettings,
@@ -73,7 +73,11 @@ export const SettingsShell = ({
     const frame = requestAnimationFrame(() => setPresented(true))
     return () => cancelAnimationFrame(frame)
   }, [])
-  useDialogFocus(dialog, () => !hasOpenModal() && !hasTransientPanel())
+  useDialogFocus(dialog, () => !closing && !hasOpenModal() && !hasTransientPanel())
+  useRevealDialogInput(scroll)
+  useLayoutEffect(() => {
+    dialog.current?.toggleAttribute('inert', closing)
+  }, [closing])
 
   const leave = (action: () => void) => {
     if (guard.current) {
@@ -131,7 +135,8 @@ export const SettingsShell = ({
   }, [page, wideLayout])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !hasOpenModal() && !hasTransientPanel()) {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && !e.defaultPrevented &&
+          !hasOpenModal() && !hasTransientPanel()) {
         e.preventDefault()
         backRef.current()
       }
@@ -184,6 +189,10 @@ export const SettingsShell = ({
         <div
           ref={dialog}
           className={styles.page}
+          onClickCapture={closing ? event => {
+            event.preventDefault()
+            event.stopPropagation()
+          } : undefined}
           role="dialog"
           aria-modal="true"
           aria-label={t(pageTitles[page])}
@@ -210,32 +219,23 @@ export const SettingsShell = ({
           <div className={styles.detail}>
             <header
               className={styles.header}
-              data-directory={home}
               data-api-settings={page === 'account' || page.startsWith('provider') || undefined}
             >
-              {showBack ? (
-                <button className={styles.back} aria-label={t('back')} type="button" onClick={back}>
+              {(showBack || home) && (
+                <button
+                  className={styles.back}
+                  aria-label={home ? t('close') : t('back')}
+                  type="button"
+                  data-settings-close={home ? '' : undefined}
+                  onClick={home ? close : back}
+                >
                   <IconChevronLeftOutline16 />
                 </button>
-              ) : null}
+              )}
               <h1 className={styles.title} ref={title} tabIndex={-1} data-dialog-initial>
-                {t(pageTitles[page])}
+                <span key={page} data-direction={direction}>{t(pageTitles[page])}</span>
               </h1>
-              {!wideLayout &&
-                (canGoBack ? (
-                  // 二级页补右侧占位，保证标题居中；首页标题左对齐
-                  <span className={styles.backPlaceholder} aria-hidden />
-                ) : (
-                  <button
-                    className={styles.close}
-                    aria-label={t('close')}
-                    type="button"
-                    data-settings-close=""
-                    onClick={close}
-                  >
-                    <IconCloseOutline16 />
-                  </button>
-                ))}
+              {!wideLayout && <span className={styles.backPlaceholder} aria-hidden />}
             </header>
             <div
               ref={scroll}

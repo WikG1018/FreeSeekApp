@@ -65,6 +65,21 @@ export const IconShareOutline16 = () => (
   </svg>
 )
 
+export const IconEnvelopeOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x={3} y={5.5} width={18} height={13} rx={2.5} />
+    <path d="m3.8 7 8.2 6 8.2-6" />
+  </svg>
+)
+
+export const IconStarOutline16 = () => (
+  <svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth={1.65} strokeLinejoin="round" aria-hidden="true">
+    <path d="m12 3.2 2.7 5.5 6.1.9-4.4 4.25 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.25 6.1-.9Z" />
+  </svg>
+)
+
 export const IconCheckOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path

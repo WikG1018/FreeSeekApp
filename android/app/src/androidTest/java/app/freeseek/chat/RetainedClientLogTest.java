@@ -110,6 +110,21 @@ public class RetainedClientLogTest {
     }
 
     @Test
+    public void retainsSaveTimingsAndRecognizesInterruptedStorageWrites() throws Exception {
+        JSONObject timing = retained("storage", "history.chat-committed", new JSONObject()
+            .put("snapshotMs", 25).put("transactionWaitMs", 340).put("commitMs", 250)
+            .put("content", "fixture text"));
+        assertEquals(25, timing.getInt("snapshotMs"));
+        assertEquals(340, timing.getInt("transactionWaitMs"));
+        assertEquals(250, timing.getInt("commitMs"));
+        assertFalse(timing.has("content"));
+        JSONObject conflict = retained("storage", "history.session-save-failed", new JSONObject()
+            .put("reason", "conflict").put("name", "ChangedSessionError"));
+        assertEquals("conflict", conflict.getString("reason"));
+        assertEquals("ChangedSessionError", conflict.getString("name"));
+    }
+
+    @Test
     public void keepsCompressionDiagnosticsWithoutSummaryText() throws Exception {
         JSONObject details = retained("chat", "compression.strategy", new JSONObject()
             .put("phase", "leaf")

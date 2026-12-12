@@ -25,6 +25,21 @@
 .trigger:active {
   transform: scale(0.96);
 }
+@media (max-width: 380px) {
+  .trigger {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+}
+@media (max-width: 480px) {
+  :global([data-branch-source]) .trigger {
+    width: 44px;
+    padding: 0;
+  }
+  :global([data-branch-source]) .trigger span {
+    display: none;
+  }
+}
 
 .trigger[data-open] {
   background: var(--fs-accent-wash);

@@ -15,6 +15,7 @@ const roots = [
   'ssf',
   '@deepseek-ai/dsh-fs-patch',
   'three',
+  'qr',
   'diff',
 ]
 
@@ -87,7 +88,7 @@ export const browserLicensePatterns = () => {
     if (!license) {
       throw new Error('Missing browser license for ' + pkg.name)
     }
-    for (const file of [license, 'NOTICE', 'NOTICE.txt']) {
+    for (const file of [license, 'LICENSE-MIT', 'NOTICE', 'NOTICE.txt']) {
       const from = path.join(folder, file)
       if (existsSync(from)) {
         patterns.push({ from, to: 'static/third-party/' + id + '/' + file, toType: 'file' })
@@ -134,7 +135,7 @@ export const bundledBrowserLicenses = (chunks, root) => {
     if (!license && pkg.version === '2.0.0' && micromarkPackages.has(pkg.name)) {
       assets.set(prefix + 'LICENSE', readFileSync(micromarkLicense))
     }
-    for (const file of [license, 'NOTICE', 'NOTICE.txt'].filter(Boolean)) {
+    for (const file of [license, 'LICENSE-MIT', 'NOTICE', 'NOTICE.txt'].filter(Boolean)) {
       const source = path.join(folder, file)
       if (existsSync(source)) assets.set(prefix + file, readFileSync(source))
     }

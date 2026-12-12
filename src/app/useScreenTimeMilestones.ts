@@ -7,8 +7,11 @@ import { useMobileSider } from '../components/sider/mobileSiderState.js'
 import { getDraft } from '../services/chat/drafts.js'
 import { useChatStore } from '../services/chat/store.js'
 import { diagnosticError, logEvent } from '../services/diagnostics/log.js'
+import { notificationPromptInProgress } from '../services/notifications.js'
+import { storagePersistencePromptInProgress, storagePersistenceSettledEvent } from '../services/storagePersistence.js'
 import { bindScreenTime, isTrackingScreenTime, readScreenTime } from '../services/screenTime.js'
 import { isStartupVisible, startupEndedEvent } from '../services/startup.js'
+import { hasEditingFocus } from './useStartupGuidance.js'
 import {
   milestoneHours,
   syncTriggeredMilestones,
@@ -35,12 +38,14 @@ export const useAutomaticScreenTimeMilestones = (atHome: boolean) => {
         !allowed.current ||
         isStartupVisible() ||
         !isTrackingScreenTime() ||
+        notificationPromptInProgress() ||
+        storagePersistencePromptInProgress() ||
         hasSettingsOpen() ||
         useMobileSider.getState().open ||
         useSearchPanel.getState().entry !== null ||
         hasOpenModal() ||
         hasTransientPanel() ||
-        document.activeElement?.closest('textarea, input, [contenteditable="true"]')
+        hasEditingFocus()
       ) {
         return false
       }
@@ -80,12 +85,14 @@ export const useAutomaticScreenTimeMilestones = (atHome: boolean) => {
     const stop = bindScreenTime(check)
     window.addEventListener('storage', syncTriggeredMilestones)
     window.addEventListener(startupEndedEvent, check)
+    window.addEventListener(storagePersistenceSettledEvent, check)
     return () => {
       disposed = true
       stop()
       checkOnEntry.current = undefined
       window.removeEventListener('storage', syncTriggeredMilestones)
       window.removeEventListener(startupEndedEvent, check)
+      window.removeEventListener(storagePersistenceSettledEvent, check)
     }
   }, [])
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { isStartupVisible, startupEndedEvent, startupMarkUrl } from '../../services/startup.js'
+import { isStartupVisible, startupEndedEvent } from '../../services/startup.js'
+import { useAppMark } from '../../services/appIcon.js'
 import { listenMediaQuery } from '../../utils/mediaQuery.js'
 import whaleLogo from './WhaleLogo.module.css'
 import styles from './Welcome.module.css'
@@ -44,6 +45,7 @@ const transform = (el: HTMLElement, x: number, y: number, angle: number) => {
 }
 
 export const WelcomeWhales = ({ active }: { active: boolean }) => {
+  const startupMarkUrl = useAppMark()
   const t = useTranslate()
   const root = useRef<HTMLDivElement>(null)
   const respond = useRef<(() => void) | null>(null)

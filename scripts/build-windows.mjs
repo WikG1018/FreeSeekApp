@@ -41,12 +41,13 @@ try {
       npmRebuild: false,
       publish: null,
       directories: { output: path.join(work, 'windows') },
+      extraResources: [{ from: path.join(root, 'assets/windows-classic.ico'), to: 'windows-classic.ico' }],
       files: [
         'desktop/**/*', 'dist/**/*', '!**/node_modules/**/*',
         '!desktop/agentHost.cjs', '!desktop/agentWorker.cjs',
       ],
       win: {
-        icon: path.join(root, 'src/assets/logo.png'),
+        icon: path.join(root, 'assets/windows-icon.png'),
         artifactName: 'freeseek-v${version}-windows-x64-setup.${ext}',
       },
       nsis: {

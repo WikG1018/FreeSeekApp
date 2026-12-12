@@ -1025,8 +1025,10 @@ export const runAgentWorkflowCases = async (run) => {
       assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
       await activity.getByText('正在连接模型', { exact: true }).click()
       await activity.getByTestId('agent-run-budget').getByText(/已运行 \d+ 秒.*0\/12 次请求/).waitFor()
+      await activity.evaluate(node => { window.__agentActionRow = node })
       await page.evaluate(() => window.applyLiveAgentFixture(false))
       await activity.getByText('assembly.mjs', { exact: true }).waitFor()
+      assert.equal(await activity.evaluate(node => node === window.__agentActionRow), true)
       assert.equal(await activity.getByText('assembly.mjs', { exact: true }).count(), 1)
       assert.equal(await page.getByTestId('agent-inline-tools').count(), 0)
       await capture(page, 'agent-live-tool')
@@ -1035,8 +1037,9 @@ export const runAgentWorkflowCases = async (run) => {
       assert.equal(await page.getByText(/未收到新进度/).count(), 0)
       await page.evaluate(() => window.applyLiveAgentFixture(true))
       await page.getByText('这里是最新生成的说明。', { exact: true }).waitFor()
-      await activity.getByText('正在生成回答', { exact: true }).waitFor()
-      assert.equal(await activity.getByText(/未收到新进度/).count(), 0)
+      await activity.waitFor({ state: 'detached' })
+      assert.equal(await page.getByText('正在生成回答', { exact: true }).count(), 0)
+      assert.equal(await page.getByText(/未收到新进度/).count(), 0)
       await page.getByTestId('agent-trace-toggle').click()
       await page.getByTestId('agent-inline-tools').locator('[data-status="done"]').waitFor()
     }
@@ -2234,13 +2237,19 @@ export const runAgentWorkflowCases = async (run) => {
     const animation = (row) =>
       row
         .locator('button > span')
-        .evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationName))
-    const animations = await animation(active)
-    assert.equal(animations.length, 2)
-    assert.ok(animations.every((name) => name !== 'none'))
+        .evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationName)
+          .filter((name) => name !== 'none'))
+    assert.equal((await animation(active)).length, 2)
     const earlier = page.getByTestId('agent-trace').getByTestId('agent-thinking')
-    assert.deepEqual(await animation(earlier), ['none', 'none'])
+    assert.deepEqual(await animation(earlier), [])
     assert.equal(await active.getByRole('button').getAttribute('aria-expanded'), 'false')
+    await page.evaluate(() => window.__agentThinkingFeed([{
+      type: 'content_block_delta', index: 2,
+      delta: { type: 'thinking_delta', thinking: ' 结合输出需要确定文件结构。' },
+    }]))
+    const preview = active.getByTestId('thought-preview')
+    await preview.getByText(/确定文件结构/).waitFor()
+    assert.ok(await preview.locator('[data-reply-reveal]').count() > 0)
     await capture(page, 'latest-thinking')
     if (process.env.FREESEEK_THINKING_FRAMES) {
       const folder = 'tmp/agent-polish/thinking-frames'
@@ -2251,7 +2260,13 @@ export const runAgentWorkflowCases = async (run) => {
       }
     }
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    assert.deepEqual(await animation(active), ['none', 'none'])
+    assert.deepEqual(await animation(active), [])
+    await page.evaluate(() => window.__agentThinkingFeed([{
+      type: 'content_block_delta', index: 2,
+      delta: { type: 'thinking_delta', thinking: ' 继续核对。' },
+    }]))
+    await preview.getByText(/继续核对/).waitFor()
+    assert.equal(await preview.locator('[data-reply-reveal]').count(), 0)
     await page.evaluate(() =>
       window.__agentThinkingFeed(
         [

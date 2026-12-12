@@ -24,7 +24,7 @@
   place-items: center;
   flex: none;
   box-sizing: border-box;
-  width: 44px;
+  width: var(--compact-tool-width, 44px);
   height: 44px;
   padding: 0;
   border: 0;

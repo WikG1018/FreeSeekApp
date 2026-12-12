@@ -350,6 +350,108 @@ export const runComposeAndShareCases = async (run) => {
   )
 
   await run(
+    'expanded composer follows edits and backward selections and keeps short text visible while folding',
+    async (page) => {
+      await page.setViewportSize({ width: 320, height: 760 })
+      await page.evaluate(() => {
+        window.__audit.settings.setFontScale(1.25)
+        window.__audit.settings.setThemePreference('dark')
+      })
+      const surface = page.getByTestId('composer-input-surface')
+      const editor = surface.locator('textarea')
+      const expand = surface.getByRole('button', { name: '展开编辑' })
+      const collapse = surface.getByRole('button', { name: '收起编辑' })
+      const draft = Array.from({ length: 80 }, (_, i) => 'L' + i).join('\n')
+      await editor.fill(draft)
+      await editor.evaluate((node) => {
+        window.__longDraftInput = node
+        window.__longDraftBlur = 0
+        node.addEventListener('blur', () => window.__longDraftBlur++)
+      })
+      await expand.click()
+      await collapse.waitFor()
+      await editor.press('Control+Home')
+      await editor.press('ArrowDown')
+      await editor.press('End')
+      await editor.press('k')
+      await collapse.click()
+      await expand.waitFor()
+      assert.deepEqual(
+        await editor.evaluate((node) => [node.selectionStart, node.scrollTop, node.value.slice(0, 6)]),
+        [6, 0, 'L0\nL1k']
+      )
+
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const index = await editor.evaluate((node) => {
+        const start = node.value.indexOf('L40')
+        node.setSelectionRange(start, node.value.length, 'backward')
+        return start
+      })
+      await expand.click()
+      await collapse.waitFor()
+      const caret = await editor.evaluate((node) => {
+        const line = parseFloat(getComputedStyle(node).lineHeight)
+        return {
+          start: node.selectionStart,
+          end: node.selectionEnd,
+          direction: node.selectionDirection,
+          visible: node.scrollTop <= 40 * line && node.scrollTop + node.clientHeight >= 41 * line,
+        }
+      })
+      assert.deepEqual(caret, { start: index, end: draft.length + 1, direction: 'backward', visible: true })
+
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await editor.fill('散步。')
+      const lastFrame = await collapse.evaluate(async (button) => {
+        const surface = button.closest('[data-testid="composer-input-surface"]')
+        const input = surface.querySelector('textarea')
+        button.click()
+        await Promise.resolve()
+        const animations = surface.parentElement.getAnimations({ subtree: true })
+        const fold = animations.find((a) => a.effect.target === surface && a.transitionProperty === 'height')
+        const time = fold.effect.getTiming().duration - 1
+        for (const animation of animations) {
+          animation.pause()
+          animation.currentTime = time
+        }
+        const box = input.parentElement.getBoundingClientRect()
+        const result = {
+          visible: input.parentElement.clientHeight >= parseFloat(getComputedStyle(input).lineHeight),
+          clear: box.right <= button.getBoundingClientRect().left,
+        }
+        for (const animation of animations) {
+          animation.finish()
+        }
+        return result
+      })
+      assert.deepEqual(lastFrame, { visible: true, clear: true })
+      await collapse.waitFor({ state: 'detached' })
+      assert.deepEqual(
+        await editor.evaluate((node) => [
+          node === window.__longDraftInput, document.activeElement === node, window.__longDraftBlur, node.value,
+        ]),
+        [true, true, 0, '散步。']
+      )
+
+      await page.setViewportSize({ width: 640, height: 250 })
+      await page.locator('[data-fs-app-frame][data-ime-compact]').waitFor()
+      await editor.fill(draft)
+      await expand.click()
+      await collapse.waitFor()
+      const target = await collapse.evaluate(async (button) => {
+        const surface = button.closest('[data-testid="composer-input-surface"]')
+        await Promise.allSettled(surface.getAnimations().map((animation) => animation.finished))
+        button.click()
+        await Promise.resolve()
+        const fold = surface.getAnimations().find((a) => a.transitionProperty === 'height')
+        return parseFloat(fold.effect.getKeyframes().at(-1).height)
+      })
+      await expand.waitFor()
+      assert.equal(await surface.evaluate((node) => node.offsetHeight), target)
+    }
+  )
+
+  await run(
     'conversation sharing picks the visible turn and locally previews the exact model-labeled PNG',
     async (page) => {
       await page.setViewportSize({ width: 390, height: 844 })

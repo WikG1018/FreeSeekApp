@@ -1,4 +1,18 @@
-.area {
+.area[data-spaced] {
+  margin-bottom: 10px;
+}
+
+.progressSlot {
+  display: flow-root;
+  min-width: 0;
+}
+
+.progressSlot[data-exiting] {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.area:not([data-spaced]) .replySummary[data-waiting] {
   margin-bottom: 10px;
 }
 
@@ -30,7 +44,7 @@
   background: transparent;
   color: var(--fs-secondary-text);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   text-align: start;
   cursor: pointer;
 }
@@ -46,64 +60,140 @@
 }
 
 .titleIcon,
-.title > svg {
+.thoughtChevron {
   display: inline-flex;
   flex: none;
 }
 
 .titleIcon {
-  margin-right: 6px;
+  margin-inline-end: 7px;
+}
+
+.thoughtChevron {
+  margin-inline-start: 4px;
+  opacity: 0.85;
+}
+
+.agentThinkingToggle .thoughtChevron {
+  margin-inline-start: 0;
+}
+
+.title[data-writing] .thoughtChevron {
+  opacity: 0;
+}
+
+.title[aria-expanded='true'] .thoughtChevron,
+.agentThinkingToggle[aria-expanded='true'] .thoughtChevron {
+  transform: rotate(90deg);
+}
+
+.title[data-thinking],
+.agentThinking[data-live] .agentThinkingToggle {
   color: var(--fs-accent-text);
 }
 
-.title > svg {
-  margin-left: 4px;
-}
-
-.stoppedIcon {
-  color: var(--fs-secondary-text);
+.titleText,
+.agentThinkingText {
+  font-variant-numeric: tabular-nums;
 }
 
 .titleText,
 .replySummary .activity,
-.replySummary .activity > [role='status'] {
+.phaseText {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.title[data-thinking] .activityDots {
-  display: none;
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  .title[data-thinking] .titleIcon {
-    animation: thought-icon 1.6s ease-in-out infinite;
+  .title,
+  .agentThinkingToggle {
+    transition: color 160ms var(--fs-ease-out);
+  }
+
+  .title[data-thinking] .titleIcon,
+  .agentThinking[data-live] .agentThinkingIcon {
+    animation: thought-breathe 1.8s ease-in-out infinite;
+  }
+
+  .agentThinking[data-live] .agentThinkingText {
+    animation: thought-label-breathe 1.8s ease-in-out infinite;
+  }
+
+  .thoughtChevron {
+    transition:
+      transform var(--fs-duration-fast) var(--fs-ease-out),
+      opacity var(--fs-duration-fast) var(--fs-ease-out);
+  }
+
+  .phaseText,
+  .title[data-writing] .titleText,
+  .agentThinkingBody,
+  .steps[data-expanded-thought] > .content {
+    animation: reply-detail-in 160ms var(--fs-ease-out) both;
   }
 }
 
-.replySummary + .steps:empty {
-  display: none;
+@keyframes thought-breathe {
+  50% {
+    opacity: 0.75;
+    transform: scale(1.09);
+  }
+}
+
+@keyframes thought-label-breathe {
+  50% {
+    opacity: 0.8;
+  }
+}
+
+@keyframes reply-detail-in {
+  from {
+    opacity: 0.68;
+  }
+}
+
+.thoughtPreviewFrame {
+  display: flow-root;
+  overflow: hidden;
+}
+/* Measure the five-line destination without replacing the outgoing text mid-fold. */
+.steps[aria-hidden='true'],
+.agentThoughtPanel[aria-hidden='true'] {
+  position: relative;
+}
+.steps[aria-hidden='true'] > .thoughtPreviewFrame,
+.agentThoughtPanel[aria-hidden='true'] > .thoughtPreviewFrame {
+  position: absolute;
+  inset: 0 0 auto;
+  visibility: hidden;
 }
 
 .thoughtPreview {
-  display: flex;
-  flex-direction: column-reverse;
-  max-height: 7.5em;
+  max-height: 8em;
   overflow: hidden;
-  margin: 2px 0 7px 7px;
-  padding-left: 13px;
-  border-left: 1px solid var(--fs-line);
+  margin: 2px 0 8px 7px;
+  padding-inline-start: 13px;
+  border-inline-start: 1px solid var(--fs-line);
   color: var(--fs-secondary-text);
   font-size: 0.875rem;
-  line-height: 1.5;
+  line-height: 1.6;
 }
 
-.thoughtPreview > div {
-  flex: none;
+.thoughtPreviewText {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .thoughtPreview:not([data-repositioning]) {
+    transition: height 140ms var(--fs-ease-out);
+  }
+
+  .thoughtPreview:not([data-repositioning]) > .thoughtPreviewText {
+    transition: transform 170ms cubic-bezier(0.3, 0.38, 0.42, 1);
+  }
 }
 
 .shimmer {
@@ -398,6 +488,12 @@
 .agentThinking {
   min-width: 0;
 }
+.agentThinking:not([data-testid]) {
+  display: contents;
+}
+.agentThoughtPanel:empty {
+  display: none;
+}
 .trace {
   min-width: 0;
   width: min(100%, 620px);
@@ -474,10 +570,8 @@
   background: transparent;
   color: var(--fs-secondary-text);
   font: inherit;
-  font-size: 13px;
+  font-size: 0.875rem;
   text-align: start;
-}
-.agentThinkingToggle {
   cursor: pointer;
 }
 .agentThinkingToggle:focus-visible {
@@ -485,39 +579,10 @@
   outline-offset: 1px;
   border-radius: 5px;
 }
-.agentThinkingToggle > svg {
-  flex: none;
-}
 .agentThinkingIcon {
   display: inline-flex;
   flex: none;
   align-items: center;
-}
-.agentThinking[data-live] .agentThinkingToggle {
-  color: var(--fs-accent-text);
-}
-.agentThinking[data-live]:not([data-quiet]) .agentThinkingIcon {
-  animation: thought-icon 1.6s ease-in-out infinite;
-}
-.agentThinking[data-live]:not([data-quiet]) .agentThinkingText {
-  animation: thought-text 1.6s ease-in-out infinite;
-}
-@keyframes thought-icon {
-  50% {
-    transform: rotate(13deg) scale(1.09);
-  }
-}
-@keyframes thought-text {
-  50% {
-    opacity: 0.7;
-    transform: translateY(-1px);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .agentThinking[data-live]:not([data-quiet]) .agentThinkingIcon,
-  .agentThinking[data-live]:not([data-quiet]) .agentThinkingText {
-    animation: none;
-  }
 }
 .agentThinkingBody {
   padding-inline-start: 10px;
@@ -530,47 +595,56 @@
   display: inline-flex;
   align-items: center;
   min-height: 24px;
-  color: var(--fs-secondary-text);
-  font-size: 13px;
+  color: inherit;
+  font-size: 0.875rem;
   line-height: 1.45;
 }
-.activityWait {
-  font-size: inherit;
+.summaryStatus {
   color: var(--fs-secondary-text);
-}
-.activityWait:not(:first-child) {
-  margin-inline-start: 8px;
 }
 
 .activityDots {
   display: inline-flex;
   flex: none;
   align-items: center;
-  margin-inline-end: 7px;
+  margin-inline-end: 8px;
 }
 .activityDots i {
   width: 3px;
   height: 3px;
   border-radius: 50%;
   background: currentColor;
-  animation: activity-wave 1.2s ease-in-out infinite;
 }
 .activityDots i + i {
   margin-inline-start: 3px;
-  animation-delay: 110ms;
 }
-.activityDots i:last-child {
-  animation-delay: 220ms;
+
+.area[data-motion-paused] .title[data-thinking] .titleIcon,
+.agentArea[data-motion-paused] .agentThinking[data-live] .agentThinkingIcon,
+.agentArea[data-motion-paused] .agentThinking[data-live] .agentThinkingText,
+.area[data-motion-paused] .activityDots i {
+  animation-play-state: paused;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .activityDots i {
+    animation: activity-wave 1.3s ease-in-out infinite;
+  }
+  .activityDots i:nth-child(2) {
+    animation-delay: 110ms;
+  }
+  .activityDots i:last-child {
+    animation-delay: 220ms;
+  }
+}
+
 @keyframes activity-wave {
   0%,
   60%,
   100% {
     opacity: 0.45;
-    transform: translateY(0);
   }
   25% {
     opacity: 1;
-    transform: translateY(-2px);
   }
 }

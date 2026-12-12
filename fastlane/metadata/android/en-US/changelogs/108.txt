@@ -1,0 +1,4 @@
+In a simulated 420-turn chat, waits fell by 61% when opening, 74% when switching and 80% when showing your sent message. Results vary by device.
+Sync chats, branches, attachments and voices via your own cloud drive or local Wi-Fi. Both options are off by default.
+Send “continue” after a disconnect to include the unfinished exchange. Improved draft saving, history recovery, sidebar search and usage estimates.
+New illustrated whales icon, with Classic available in Settings.

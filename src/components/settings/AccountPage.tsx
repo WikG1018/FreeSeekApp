@@ -64,7 +64,11 @@ const ApiTutorial = ({ open, toggle }: { open: boolean; toggle: () => void }) =>
           </button>
         ))}
       </div>
-      <p className={styles.tutorialHint}>{t('settingsApiTutorialHint')}</p>
+      <aside className={styles.tutorialBilling} aria-label={t('settingsApiBillingTitle')}>
+        <strong>{t('settingsApiBillingProvider')}</strong>
+        <strong>{t('settingsApiBillingClient')}</strong>
+        <p>{t('settingsApiBillingAccount')}</p>
+      </aside>
     </SettingsDisclosure>
   )
 }

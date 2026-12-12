@@ -154,6 +154,9 @@
   animation-name: starSwim;
 }
 .shape {
+  background: var(--milestone-mark) center / contain no-repeat;
+}
+:global([data-fs-icon='classic']) .shape {
   background: var(--fs-brand-ink);
   -webkit-mask: var(--milestone-mark) center / contain no-repeat;
   mask: var(--milestone-mark) center / contain no-repeat;

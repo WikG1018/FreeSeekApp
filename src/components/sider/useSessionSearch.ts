@@ -10,6 +10,7 @@ export const SEARCH_PREVIEW_SIZE = 2
 export const SEARCH_PAGE_SIZE = 12
 const MAX_CACHED_CHARS = 4 * 1024 * 1024
 const MAX_CACHED_SESSIONS = 120
+const SEARCH_SLICE_MS = 8
 
 export type MessageMatch = {
   messageId: string
@@ -37,15 +38,30 @@ type SearchCacheEntry = { stamp: string; rows: SearchRow[]; chars: number }
 const makeMatcher = (keyword: string) =>
   new RegExp(keyword.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&'), 'iu')
 
-const searchableRows = (session: Session): SearchRow[] =>
-  getVisibleMessages(session).flatMap((message) => {
+const yieldToInput = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+const searchableRows = async (session: Session, signal: AbortSignal) => {
+  const rows: SearchRow[] = []
+  let chars = 0
+  let yieldAfter = performance.now() + SEARCH_SLICE_MS
+  for (const message of getVisibleMessages(session)) {
     const { role, id, createdAt } = message
     const paragraphs = role === 'user' ? [message.content] : message.stopReason === 'refusal'
       ? []
       : message.blocks.flatMap((block) => block.type === 'text' && !block.isTemplate
         ? [stripRoleMarkers(block.text)] : [])
-    return paragraphs.length ? [{ id, role, createdAt, paragraphs }] : []
-  })
+    if (paragraphs.length) {
+      rows.push({ id, role, createdAt, paragraphs })
+      chars += 50 + paragraphs.reduce((sum, text) => sum + text.length, 0)
+    }
+    if (performance.now() > yieldAfter) {
+      await yieldToInput()
+      signal.throwIfAborted()
+      yieldAfter = performance.now() + SEARCH_SLICE_MS
+    }
+  }
+  return { rows, chars }
+}
 
 const findText = (message: SearchRow, matcher: RegExp) => {
   for (const content of message.paragraphs) {
@@ -78,8 +94,6 @@ const readSessionForSearch = (id: string) => {
   return Object.hasOwn(cache, id) ? cache[id] : loadSession(id)
 }
 
-const yieldToInput = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
-
 const findMatches = async (
   rows: SearchRow[],
   matcher: RegExp,
@@ -93,7 +107,7 @@ const findMatches = async (
   }
   const items: MessageMatch[] = []
   let total = 0
-  let yieldAfter = performance.now() + 8
+  let yieldAfter = performance.now() + SEARCH_SLICE_MS
   for (let index = rows.length - 1; index >= 0 && !signal.aborted; index--) {
     const message = rows[index]
     const result = findText(message, matcher)
@@ -108,13 +122,13 @@ const findMatches = async (
     }
     if (performance.now() > yieldAfter) {
       await yieldToInput()
-      yieldAfter = performance.now() + 8
+      yieldAfter = performance.now() + SEARCH_SLICE_MS
     }
   }
   return { total, items }
 }
 
-export const useSessionSearch = (sessions: SessionSummary[], query: string) => {
+export const useSessionSearch = (sessions: SessionSummary[], query: string, active: boolean) => {
   const [scan, setScan] = useState<Scan | null>(null)
   const [attempt, setAttempt] = useState(0)
   const replacing = useChatStore((state) => state.importingHistory)
@@ -149,9 +163,8 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string) => {
     if (!session) {
       throw Error('Search session could not be read')
     }
-    const rows = searchableRows(session)
-    const chars = rows.reduce((sum, { paragraphs }) =>
-      sum + 50 + paragraphs.reduce((length, text) => length + text.length, 0), 0)
+    const { rows, chars } = await searchableRows(session, signal)
+    signal.throwIfAborted()
     if (!active && !useChatStore.getState().streaming[id] && chars <= MAX_CACHED_CHARS) {
       entries.set(id, { stamp, rows, chars })
       let capacity = [...entries.values()].reduce((sum, entry) => sum + entry.chars, 0)
@@ -181,13 +194,20 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string) => {
       setScan(null)
       return
     }
+    if (!active) {
+      return
+    }
+    const previous = completedScan.current
+    if (previous?.sourceKey === sourceKey && previous.branchRevision === branchRevision && previous.query === query) {
+      setScan(previous)
+      return
+    }
     const controller = new AbortController()
     const { signal } = controller
     let failed = false
     let changed = false
     let matchedMessages = 0
     const matches = new Map<string, SessionMatches>()
-    const previous = completedScan.current
     const candidates =
       previous && previous.sourceKey === sourceKey && previous.branchRevision === branchRevision &&
       query.length > previous.query.length && query.startsWith(previous.query)
@@ -245,7 +265,7 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string) => {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [matcher, ready, replacing, searches, sourceKey, branchRevision, query, streaming, attempt, readRows])
+  }, [active, matcher, ready, replacing, searches, sourceKey, branchRevision, query, streaming, attempt, readRows])
 
   const readPage: ReadMatchPage = useCallback(async (id, offset, signal) => {
     if (!matcher || signal.aborted || replacing) {

@@ -9,6 +9,7 @@ import {
   recentDays,
   todayKey,
   usePricing,
+  type DayUsage,
   type UsageStats,
   type UsageTotals,
 } from '../../services/usage.js'
@@ -26,7 +27,6 @@ const formatCost = (value: number) =>
 const displayCost = (usage?: UsageTotals) =>
   usage?.requests && !hasUsageEstimate(usage) ? '—' : formatCost(usage?.costCny ?? 0)
 
-/** 紧凑金额：面板里的大数字用 */
 /** 千分位紧凑：42,319 → 42.3k */
 const compactTokens = (value: number) =>
   value >= 1_000_000
@@ -36,6 +36,52 @@ const compactTokens = (value: number) =>
       : String(value)
 
 type Stats = UsageStats
+
+const UsageTrend = ({ days }: { days: DayUsage[] }) => {
+  const t = useTranslate()
+  const [index, setIndex] = useState(days.length - 1)
+  const selected = days[index]
+  const cost = displayCost(selected)
+  const count = t('usageModelRequestCount', { count: formatTokens(selected.requests) })
+  const maxCost = Math.max(0.000001, ...days.map((day) => day.costCny))
+  return (
+    <div className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <span className={styles.sectionTitle}>{t('usageLast14Days')}</span>
+      </div>
+      <div className={styles.chart}>
+        <div className={styles.chartReadout} aria-hidden>
+          <time dateTime={selected.date}>
+            {index === days.length - 1 ? t('usageToday') : selected.date.slice(5).replace('-', '/')}
+          </time>
+          <span>{count}</span>
+          <strong>{cost}</strong>
+        </div>
+        <div className={styles.chartPlot}>
+          {days.map((day, i) => (
+            <div className={styles.chartBarWrap} key={day.date} data-current={i === index || undefined} aria-hidden>
+              <div className={styles.chartColumn}>
+                {day.costCny > 0 && (
+                  <div className={styles.chartBar} style={{ height: `${day.costCny / maxCost * 100}%` }} />
+                )}
+              </div>
+              <span className={styles.chartLabel}>{day.date.slice(8)}</span>
+            </div>
+          ))}
+          <input
+            type="range"
+            aria-label={t('usageLast14Days')}
+            aria-valuetext={`${selected.date} · ${count} · ${cost}`}
+            min={0}
+            max={days.length - 1}
+            value={index}
+            onChange={(event) => setIndex(event.currentTarget.valueAsNumber)}
+          />
+        </div>
+      </div>
+    </div>
+  )
+}
 
 /** 统计内容：设置页与抽屉弹窗共用；价格编辑统一收进「价格设置」二级页 */
 export const UsageContent = ({
@@ -80,7 +126,6 @@ export const UsageContent = ({
   }, [pricing, retry])
 
   const days = stats ? recentDays(stats, 14) : []
-  const maxCost = Math.max(0.000001, ...days.map((day) => day.costCny))
   const today = stats?.days.find((day) => day.date === todayKey())
   const modelLink = onOpenModels ? (
     <button
@@ -101,7 +146,7 @@ export const UsageContent = ({
       data-settings-target="usagePricing"
       onClick={onOpenPricing}
     >
-      <span className={styles.pricingRowLabel}>{t('usagePricingTitle')}</span>
+      <span className={styles.pricingRowLabel}>{t('usagePricingEntry')}</span>
       <IconChevronRightOutline14 />
     </button>
   ) : null
@@ -141,7 +186,8 @@ export const UsageContent = ({
   }
 
   const inputTokens = stats.total.cacheReadTokens + stats.total.cacheMissTokens
-  const hitRate = formatCacheHitRate(totalCacheCounts(stats.total), locale)
+  const cache = totalCacheCounts(stats.total)
+  const hitRate = formatCacheHitRate(cache, locale)
 
   return (
     <div className={styles.content}>
@@ -179,52 +225,34 @@ export const UsageContent = ({
         )}
       </div>
 
-      {/* 两项明细 */}
       <div className={styles.tiles}>
         <div className={styles.tile}>
           <div className={styles.tileLabel}>{t('usageInputTokens')}</div>
           <div className={styles.tileValue}>{compactTokens(inputTokens)}</div>
-          <div className={styles.tileRate} title={t('usageCacheRateHelp')}>
-            {t('usageCacheHitRate')} <strong>{hitRate}</strong>
-          </div>
-          <div className={styles.tileSub}>
-            {t('usageCacheHit')} {compactTokens(stats.total.cacheReadTokens)} ·{' '}
-            {t('usageCacheMiss')} {compactTokens(stats.total.cacheMissTokens)}
-          </div>
         </div>
         <div className={styles.tile}>
           <div className={styles.tileLabel}>{t('usageOutputTokens')}</div>
           <div className={styles.tileValue}>{compactTokens(stats.total.outputTokens)}</div>
-          <div className={styles.tileSub}>
-            {t('usageToday')} {formatTokens(today?.requests ?? 0)} {t('usageRequests')}
+        </div>
+        <div className={styles.tileRate} title={t('usageCacheRateHelp')}>
+          <span>{t('usageCacheHitRate')}</span>
+          <strong>{hitRate}</strong>
+        </div>
+        {cache.input > 0 && (
+          <div className={styles.cacheTrack} aria-hidden>
+            <span style={{ width: Math.min(100, 100 * cache.hit / cache.input) + '%' }} />
           </div>
+        )}
+        {/* Use the same reported input as the rate. A provider may omit cache metrics. */}
+        <div className={styles.tileSub}>
+          {t('usageCacheHit')} <b>{cache.input > 0 ? compactTokens(cache.hit) : '—'}</b>
+        </div>
+        <div className={styles.tileSub}>
+          {t('usageCacheMiss')} <b>{cache.input > 0 ? compactTokens(Math.max(0, cache.input - cache.hit)) : '—'}</b>
         </div>
       </div>
 
-      {/* 近 14 天柱状图 */}
-      <div className={styles.section}>
-        <div className={styles.sectionHeader}>
-          <span className={styles.sectionTitle}>{t('usageLast14Days')}</span>
-          <span className={styles.sectionHint}>
-            {t('usageToday')} {displayCost(today)}
-          </span>
-        </div>
-        <div className={styles.chart} aria-label={t('usageLast14Days')}>
-          {days.map((day) => (
-            <div
-              key={day.date}
-              className={styles.chartBarWrap}
-              title={`${day.date} · ${displayCost(day)} · ${formatTokens(day.requests)} ${t('usageRequests')}`}
-            >
-              <div
-                className={styles.chartBar}
-                style={{ height: `${Math.max(3, (day.costCny / maxCost) * 100)}%` }}
-              />
-              <div className={styles.chartLabel}>{day.date.slice(8)}</div>
-            </div>
-          ))}
-        </div>
-      </div>
+      <UsageTrend days={days} />
 
       {/* 会话排行 */}
       <div className={styles.section}>

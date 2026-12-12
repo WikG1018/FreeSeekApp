@@ -71,7 +71,7 @@ export const runNavigationCases = async ({ run }) => {
       })
       await page.getByRole('button', { name: '打开边栏', exact: true }).click()
       await page.getByRole('dialog', { name: '历史对话', exact: true }).waitFor()
-      assert.equal(await page.locator('[data-session-id]').count(), 80)
+      assert.equal(await page.locator('[data-session-id]').count(), 24)
       assert.equal(
         await page.locator('[data-session-id]').first().getAttribute('data-session-id'),
         'batch-1299'
@@ -80,7 +80,7 @@ export const runNavigationCases = async ({ run }) => {
         node.scrollTop = node.scrollHeight
       })
       await page.waitForFunction(
-        () => document.querySelectorAll('[data-session-id]').length === 160
+        () => document.querySelectorAll('[data-session-id]').length === 48
       )
       await page.getByRole('searchbox', { name: '搜索标题和聊天正文' }).fill('会话 1255')
       await page.waitForFunction(() => document.querySelectorAll('[data-session-id]').length === 1)
@@ -117,10 +117,14 @@ export const runNavigationCases = async ({ run }) => {
       const rows = list.locator('[data-session-id]')
       const selected = list.getByRole('button', { name: '聊天记录 124', exact: true })
       await open.click()
-      assert.equal(await rows.count(), 80)
-      await list.evaluate((node) => { node.scrollTop = node.scrollHeight })
+      assert.equal(await rows.count(), 24)
+      for (let loaded = 48; loaded <= 144; loaded += 24) {
+        await list.evaluate((node) => { node.scrollTop = node.scrollHeight })
+        await page.waitForFunction(count => document.querySelectorAll('[data-session-id]').length >= count, loaded)
+      }
       await selected.waitFor()
       await selected.evaluate((node) => node.scrollIntoView({ block: 'center' }))
+      const loadedCount = await rows.count()
 
       await selected.evaluate((button) => {
         const list = button.closest('[data-testid="sider-list"]')
@@ -136,7 +140,7 @@ export const runNavigationCases = async ({ run }) => {
       await open.click()
       const restored = await list.evaluate((node) => node.scrollTop)
       assert.ok(Math.abs(restored - previous) <= 1, `mobile list returned to ${restored}, expected ${previous}`)
-      assert.equal(await rows.count(), 160)
+      assert.equal(await rows.count(), loadedCount)
       assert.equal(await selected.getAttribute('aria-current'), 'page')
 
       await page.setViewportSize({ width: 1080, height: 800 })
@@ -562,6 +566,41 @@ export const runNavigationCases = async ({ run }) => {
       await page.locator('[data-message-id="version-two"]').waitFor()
     }
   )
+
+  await run('opening dense history limits the first layout and keeps the reading anchor when paging', async (page) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.evaluate(async () => {
+      const a = window.__audit
+      const f = a.fixtures
+      const messages = Array.from({ length: 45 }, (_, index) => [
+        f.user('q-' + index, '第 ' + index + ' 轮'),
+        f.assistant('a-' + index, ('## 本段小结\n\n- 第一项\n- 第二项\n\n').repeat(28)),
+      ]).flat()
+      await a.seed([f.session({ id: 'dense', messages })])
+    })
+    const list = page.getByTestId('message-scroll')
+    const tail = list.locator('[data-message-id="a-44"]')
+    await tail.waitFor()
+    const count = await list.locator('[data-message-id]').count()
+    assert.ok(count >= 4 && count < 12)
+    const first = list.locator('[data-message-id]').first()
+    const id = await first.getAttribute('data-message-id')
+    const held = list.locator('[data-message-id="' + id + '"]')
+    const before = await held.evaluate(node => {
+      const scroll = node.closest('[data-testid="message-scroll"]')
+      scroll.scrollTop = node.offsetTop - parseFloat(getComputedStyle(scroll).scrollPaddingTop)
+      return node.getBoundingClientRect().top
+    })
+    await page.waitForFunction(n => document.querySelectorAll('[data-message-id]').length > n, count)
+    const after = await held.evaluate(node => node.getBoundingClientRect().top)
+    assert.ok(Math.abs(before - after) < 3, 'visible message moved when prepending a dense page')
+    assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().sessionCache.dense.messages.length), 90)
+    await page.getByRole('button', { name: '回到底部' }).click()
+    await page.waitForFunction(() => {
+      const node = document.querySelector('[data-testid="message-scroll"]')
+      return node.scrollHeight - node.clientHeight - node.scrollTop < 2
+    })
+  })
 
   await run(
     'reading after a history search automatically joins adjacent pages and preserves the visible message',

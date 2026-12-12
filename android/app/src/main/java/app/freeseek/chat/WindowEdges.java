@@ -18,7 +18,7 @@ import java.util.Locale;
 final class WindowEdges {
     private final Window window;
     private final Bridge bridge;
-    private Insets safe;
+    private Insets systemBars;
     private boolean imeOpen;
     private String lastScript;
 
@@ -53,7 +53,7 @@ final class WindowEdges {
                 view.setPadding(0, 0, 0, keyboardPadding);
             }
             imeOpen = keyboardPadding > 0;
-            safe = Insets.of(system.left, system.top, system.right, keyboardPadding == 0 ? system.bottom : 0);
+            systemBars = system;
             publish(false);
             // Chromium 139+ 还会按 IME 自动缩小视觉视口，清零已处理的距离以免重复留白。
             return new WindowInsetsCompat.Builder(insets)
@@ -61,6 +61,10 @@ final class WindowEdges {
                 .setVisible(WindowInsetsCompat.Type.ime(), false)
                 .setDisplayCutout(null)
                 .build();
+        });
+        // 旋转和分屏时，insets 回调可能早于窗口重新布局。
+        decor.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (bottom - top != oldBottom - oldTop) publish(false);
         });
         bridge.addWebViewListener(new WebViewListener() {
             @Override public void onPageCommitVisible(WebView view, String url) { publish(true); }
@@ -73,17 +77,21 @@ final class WindowEdges {
     }
 
     private void publish(boolean newDocument) {
-        if (safe == null || bridge.getWebView() == null) return;
+        int windowHeight = window.getDecorView().getHeight();
+        if (systemBars == null || windowHeight == 0 || bridge.getWebView() == null) return;
         float density = bridge.getWebView().getResources().getDisplayMetrics().density;
+        // 前景继续使用已扣除键盘的 WebView。被遮住的页面用含 padding 的窗口原高和原导航栏距离。
         // 导航切换时根节点可能尚未建立，页面提交后会再次同步安全区。
         String script = String.format(Locale.US,
             "(function(){var r=document.documentElement;if(!r)return;var s=r.style;" +
             "s.setProperty('--fs-native-top','%.2fpx');s.setProperty('--fs-native-bottom','%.2fpx');" +
             "s.setProperty('--fs-native-left','%.2fpx');s.setProperty('--fs-native-right','%.2fpx');" +
+            "s.setProperty('--fs-native-window-height','%.2fpx');s.setProperty('--fs-native-system-bottom','%.2fpx');" +
             "if(%b){r.setAttribute('data-ime-open','');}" +
             "else{r.removeAttribute('data-ime-open');}})()",
-            safe.top / density, safe.bottom / density, safe.left / density, safe.right / density,
-            imeOpen);
+            systemBars.top / density, imeOpen ? 0f : systemBars.bottom / density,
+            systemBars.left / density, systemBars.right / density,
+            windowHeight / density, systemBars.bottom / density, imeOpen);
         if (newDocument || !script.equals(lastScript)) {
             lastScript = script;
             bridge.getWebView().evaluateJavascript(script, null);

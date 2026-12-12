@@ -23,6 +23,9 @@
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
     <style name="AppTheme.NoActionBarLaunch" parent="AppTheme.LaunchBase" />
+    <style name="AppTheme.ClassicLaunch" parent="AppTheme.NoActionBarLaunch">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/freeseek_classic_launch</item>
+    </style>
     <style name="AppTheme.WebPreview" parent="AppTheme.NoActionBar">
         <item name="android:windowDisablePreview">true</item>
     </style>

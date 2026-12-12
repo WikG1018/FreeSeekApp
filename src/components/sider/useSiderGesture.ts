@@ -8,7 +8,10 @@ import { useMobileSider } from './mobileSiderState.js'
 export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: boolean) => {
   useEffect(() => {
     const frame = frameRef.current
-    if (!enabled || !frame) {
+    const main = frame?.querySelector<HTMLElement>('main')
+    const drawer = frame?.querySelector<HTMLElement>('#mobile-sider')
+    const mask = frame?.querySelector<HTMLElement>('[data-testid="sider-mask"]')
+    if (!enabled || !frame || !main || !drawer || !mask) {
       return
     }
     let gesture:
@@ -21,6 +24,7 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
           lastTime: number
           velocity: number
           width: number
+          origin: number
           open: boolean
           dragging: boolean
           progress: number
@@ -37,7 +41,7 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
         gesture.lastTime = now
       }
       const distance = x - gesture.x
-      gesture.progress = Math.max(0, Math.min(1, (gesture.open ? 1 : 0) + distance / gesture.width))
+      gesture.progress = Math.max(0, Math.min(1, gesture.origin + distance / gesture.width))
     }
     const finish = (cancelled: boolean) => {
       const current = gesture
@@ -59,14 +63,19 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
             : current.progress > 0.3
       frame.toggleAttribute('data-sider-open', open)
       frame.removeAttribute('data-sider-dragging')
-      frame.style.removeProperty('--sider-progress')
+      main.style.removeProperty('transform')
+      drawer.style.removeProperty('transform')
+      mask.style.removeProperty('opacity')
       useMobileSider.setState({ open, dragging: false })
       suppressClickUntil = performance.now() + 350
     }
     const start = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        finish(true)
+        return
+      }
       suppressClickUntil = 0
       if (
-        event.touches.length !== 1 ||
         hasSettingsOpen() ||
         hasOpenModal() ||
         hasTransientPanel()
@@ -111,9 +120,8 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
         time: performance.now(),
         lastTime: performance.now(),
         velocity: 0,
-        width:
-          frame.querySelector('[data-testid="mobile-sider"]')?.getBoundingClientRect().width ||
-          Math.min(frame.clientWidth * 0.86, 360),
+        width: 0,
+        origin: 0,
         open,
         dragging: false,
         progress: open ? 1 : 0,
@@ -146,22 +154,31 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
         if (
           Math.abs(dx) < Math.abs(dy) * 1.4 ||
           now - gesture.time > 450 ||
-          (gesture.open ? dx > 0 : dx < 0)
+          !event.cancelable
         ) {
           gesture = undefined
           return
         }
-        if (!event.cancelable) {
+        // A finger can catch either direction of a still moving drawer. Sample its
+        // painted edge once at horizontal lock, before disabling the transition.
+        const { right, width } = drawer.getBoundingClientRect()
+        const shown = right - frame.getBoundingClientRect().left
+        if (!width || (dx > 0 ? shown >= width - 0.5 : shown <= 0.5)) {
           gesture = undefined
           return
         }
+        gesture.width = width
+        gesture.origin = Math.max(0, Math.min(1, shown / width))
         gesture.dragging = true
         frame.setAttribute('data-sider-dragging', '')
         useMobileSider.setState({ dragging: true })
       }
       event.preventDefault()
       recordPosition(touch.clientX, now)
-      frame.style.setProperty('--sider-progress', String(gesture.progress))
+      const progress = gesture.progress
+      main.style.transform = `translateX(${40 * progress}px)`
+      drawer.style.transform = `translateX(${100 * (progress - 1)}%)`
+      mask.style.opacity = String(progress)
     }
     const end = (event: TouchEvent) => {
       if (gesture?.dragging) {
@@ -189,6 +206,7 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
     frame.addEventListener('click', click, true)
     window.addEventListener('resize', cancel)
     window.addEventListener('blur', cancel)
+    document.addEventListener('visibilitychange', cancel)
     return () => {
       cancel()
       frame.removeEventListener('touchstart', start)
@@ -198,6 +216,7 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
       frame.removeEventListener('click', click, true)
       window.removeEventListener('resize', cancel)
       window.removeEventListener('blur', cancel)
+      document.removeEventListener('visibilitychange', cancel)
     }
   }, [frameRef, enabled])
 }

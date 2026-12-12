@@ -345,6 +345,60 @@ export const runCompatibilityCases = async (run) => {
   )
 
   await run(
+    'mobile taps skip scroll measurements and only a single-finger drag checks its container',
+    async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      const result = await page.evaluate(() => {
+        const container = document.createElement('div')
+        const target = document.createElement('div')
+        container.style.cssText = 'position:fixed; width:40px; height:20px; overflow:auto'
+        target.style.height = '100px'
+        container.append(target)
+        document.querySelector('[data-fs-app-frame]').append(container)
+        const getStyle = window.getComputedStyle
+        let reads = 0
+        window.getComputedStyle = (element, pseudo) => {
+          reads++
+          return getStyle(element, pseudo)
+        }
+        const dispatch = (node, type, count) =>
+          node.dispatchEvent(new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: Array.from({ length: count }, (_, identifier) => new Touch({ identifier, target: node })),
+          }))
+        try {
+          dispatch(target, 'touchstart', 1)
+          const tapReads = reads
+          dispatch(target, 'touchend', 0)
+          dispatch(target, 'touchstart', 1)
+          const scrollAllowed = dispatch(target, 'touchmove', 1)
+          const firstMoveReads = reads
+          dispatch(target, 'touchmove', 1)
+          const repeatedMoveReads = reads - firstMoveReads
+          dispatch(target, 'touchend', 0)
+          const button = document.querySelector('[data-fs-app-frame] button')
+          dispatch(button, 'touchstart', 1)
+          const pageScrollBlocked = !dispatch(button, 'touchmove', 1)
+          dispatch(button, 'touchstart', 2)
+          const pinchAllowed = dispatch(button, 'touchmove', 2)
+          dispatch(button, 'touchend', 0)
+          return { tapReads, firstMoveReads, repeatedMoveReads, scrollAllowed, pageScrollBlocked, pinchAllowed }
+        } finally {
+          window.getComputedStyle = getStyle
+          container.remove()
+        }
+      })
+      assert.ok(result.firstMoveReads > 0)
+      assert.equal(result.tapReads, 0)
+      assert.equal(result.repeatedMoveReads, 0)
+      assert.equal(result.scrollAllowed, true)
+      assert.equal(result.pageScrollBlocked, true)
+      assert.equal(result.pinchAllowed, true)
+    }
+  )
+
+  await run(
     'foreground restores the composer when a transient visual viewport reports zero height',
     async (page) => {
       const input = page.getByTestId('chat-composer').locator('textarea')
@@ -352,6 +406,7 @@ export const runCompatibilityCases = async (run) => {
       const output = await page.evaluate(async () => {
         const viewport = window.visualViewport
         const frame = document.querySelector('[data-fs-app-frame]')
+        const plainFocus = frame.style.getPropertyValue('--app-viewport-height')
         Object.defineProperty(viewport, 'height', { configurable: true, value: 0 })
         viewport.dispatchEvent(new Event('resize'))
         await new Promise(requestAnimationFrame)
@@ -361,8 +416,9 @@ export const runCompatibilityCases = async (run) => {
         const recovered = frame.getBoundingClientRect().height
         delete viewport.height
         viewport.dispatchEvent(new Event('resize'))
-        return { minimum, recovered }
+        return { plainFocus, minimum, recovered }
       })
+      assert.equal(output.plainFocus, '', 'normal focus does not change the full-height layout')
       assert.ok(output.minimum > 300)
       assert.equal(output.recovered, 575)
       assert.equal(await input.inputValue(), '保留输入草稿')

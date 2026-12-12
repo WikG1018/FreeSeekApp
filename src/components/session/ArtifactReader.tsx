@@ -164,7 +164,6 @@ const StyledSheetRows = ({
 }
 const LINES_PER_PAGE = 90
 const PARTS_PER_PAGE = 20
-const ignoreResize = () => {}
 
 const queryText = (value: string) => value.trim().toLowerCase()
 const matches = (value: string, query: string) => value.toLowerCase().includes(query)
@@ -751,8 +750,10 @@ const TextReader = ({
   text,
   format,
   navigation,
+  plain = false,
 }: Pick<Extract<ArtifactReading, { kind: 'text' }>, 'text' | 'format'> & {
   navigation?: ReactNode
+  plain?: boolean
 }) => {
   const t = useTranslate()
   const [source, setSource] = useState(format === 'txt')
@@ -802,36 +803,40 @@ const TextReader = ({
 
   return (
     <div className={styles.reader}>
-      <ReaderToolbar
-        search={<FindBar {...search} />}
-        navigation={
-          navigation ??
-          (format !== 'txt' && (
-            <div className={styles.tabs}>
-              <button
-                type="button"
-                aria-pressed={!source}
-                onClick={() => {
-                  setSource(false)
-                  changePage(0)
-                }}
-              >
-                {t(format === 'json' ? 'agentFileJson' : 'agentFileRich')}
-              </button>
-              <button
-                type="button"
-                aria-pressed={source}
-                onClick={() => {
-                  setSource(true)
-                  changePage(0)
-                }}
-              >
-                {t('agentFileSource')}
-              </button>
-            </div>
-          ))
-        }
-      />
+      {plain ? (
+        <FindBar {...search} />
+      ) : (
+        <ReaderToolbar
+          search={<FindBar {...search} />}
+          navigation={
+            navigation ??
+            (format !== 'txt' && (
+              <div className={styles.tabs}>
+                <button
+                  type="button"
+                  aria-pressed={!source}
+                  onClick={() => {
+                    setSource(false)
+                    changePage(0)
+                  }}
+                >
+                  {t(format === 'json' ? 'agentFileJson' : 'agentFileRich')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={source}
+                  onClick={() => {
+                    setSource(true)
+                    changePage(0)
+                  }}
+                >
+                  {t('agentFileSource')}
+                </button>
+              </div>
+            ))
+          }
+        />
+      )}
       <div
         className={styles.body}
         ref={contentRef}
@@ -843,20 +848,21 @@ const TextReader = ({
             className={styles.document}
             ast={{ ...ast, children: ast.children.slice(first, first + perPage) }}
             loading={false}
-            onUpdate={ignoreResize}
           />
         ) : json !== undefined ? (
           <div className={styles.json}>
             <JsonValue root value={json} />
           </div>
         ) : (
-          <div className={styles.source}>
+          <div className={plain ? styles.prose : styles.source}>
             {lines.slice(first, first + perPage).map((line, index) => (
               <Fragment key={first + index}>
-                <span aria-hidden="true" className={styles.lineNumber}>
-                  {first + index + 1}
-                </span>
-                <span className={styles.line} data-reader-hit={first + index === anchor}>
+                {!plain && (
+                  <span aria-hidden="true" className={styles.lineNumber}>
+                    {first + index + 1}
+                  </span>
+                )}
+                <span className={styles.line} data-reader-hit={search.count > 0 && first + index === anchor}>
                   {highlight(line, search.needle)}
                 </span>
               </Fragment>
@@ -1016,5 +1022,6 @@ export const ArtifactReader = ({
       </Suspense>
     )
   }
-  return <TextReader {...value} />
+  const plain = value.format === 'txt' && fileName?.toLowerCase().endsWith('.txt')
+  return <TextReader {...value} plain={plain} />
 }

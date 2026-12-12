@@ -1,12 +1,16 @@
+import { diagnosticError, logEvent } from './diagnostics/log.js'
+
 const GUIDE_KEY = 'freeseek:onboarded'
 const NOTICE_KEY = 'freeseek:notice-version'
 const NOTICE_VERSION = '1'
 const introKeys = {
+  'author-note': 'freeseek:author-note-seen',
   themes: 'freeseek:theme-intro-seen',
   'role-voice': 'freeseek:role-voice-intro-seen',
 } as const
-type Feature = keyof typeof introKeys
-type UpgradeIntro = { feature: Feature; state: 'pending' | 'open' } | 'fresh-install' | null
+export type UpgradeIntro = keyof typeof introKeys
+export type OnboardingStep = 'notice' | 'guide'
+const introPriority: readonly UpgradeIntro[] = ['author-note', 'themes', 'role-voice']
 const volatile = new Map<string, string>()
 
 const stored = (key: string) => {
@@ -32,29 +36,15 @@ export const hasSeenOnboarding = () => stored(GUIDE_KEY) === '1'
 export const markOnboardingSeen = () => remember(GUIDE_KEY, '1', 'onboarding.guide-seen')
 export const acceptUsageNotice = () =>
   remember(NOTICE_KEY, NOTICE_VERSION, 'onboarding.notice-accepted')
-export const initialUpgradeIntro = (configured: boolean): UpgradeIntro => {
-  const themesSeen = stored(introKeys.themes) === '1'
-  const voiceSeen = stored(introKeys['role-voice']) === '1'
-  if (themesSeen && voiceSeen) {
-    return null
+
+export const hasHandledIntro = (feature: UpgradeIntro) => stored(introKeys[feature]) === '1'
+export const markIntroHandled = (feature: UpgradeIntro, reason: 'dismissed' | 'fresh-install') => {
+  if (!hasHandledIntro(feature)) {
+    remember(introKeys[feature], '1', 'onboarding.' + feature + '-intro.' + reason)
   }
-  if (!configured && !voiceSeen && stored(NOTICE_KEY) === null && !hasSeenOnboarding()) {
-    return 'fresh-install'
-  }
-  // Offer one introduction per launch when several releases were skipped.
-  return { feature: themesSeen ? 'role-voice' : 'themes', state: 'pending' }
 }
 
-export const markIntroHandled = (feature: Feature, reason: 'shown' | 'fresh-install') => {
-  if (stored(introKeys[feature]) === '1') {
-    return false
-  }
-  remember(introKeys[feature], '1', 'onboarding.' + feature + '-intro.' + reason)
-  return true
-}
-
-export type OnboardingStep = 'notice' | 'guide'
-export const initialOnboardingStep = (configured: boolean): OnboardingStep | null => {
+const onboardingStep = (hasExistingContent: boolean): OnboardingStep | null => {
   if (
     process.env.NODE_ENV === 'development' &&
     new URLSearchParams(window.location.search).has('e2e')
@@ -64,6 +54,21 @@ export const initialOnboardingStep = (configured: boolean): OnboardingStep | nul
   if (stored(NOTICE_KEY) !== NOTICE_VERSION) {
     return 'notice'
   }
-  return configured || hasSeenOnboarding() ? null : 'guide'
+  return hasExistingContent || hasSeenOnboarding() ? null : 'guide'
 }
-import { diagnosticError, logEvent } from './diagnostics/log.js'
+
+/** Only decide after local history has been read. Previous builds did not record their version. */
+export const planStartupGuidance = (hasExistingContent: boolean) => {
+  const returning = hasExistingContent || stored(NOTICE_KEY) != null || hasSeenOnboarding()
+  if (!returning) {
+    for (const intro of introPriority) {
+      markIntroHandled(intro, 'fresh-install')
+    }
+  }
+  return {
+    hasExistingContent,
+    onboarding: onboardingStep(hasExistingContent),
+    // Pick the latest unseen introduction once per launch, including when versions were skipped.
+    intro: returning ? (introPriority.find((feature) => !hasHandledIntro(feature)) ?? null) : null,
+  }
+}

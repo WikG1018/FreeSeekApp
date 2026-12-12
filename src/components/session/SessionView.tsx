@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import {
@@ -28,6 +28,7 @@ import { RoleVoiceButton } from './RoleVoice.js'
 import { conversationRounds, sessionArtifacts } from '../../services/tasks/sessionArtifacts.js'
 import { IconLinkOutline16, IconNewChatOutline20 } from '../base/icons.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
+import { applyComposerHandoff } from '../chatInput/composerHandoff.js'
 import { MessageList } from '../messages/MessageList.js'
 import { ConversationShare } from '../messages/ConversationShare.js'
 import { MobileHeader } from './MobileHeader.js'
@@ -41,6 +42,42 @@ const formatTokens = (value: number) =>
 
 const formatCost = (value: number) =>
   value === 0 || value >= 0.01 ? `¥${value.toFixed(2)}` : `¥${value.toFixed(4)}`
+
+// Text and thinking deltas replace a reply object, but usually carry no new billing data.
+const sameUsage = (before: Session, after: Session) =>
+  before.id === after.id && before.compressionUsage === after.compressionUsage &&
+  before.messages.length === after.messages.length &&
+  before.messages.every((message, index) => {
+    const next = after.messages[index]
+    return message === next || (message.role === 'assistant' && next.role === 'assistant' &&
+      message.id === next.id && message.createdAt === next.createdAt &&
+      message.usage === next.usage && message.usageHistory === next.usageHistory &&
+      message.model === next.model && message.responseModel === next.responseModel &&
+      message.connection?.providerId === next.connection?.providerId)
+  })
+
+const SessionUsage = memo(function SessionUsage({ session }: { session: Session }) {
+  const pricing = usePricing()
+  const t = useTranslate()
+  const usage = summarizeSessionUsage(session, pricing)
+  const tokens = usageTokenCount(usage)
+  if (!tokens && !usage.costCny) {
+    return null
+  }
+  return (
+    <span
+      className={styles.usage}
+      title={
+        usage.unpricedRequests > 0
+          ? `${t('usageTokensTitle')} · ${t('usageMessagePartialCost', { count: usage.unpricedRequests })}`
+          : t('usageTokensTitle')
+      }
+    >
+      {formatTokens(tokens)} tok
+      {hasUsageEstimate(usage) ? ` · ${formatCost(usage.costCny)}` : ''}
+    </span>
+  )
+}, (before, after) => sameUsage(before.session, after.session))
 
 /** 会话页：标题栏（移动端为顶栏）+ 消息列表，输入框吸底 */
 export const SessionView = ({
@@ -99,8 +136,9 @@ export const SessionView = ({
     <SessionArtifactsButton key={session.id} files={artifacts} sessionId={session.id} />
   )
   // 角色配音：开关开且本会话已有角色时才出现，和成果按钮同一槽位
-  const roles = sessionRoles(session)
-  const roleProfile = roleVoiceProfile(profiles, roleVoice)
+  const hasVoice = roleVoice.enabled && session.mode !== 'agent'
+  const roles = hasVoice ? sessionRoles(session) : []
+  const roleProfile = hasVoice ? roleVoiceProfile(profiles, roleVoice) : null
   const previewRole = (role: (typeof roles)[number], context?: AudioContext) => {
     if (!roleProfile) {
       void context?.close().catch(() => {})
@@ -120,7 +158,7 @@ export const SessionView = ({
       (error) => showToast(describeReadAloudError(error))
     )
   }
-  const roleVoiceButton = roleVoice.enabled && session.mode !== 'agent' && (roles.length > 0 || session.roleVoiceLive) && (
+  const roleVoiceButton = hasVoice && (roles.length > 0 || session.roleVoiceLive) && (
     <RoleVoiceButton
       key={session.id}
       roles={roles}
@@ -131,23 +169,21 @@ export const SessionView = ({
     />
   )
   const agentName = agent?.name ?? session.agent?.name
-  const title =
-    (session.mode === 'agent' ? 'Agent · ' : '') +
+  const conversationTitle =
     (session.title || t(session.inherited ? 'inheritedChatTitle' : 'untitledChat')) +
     (agentName ? ' · ' + agentName : '')
+  const agentPrefix = session.mode === 'agent' ? 'Agent · ' : ''
+  const title = agentPrefix + conversationTitle
   const openAssistant = () => setAssistantOpen(true)
-  const pricing = usePricing()
-  const usage = useMemo(
-    () => (showUsage && !isMobile ? summarizeSessionUsage(session, pricing) : null),
-    [session, pricing, showUsage, isMobile]
-  )
-  const tokens = usage ? usageTokenCount(usage) : 0
   const viewRef = useRef<HTMLDivElement>(null),
     dockRef = useRef<HTMLDivElement>(null),
     headerRef = useRef<HTMLDivElement>(null)
+  const dockInner = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const scrollToTopRef = useRef<() => void>(null)
   const backToTop = () => scrollToTopRef.current?.()
+  useLayoutEffect(() => dockInner.current
+    ? applyComposerHandoff(session.id, dockInner.current, editorRef.current) : undefined, [session.id])
   // 遮罩和末尾留白随输入框真实高度变化，长草稿、附件和字体缩放不会盖住最后一条消息。
   useLayoutEffect(() => {
     const view = viewRef.current,
@@ -184,7 +220,8 @@ export const SessionView = ({
     <div ref={viewRef} className={styles.view} data-testid="chat-view" data-composer-boundary="">
       {isMobile ? (
         <MobileHeader
-          title={title}
+          title={conversationTitle}
+          prefix={agentPrefix}
           headerRef={headerRef}
           openAssistant={openAssistant}
           onTop={backToTop}
@@ -202,19 +239,7 @@ export const SessionView = ({
               onTop={backToTop}
               onAssistant={openAssistant}
             />
-            {usage && (tokens > 0 || usage.costCny > 0) ? (
-              <span
-                className={styles.usage}
-                title={
-                  usage.unpricedRequests > 0
-                    ? `${t('usageTokensTitle')} · ${t('usageMessagePartialCost', { count: usage.unpricedRequests })}`
-                    : t('usageTokensTitle')
-                }
-              >
-                {formatTokens(tokens)} tok
-                {hasUsageEstimate(usage) ? ` · ${formatCost(usage.costCny)}` : ''}
-              </span>
-            ) : null}
+            {showUsage && <SessionUsage session={session} />}
           </div>
           <div className={styles.headerActions}>
             {openBranchSource && (
@@ -250,7 +275,7 @@ export const SessionView = ({
         onShareMessages={openShare}
       />
       <div ref={dockRef} className={styles.dock} data-testid="chat-dock">
-        <div className={styles.dockInner}>
+        <div className={styles.dockInner} ref={dockInner}>
           <ChatInput sessionId={session.id} editorRef={editorRef} />
         </div>
       </div>

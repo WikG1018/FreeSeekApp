@@ -1,5 +1,5 @@
 import { createId } from '../../utils/id.js'
-import { ApiError, retryAfterDelay } from './errorTypes.js'
+import { ApiError, ReplyConnectionLost, retryAfterDelay } from './errorTypes.js'
 import { postMultipart, type UploadProgress } from './multipart.js'
 import { diagnosticError, logEvent, registerLogSecret } from '../diagnostics/log.js'
 export { ApiError } from './errorTypes.js'
@@ -137,17 +137,19 @@ export const request = async (
   try {
     response = await fetch(url, { ...init, signal: controller.signal })
   } catch (error) {
+    const cancelled = init.signal?.aborted === true && !timedOut
     logEvent(
       'api',
-      'request.failed',
+      cancelled ? 'request.cancelled' : 'request.failed',
       {
         requestId,
         route,
         elapsedMs: Math.round(performance.now() - started),
         timedOut,
+        cancelled,
         ...diagnosticError(error),
       },
-      'error'
+      cancelled ? 'info' : 'error'
     )
     init.signal?.removeEventListener('abort', forwardAbort)
     if (init.signal?.aborted) {
@@ -294,7 +296,8 @@ export async function* streamMessage(
   signal: AbortSignal,
   requestId = createId(),
   search?: SearchTool,
-  task?: TaskToolset
+  task?: TaskToolset,
+  recoverAfterOffline = false
 ): AsyncGenerator<MessageStreamEvent> {
   const payload = officialRequestForModel(body)
   if (payload.messages.some((message) => message.role === 'user' && Array.isArray(message.content) &&
@@ -305,7 +308,7 @@ export async function* streamMessage(
   const includeFiles = hasFile(payload)
   const extendedStreamIdle = Boolean(task || payload.thinking?.type === 'enabled')
   if (!task && (!search || payload.model !== 'deepseek-v4-pro')) {
-    yield* streamMessageRound(apiKey, payload, signal, requestId, includeFiles, { extendedStreamIdle })
+    yield* streamMessageRound(apiKey, payload, signal, requestId, includeFiles, { extendedStreamIdle, recoverAfterOffline })
     return
   }
   if (
@@ -331,6 +334,7 @@ export async function* streamMessage(
       collector,
       answerOnly: !collector,
       extendedStreamIdle,
+      recoverAfterOffline,
     })
   }
   if (task) {
@@ -346,8 +350,9 @@ async function* streamMessageRound(
   signal: AbortSignal,
   requestId: string,
   includeFiles: boolean,
-  { collector, answerOnly, extendedStreamIdle = false }: {
+  { collector, answerOnly, extendedStreamIdle = false, recoverAfterOffline }: {
     collector?: SearchTurnCollector; answerOnly?: boolean; extendedStreamIdle?: boolean;
+    recoverAfterOffline?: boolean;
   } = {}
 ): AsyncGenerator<MessageStreamEvent, ReturnType<SearchTurnCollector['finish']>> {
   const body = JSON.stringify({ ...payload, stream: true })
@@ -373,7 +378,7 @@ async function* streamMessageRound(
   if (!response.body || !contentType.includes('text/event-stream')) {
     throw await readErrorResponse(response, 'protocol', '')
   }
-  const progress = new ChatStreamProgress()
+  const progress = new ChatStreamProgress(recoverAfterOffline)
   let usageAtEnd = false
   let discardedData = false
   try {
@@ -454,13 +459,17 @@ async function* streamMessageRound(
     }
   } catch (error) {
     if (error instanceof StreamReadError) {
+      if (!signal.aborted && progress.waitingForUsage && usageAtEnd && !discardedData) {
+        logEvent('api', 'response.tail-disconnected-after-completion', { requestId, receivedBytes: error.receivedBytes }, 'warn')
+        return undefined
+      }
       logEvent(
         'api',
         'response.body.failed',
         { requestId, receivedBytes: error.receivedBytes },
         'warn'
       )
-      throw new ApiError('network', { key: 'streamConnectionLost' })
+      throw new ReplyConnectionLost(progress.waitingForUsage)
     }
     if (error instanceof StreamIdleTimeoutError) {
       const stalled = error.waitingFor === 'progress'

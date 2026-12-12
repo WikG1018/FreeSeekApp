@@ -1,7 +1,8 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
+import { nativeColors } from '../app/nativeAppearance.js'
 import { diagnosticError, logEvent } from './diagnostics/log.js'
+import { getAppIcon } from './appIcon.js'
 
-export const startupMarkUrl = './startup-mark.png'
 export const startupEndedEvent = 'freeseek:startup-ended'
 const nativeSplashEndedEvent = 'freeseek:native-splash-ended'
 const HOME_HANDOFF_MS = 280
@@ -15,6 +16,9 @@ const StartupHandoff = registerPlugin<{
     target: Bounds | null
     viewportWidth: number
     dark: boolean
+    classic: boolean
+    background?: string
+    mark?: string
   }): Promise<{ enabled: boolean }>
   start(): Promise<void>
   dismiss(): Promise<void>
@@ -157,11 +161,16 @@ export const markStartupReady = () =>
 
       native = true
       timeout = setTimeout(finish, 1100)
+      const { background, mark: tint } = nativeColors()
+      const dark = document.body.hasAttribute('data-ds-dark-theme')
       void StartupHandoff.prepare({
         source: bounds(source),
         target: travel && target ? bounds(target.getBoundingClientRect()) : null,
         viewportWidth: window.innerWidth,
-        dark: document.body.hasAttribute('data-ds-dark-theme'),
+        dark,
+        classic: getAppIcon() === 'classic',
+        background,
+        mark: dark || document.body.dataset.fsTheme !== 'classic' ? tint : undefined,
       })
         .then(async ({ enabled }) => {
           if (finished) {

@@ -6,6 +6,7 @@ import {
   type ThemePreference,
 } from '../services/settings.js'
 import { listenMediaQuery } from '../utils/mediaQuery.js'
+import { nativeColors } from './nativeAppearance.js'
 
 export type Theme = 'light' | 'dark'
 
@@ -37,14 +38,19 @@ export const useTheme = (): Theme => {
 
 const syncPageBackground = () => {
   // A transitioning backgroundColor can still describe the previous palette on this frame.
-  const backgroundColor = getComputedStyle(document.body)
-    .getPropertyValue('--dsw-alias-bg-base')
-    .trim()
+  const css = getComputedStyle(document.body)
+  const backgroundColor = css.getPropertyValue('--dsw-alias-bg-base').trim()
   if (!backgroundColor) {
     return
   }
   document.documentElement.style.backgroundColor = backgroundColor
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', backgroundColor)
+  if (window.freeseekCaption) {
+    const { background, foreground } = nativeColors(css)
+    if (background && foreground) {
+      window.freeseekCaption.palette(background, foreground)
+    }
+  }
 }
 
 /** 同步页面主题、根画布背景和支持 theme-color 的浏览器栏。 */

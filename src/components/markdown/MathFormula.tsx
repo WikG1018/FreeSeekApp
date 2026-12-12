@@ -12,21 +12,31 @@ type MathHtmlResult = {
   renderMode: 'katex' | 'fallback'
 }
 
-const noop = () => {}
-
 /** KaTeX 渲染公式；出错时保留上次成功的结果（流式中公式未写完），没有则展示原文 */
 const useMathHtml = (input: string, isInline: boolean): MathHtmlResult => {
   const previousResultRef = useRef<MathHtmlResult | null>(null)
-  const katexRef = useRef(ensureKatex())
-  const [katex, setKatex] = useState<Katex | null>(
-    katexRef.current instanceof Promise ? null : katexRef.current
-  )
+  const [initial] = useState(ensureKatex)
+  const [katex, setKatex] = useState<Katex | null>(initial instanceof Promise ? null : initial)
 
   useEffect(() => {
-    if (katexRef.current instanceof Promise) {
-      katexRef.current.then(setKatex, noop)
+    if (!(initial instanceof Promise)) {
+      return
     }
-  }, [])
+    let mounted = true
+    const receive = (module: Katex | null) => {
+      if (mounted && module) {
+        setKatex(module)
+        window.removeEventListener('online', retry)
+      }
+    }
+    const retry = () => { void Promise.resolve(ensureKatex()).then(receive) }
+    void initial.then(receive)
+    window.addEventListener('online', retry)
+    return () => {
+      mounted = false
+      window.removeEventListener('online', retry)
+    }
+  }, [initial])
 
   return useMemo((): MathHtmlResult => {
     if (!katex) {

@@ -163,7 +163,7 @@ public final class BackgroundReplyService extends Service {
         if (latest != null && latest.open == null) latest.open = TaskNotifications.open(this, latest.session, "reply");
         Notification.Builder builder = TaskNotifications.builder(this, CHANNEL,
             chinese ? "后台回复与任务" : "Background replies and tasks", NotificationManager.IMPORTANCE_LOW)
-            .setSmallIcon(R.drawable.freeseek_notification_mark)
+            .setSmallIcon(AppIcons.notification(this))
             .setContentTitle(title)
             .setContentText(chinese ? "打开原对话查看进度" : "Open the conversation to view progress")
             .setContentIntent(latest == null ? TaskNotifications.open(this, null, "reply") : latest.open)

@@ -25,7 +25,14 @@ const CodeInfoRow = ({
   onToggleDiagram?: () => void
 }) => {
   const t = useTranslate()
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState(0)
+  useEffect(() => {
+    if (!copied) {
+      return
+    }
+    const timer = setTimeout(() => setCopied(0), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
   return (
     <div className={styles.container}>
       {onToggleDiagram ? (
@@ -48,22 +55,24 @@ const CodeInfoRow = ({
           </button>
         </div>
       ) : (
-        <span className={styles.name}>{infostring}</span>
+        <span className={styles.name} title={infostring}>
+          {infostring}
+        </span>
       )}
       <button
         type="button"
         className={styles.button}
+        data-copied={copied > 0 || undefined}
         onClick={async () => {
           if (!(await copyText(code))) {
             showToast({ key: 'copyFailed' })
             return
           }
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
+          setCopied((current) => current + 1)
         }}
       >
         {copied ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
-        <span>{t(copied ? 'copied' : 'copy')}</span>
+        <span aria-live="polite">{t(copied ? 'copied' : 'copy')}</span>
       </button>
     </div>
   )
@@ -83,7 +92,8 @@ export const CodeBlock = memo(function CodeBlock({
   const [showDiagram, setShowDiagram] = useState(true)
   // 语言包注册在全局 Prism 上，每次渲染直接判断；加载完成后触发一次重渲染
   const rerender = useReducer((n: number) => n + 1, 0)[1]
-  const lang = getHighlightLang(infostring)
+  const diagramVisible = isMermaid && showDiagram
+  const lang = diagramVisible ? null : getHighlightLang(infostring)
   const loaded = lang !== null && isHighlightLoaded(lang)
   useEffect(() => {
     if (lang === null || loaded) {
@@ -94,14 +104,22 @@ export const CodeBlock = memo(function CodeBlock({
       if (!unmounted) {
         rerender()
       }
+    }, () => {
+      // Offline or expired language chunks should leave the original code readable.
     })
     return () => {
       unmounted = true
     }
   }, [lang, loaded, rerender])
   const renderedHtml = useMemo(() => {
-    const name = lang !== null && loaded ? lang : 'plaintext'
-    return Prism.highlight(code, Prism.languages[name], name)
+    if (!lang || !loaded) {
+      return null
+    }
+    try {
+      return Prism.highlight(code, Prism.languages[lang], lang)
+    } catch {
+      return null
+    }
   }, [code, lang, loaded])
   return (
     <div className="md-code-block">
@@ -113,8 +131,10 @@ export const CodeBlock = memo(function CodeBlock({
           onToggleDiagram={isMermaid ? () => setShowDiagram((show) => !show) : undefined}
         />
       </div>
-      {isMermaid && showDiagram ? (
+      {diagramVisible ? (
         <MermaidDiagram code={code} loading={loading} />
+      ) : renderedHtml === null ? (
+        <pre>{code}</pre>
       ) : (
         <pre dangerouslySetInnerHTML={{ __html: renderedHtml }}></pre>
       )}

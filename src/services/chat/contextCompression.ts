@@ -590,7 +590,7 @@ export const planCompression = (
   rounds: ContextRound[],
   summary: ContextSummary | undefined,
   connection: Connection,
-  current?: { question: UserMessage; prefix?: AssistantMessage; system?: string },
+  current?: { question: UserMessage; prefix?: AssistantMessage; system?: string; carryoverTokens?: number },
   reportedLimit?: number
 ) => {
   const limit = reportedLimit || contextLength(connection)
@@ -599,7 +599,8 @@ export const planCompression = (
   const fixed =
     estimatedSystemTokens(current?.system ?? '') +
     (current ? estimatedUserTokens(current.question) : 0) +
-    (current?.prefix ? estimatedTokens(getReplyText(current.prefix)) : 0)
+    (current?.prefix ? estimatedTokens(getReplyText(current.prefix)) : 0) +
+    (current?.carryoverTokens ?? 0)
   const start = summary?.coveredRounds ?? 0
   const { sizes, tokens, retainedTokens } = estimateContextHistory(rounds, summary)
   // Keep up to four recent turns verbatim. If a single historical turn is huge it too can be summarized.

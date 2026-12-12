@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from '@rspack/cli'
@@ -13,6 +14,8 @@ import { rspack, type Compiler, type Configuration } from '@rspack/core'
 const dev = !process.argv.includes('build')
 const targets = ['chrome >= 60', 'edge >= 105', 'safari >= 16', 'firefox >= 110']
 const root = path.dirname(fileURLToPath(import.meta.url))
+const resolveDependencies = createRequire(import.meta.url)
+const resolveMarkdownDependencies = createRequire(resolveDependencies.resolve('mdast-util-from-markdown'))
 const { version } = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8')
 ) as { version: string }
@@ -66,6 +69,10 @@ export const createConfig = ({
   lazyCompilation: false,
   resolve: {
     extensions: ['.tsx', '.ts', '.js'],
+    alias: {
+      // The browser export uses a DOM element to decode entities, which a Markdown worker cannot access.
+      'decode-named-character-reference$': resolveMarkdownDependencies.resolve('decode-named-character-reference'),
+    },
     // 将 .js 导入路径解析到同名 .ts、.tsx 或 .js 文件
     extensionAlias: { '.js': ['.ts', '.tsx', '.js'] },
   },
@@ -213,6 +220,7 @@ export const createConfig = ({
           toType: 'file',
         },
         { from: path.resolve(root, 'src/assets/logo.png'), to: 'startup-mark.png', toType: 'file' },
+        { from: path.resolve(root, 'src/assets/logo-classic.png'), to: 'startup-classic.png', toType: 'file' },
         // 网页 App（PWA）外壳：manifest、Service Worker 与图标按原样放到站点根目录
         { from: path.resolve(root, 'src/pwa'), to: '.', toType: 'dir' },
       ],

@@ -132,6 +132,7 @@
 }
 .findInput {
   display: flex;
+  min-width: 0;
   flex: 1 1 150px;
   align-items: center;
   gap: 8px;
@@ -328,6 +329,18 @@
   line-height: 1.55;
   font-family: var(--fs-code-font, monospace);
   user-select: text;
+}
+.prose {
+  max-width: 65ch;
+  margin-inline: auto;
+  padding: 14px 15px;
+  font: var(--dsw-font-markdown-base);
+  user-select: text;
+}
+.prose .line {
+  display: block;
+  padding: 0;
+  min-height: 1.25em;
 }
 .lineNumber {
   padding: 2px 8px;

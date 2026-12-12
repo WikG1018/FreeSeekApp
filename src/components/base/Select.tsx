@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useId, useState, type ReactNode } from 'react'
+import { Fragment, useId, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   IconCheckOutline16,
@@ -16,6 +16,7 @@ export type SelectOption<T extends string> = {
   label: string
   shortLabel?: string
   detail?: string
+  group?: string
   lang?: string
   swatch?: ReactNode
 }
@@ -31,6 +32,7 @@ export const Select = <T extends string>({
   settingRow,
   compactMenu = false,
   showSelectedDetail = true,
+  summaryDetail,
   disabled = false,
   footer,
 }: {
@@ -44,22 +46,25 @@ export const Select = <T extends string>({
   settingRow?: 'value' | 'detail'
   compactMenu?: boolean
   showSelectedDetail?: boolean
+  summaryDetail?: string
   disabled?: boolean
   footer?: { label: string; onSelect: () => void }
 }) => {
   const t = useTranslate()
+  const summary = summaryDetail !== undefined
   const valueId = useId()
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(48)
   const panel = useOptionPanel(ariaLabel, {
     measureKey: query,
-    kind: compactMenu ? 'fit-choices' : pill || settingRow ? 'choices' : 'field',
+    kind: compactMenu ? 'fit-choices' : pill || settingRow || summary ? 'choices' : 'field',
     align: settingRow ? 'end' : 'start',
     disabled,
   })
   const current = options.find((item) => item.value === value)
   const displayValue = current?.shortLabel ?? current?.label ?? placeholder
-  const currentDetail = settingRow === 'value' && showSelectedDetail ? current?.detail : undefined
+  const currentDetail =
+    summaryDetail ?? (settingRow === 'value' && showSelectedDetail ? current?.detail : undefined)
   const filterable = options.length > 8
   const needle = query.trim().toLocaleLowerCase()
   const filtered =
@@ -80,7 +85,12 @@ export const Select = <T extends string>({
       <button
         ref={panel.anchorRef}
         type="button"
-        className={clsx(styles.trigger, pill && styles.pill, settingRow && styles.settingRow)}
+        className={clsx(
+          styles.trigger,
+          pill && styles.pill,
+          settingRow && styles.settingRow,
+          summary && styles.summary
+        )}
         disabled={disabled}
         aria-label={prefix ? undefined : ariaLabel}
         aria-describedby={prefix ? undefined : valueId}
@@ -125,7 +135,7 @@ export const Select = <T extends string>({
         )}
         {settingRow ? (
           <IconChevronRightOutline14 />
-        ) : pill ? (
+        ) : pill || summary ? (
           <IconChevronDownOutline14 />
         ) : (
           <span className={styles.indicator} aria-hidden>
@@ -157,27 +167,33 @@ export const Select = <T extends string>({
             data-scroll-edge=""
           >
             <div data-scroll-edge-content="">
-              {visible.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  role="option"
-                  data-panel-item=""
-                  aria-selected={option.value === value}
-                  lang={option.lang}
-                  className={panelStyles.option}
-                  onClick={() => {
-                    onChange(option.value)
-                    panel.close(true)
-                  }}
-                >
-                  {option.swatch}
-                  <span className={panelStyles.copy}>
-                    <span>{option.label}</span>
-                    {option.detail && <small>{option.detail}</small>}
-                  </span>
-                  {option.value === value && <IconCheckOutline16 />}
-                </button>
+              {visible.map((option, index) => (
+                <Fragment key={option.value}>
+                  {option.group && option.group !== visible[index - 1]?.group && (
+                    <p className={styles.optionGroup} aria-hidden="true">
+                      {option.group}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    role="option"
+                    data-panel-item=""
+                    aria-selected={option.value === value}
+                    lang={option.lang}
+                    className={panelStyles.option}
+                    onClick={() => {
+                      onChange(option.value)
+                      panel.close(true)
+                    }}
+                  >
+                    {option.swatch}
+                    <span className={panelStyles.copy}>
+                      <span>{option.label}</span>
+                      {option.detail && <small>{option.detail}</small>}
+                    </span>
+                    {option.value === value && <IconCheckOutline16 />}
+                  </button>
+                </Fragment>
               ))}
             </div>
           </div>

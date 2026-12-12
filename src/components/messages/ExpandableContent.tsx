@@ -3,6 +3,14 @@ import { useTranslate } from '../../i18n/index.js'
 import { logEvent } from '../../services/diagnostics/log.js'
 import styles from './ExpandableContent.module.css'
 
+const FORMAT_PREVIEW_LENGTH = 1_800
+
+const formattedPreview = (text: string) => {
+  const paragraphEnd = text.lastIndexOf('\n\n', FORMAT_PREVIEW_LENGTH)
+  const end = paragraphEnd >= FORMAT_PREVIEW_LENGTH / 3 ? paragraphEnd : FORMAT_PREVIEW_LENGTH
+  return text.slice(0, end)
+}
+
 /** 仅折叠显示；复制、备份与发给模型的内容始终使用完整原文。 */
 export const ExpandableContent = ({
   text,
@@ -24,15 +32,17 @@ export const ExpandableContent = ({
       setExpanded(true)
     }
   }, [streaming])
-  const long = text.length > 16000,
-    collapsed = long && !expanded
+  const long = text.length > 16000
+  const collapsed = long && !expanded && !streaming
   const content = collapsed ? (
-    <div className={styles.preview}>{text.slice(0, 6000)}…</div>
+    render ? render(formattedPreview(text)) : (
+      <div className={styles.preview}>{text.slice(0, 6000)}…</div>
+    )
   ) : render ? render(text) : text
   return (
     <div className={className} data-message-select-surface={messageBody ? '' : undefined}>
       {messageBody ? <div data-message-share-body="">{content}</div> : content}
-      {long ? (
+      {long && !streaming ? (
         <button
           type="button"
           className={styles.toggle}

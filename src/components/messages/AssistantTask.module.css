@@ -640,6 +640,18 @@ button.actionLine, .runtimeLink {
   gap: 7px;
   width: min(100%, 620px);
 }
+.outputGroup {
+  min-width: 0;
+}
+.outputGroup .more {
+  width: 100%;
+}
+.outputGroup .more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.outputGroup .outputs {
+  padding-top: 7px;
+}
 .output {
   min-width: 0;
 }
@@ -697,11 +709,31 @@ button.actionLine, .runtimeLink {
 }
 .fileDetails {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 3px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .fileDetails strong {
   font-size: 14px;
+  line-height: 1.45;
+}
+@media (max-width: 380px) {
+  .file {
+    padding-inline: 8px 0;
+    gap: 6px;
+  }
+  .fileIcon {
+    width: 26px;
+    height: 28px;
+  }
+  .fileDetails > span time,
+  .fileDetails > span[data-time] > :nth-last-child(2)::after {
+    display: none;
+  }
+  .outputSave {
+    width: 44px;
+  }
 }
 .fileDetails > span,
 .fileStatus {

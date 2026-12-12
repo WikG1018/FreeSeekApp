@@ -102,6 +102,7 @@ const MemoryEditor = ({ draft, old }: { draft: Draft; old?: MemoryNote }) => {
   if (confirmDelete) {
     return (
       <Modal
+        key="confirm-delete"
         centered
         title={t('assistantDeleteMemory')}
         onClose={() => setConfirmDelete(false)}

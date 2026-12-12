@@ -1,4 +1,4 @@
-import logo from '../../assets/logo.png'
+import { useAppMark } from '../../services/appIcon.js'
 import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
@@ -62,14 +62,15 @@ export const GettingStarted = ({ open }: { open: (page: 'account' | 'data') => v
 
 export const Onboarding = ({
   initial,
-  configured,
+  hasExistingContent,
   onDone,
 }: {
   initial: OnboardingStep
-  configured: boolean
+  hasExistingContent: boolean
   onDone: () => void
 }) => {
   const t = useTranslate()
+  const logo = useAppMark()
   const [step, setStep] = useState(initial)
   const finish = () => {
     markOnboardingSeen()
@@ -78,7 +79,7 @@ export const Onboarding = ({
   if (step === 'notice') {
     const accept = () => {
       acceptUsageNotice()
-      if (configured || hasSeenOnboarding()) {
+      if (hasExistingContent || hasSeenOnboarding()) {
         finish()
       } else {
         setStep('guide')

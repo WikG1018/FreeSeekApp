@@ -51,6 +51,23 @@ class VaultFixture {
           return result.value
         },
       }
+      // 生产环境的交互期延迟是 12 秒（合并连续编辑，避免高频磁盘写入）。
+      // 用例需要原来的 180ms 时序；addInitScript 早于模块加载，所以轮询到 __audit 出现后再设置，
+      // 这样 page.reload() 之后接缝依然生效。
+      const applySeam = () => {
+        const vault = window.__audit && window.__audit.historyVault
+        if (vault && vault.historyVaultProtectionDelayMs) {
+          vault.historyVaultProtectionDelayMs.value = 180
+          return true
+        }
+        return false
+      }
+      if (!applySeam()) {
+        const timer = setInterval(() => {
+          if (applySeam()) clearInterval(timer)
+        }, 10)
+        setTimeout(() => clearInterval(timer), 10000)
+      }
     }, methods)
     await context.route(`**${fileRoute}*`, async (route) => {
       const key = decodeURIComponent(new URL(route.request().url()).pathname.slice(fileRoute.length))
@@ -141,6 +158,7 @@ class VaultFixture {
       return { id: this.batch.id }
     }
     if (method === 'listSessions' || method === 'listOriginals') {
+      await this.waitOnPause(method)
       const source = method === 'listSessions' ? this.sessions : this.originals
       const keys = [...source.keys()].sort().filter((id) => args.after === undefined || id > args.after)
       return {
@@ -299,6 +317,11 @@ const nativeApp = (run, description, test) => {
   const fixture = new VaultFixture()
   return run(`history vault service ${description}`, async (page) => {
     await page.evaluate(() => window.__audit.historyVault.protectAllHistory(false))
+    // 生产环境的交互期延迟是 12 秒（合并连续编辑，避免高频磁盘写入）。
+    // 这里压回原来的 180ms，保持各用例既有的时序断言。
+    await page.evaluate(() => {
+      window.__audit.historyVault.historyVaultProtectionDelayMs.value = 180
+    })
     await test(page, fixture)
   }, (context) => fixture.install(context))
 }
@@ -575,6 +598,140 @@ export const runHistoryVaultCases = async (run) => {
     assert.equal(vault.calls.filter(({ method }) => method === 'restoreOriginal').length, 1)
   })
 
+  await nativeApp(run, 'recovers after live history loss with a reply still being written', async (page, vault) => {
+    const id = 'live-history-chat'
+    const original = '备份里仍有这份原件。'
+    await page.evaluate(async ({ id, original }) => {
+      const a = window.__audit
+      const blob = new Blob([original], { type: 'text/plain' })
+      const { user, assistant, session } = a.fixtures
+      await a.db.saveSession(session({
+        id, title: '正在使用的对话', messages: [
+          user('u1', '恢复副本里的原问题', { files: [{
+            id: 'live-history-original', name: '资料.txt', size: blob.size, mimeType: blob.type, isImage: false,
+          }] }),
+          assistant('a1', '之前的回复'),
+        ],
+      }), [{ id: 'live-history-original', blob }])
+      a.historyVault.historyVaultProtectionDelayMs.value = 60_000
+    }, { id, original })
+    await inspectAfterReload(page)
+    const previousRevision = vault.sessions.get(id).revision
+    await page.evaluate(async (id) => {
+      const a = window.__audit
+      a.store.selectSession(id)
+      a.historyVault.historyVaultProtectionDelayMs.value = 60_000
+      a.settings.setApiKey('synthetic-chat-key')
+      const response = a.response('已经收到的半段回复')
+      const frames = (await response.text()).split('\n\n').slice(0, 2).join('\n\n') + '\n\n'
+      const fetch = window.fetch
+      window.fetch = (input, init) => {
+        if (!String(input).endsWith('/messages')) return fetch(input, init)
+        return Promise.resolve(new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(frames))
+            init.signal?.addEventListener('abort', () => controller.error(init.signal.reason), { once: true })
+          },
+        }), { headers: response.headers }))
+      }
+    }, id)
+    await page.waitForFunction(id => window.__audit.store.useChatStore.getState().sessionCache[id], id)
+    assert(await page.evaluate((id) => {
+      const a = window.__audit
+      a.drafts.setDraftText(id, '本轮尚在生成的问题')
+      return a.store.sendMessage(id)
+    }, id))
+    await page.getByText('已经收到的半段回复', { exact: true }).waitFor()
+    assert.equal(vault.sessions.get(id).revision, previousRevision)
+    await page.evaluate((id) => window.__audit.drafts.setDraftText(id, '我还没有发的草稿'), id)
+    await losePrimaryHistory(page)
+    await page.evaluate(() => window.dispatchEvent(new Event('freeseek:history-terminated')))
+    await page.waitForFunction(() => {
+      const state = window.__audit.store.useChatStore.getState()
+      return !state.historyMissing && state.sessions.length === 2 && !state.importingHistory
+    })
+    const recovered = await page.evaluate(async (id) => {
+      const a = window.__audit
+      const state = a.store.useChatStore.getState()
+      const backup = await a.db.loadSession(id)
+      const live = await a.db.loadSession(state.sessions.find((session) => session.id !== id).id)
+      const messages = a.branches.getVisibleMessages(live)
+      return {
+        previous: backup.messages[0].content,
+        title: live.title,
+        current: messages.at(-2).content,
+        partial: messages.at(-1).blocks[0].text,
+        status: messages.at(-1).status,
+        errors: Object.keys(state.sessionSaveErrors).length,
+        draft: a.drafts.getDraft(id).text,
+        fileId: messages[0].files[0].id,
+      }
+    }, id)
+    assert.deepEqual(recovered, {
+      previous: '恢复副本里的原问题', title: '正在使用的对话（恢复前的版本）',
+      current: '本轮尚在生成的问题', partial: '已经收到的半段回复', status: 'stopped',
+      errors: 0, draft: '我还没有发的草稿', fileId: 'live-history-original',
+    })
+    assert.equal(await digestLocalOriginal(page, recovered.fileId), digest(Buffer.from(original)))
+  })
+
+  await nativeApp(run, 'stages a pending original when its conversation can no longer be written', async (page, vault) => {
+    const id = 'pending-original-chat'
+    const original = '这是第一次保存失败的附件。'
+    await page.evaluate(async ({ id, original }) => {
+      const a = window.__audit
+      const { user, assistant, session } = a.fixtures
+      await a.seed([session({ id, title: '附件恢复测试', messages: [user('u', '先前问题'), assistant('a', '先前回答')] })])
+      a.settings.setApiKey('synthetic-chat-key')
+      const fetch = window.fetch
+      window.fetch = async (input, init) => String(input).endsWith('/files')
+        ? new Response(JSON.stringify({ id: 'file-api-recovery' }))
+        : String(input).endsWith('/messages') ? a.response('收到新附件。') : fetch(input, init)
+      a.drafts.addDraftFiles(id, [new File([original], '资料.txt', { type: 'text/plain' })], 'synthetic-chat-key')
+      a.drafts.setDraftText(id, '请读新附件。')
+    }, { id, original })
+    await page.waitForFunction((id) => {
+      const a = window.__audit
+      return a.drafts.getDraft(id).attachments.length === 1 &&
+        Object.values(a.uploads.useUploads.getState().tasks).every((task) => task.status === 'done')
+    }, id)
+    await losePrimaryHistory(page)
+    assert(await page.evaluate(id => window.__audit.store.sendMessage(id), id))
+    await page.evaluate(() => window.__audit.waitIdle())
+    await page.getByTestId('chat-save-warning').waitFor()
+    const gate = vault.pauseNext('listSessions')
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('freeseek:history-terminated')))
+      await gate.reached
+      await page.getByRole('region', { name: '正在找回你的聊天' }).getByRole('progressbar').waitFor()
+      assert.equal(await page.getByTestId('chat-save-warning').count(), 0)
+    } finally {
+      gate.release()
+    }
+    await page.waitForFunction((id) => {
+      const state = window.__audit.store.useChatStore.getState()
+      return !state.historyMissing && !state.importingHistory && !state.sessionSaveErrors[id] && state.sessionCache[id]
+    }, id)
+    assert.deepEqual(await localState(page), { [id]: '先前问题' })
+    const state = await page.evaluate(async (id) => {
+      const a = window.__audit
+      const session = await a.db.loadSession(id)
+      const question = a.branches.getVisibleMessages(session).at(-2)
+      return { question: question.content, file: question.files[0].id, draft: a.drafts.getDraft(id).text }
+    }, id)
+    assert.equal(state.question, '请读新附件。')
+    assert.equal(state.draft, '')
+    assert.equal(await digestLocalOriginal(page, state.file), digest(Buffer.from(original)))
+    assert.equal(await page.evaluate(async (id) => {
+      const a = window.__audit
+      a.drafts.setDraftText(id, '恢复后接着聊。')
+      if (!a.store.sendMessage(id)) throw new Error('The recovered chat could not continue')
+      await a.waitIdle()
+      const saved = await a.db.loadSession(id)
+      return a.branches.getVisibleMessages(saved).at(-2).content
+    }, id), '恢复后接着聊。')
+  })
+
   await nativeApp(run, 'restores only missing chats when new chats have concealed partial primary loss', async (page, vault) => {
     await saveChats(page, { gone: '应当找回', survivor: '旧内容', deleted: '主动删除' })
     await page.evaluate(async () => {
@@ -751,6 +908,40 @@ export const runHistoryVaultCases = async (run) => {
     const final = JSON.parse(vault.sessions.get(id).bytes.toString())
     assert(final.messages.some(({ blocks }) => blocks?.[0]?.text === '回复 3 已完成。'))
     assert.equal(final.messages.find(({ id }) => id === 'old-8279').blocks[0].text.length, 2200)
+  })
+
+  await nativeApp(run, 'lets recent typing finish before copying and starts immediately when hidden', async (page, vault) => {
+    const id = 'copy-while-typing'
+    await saveChats(page, { [id]: '原来的正文。' })
+    const previous = vault.generation
+    await page.clock.install()
+    await page.clock.pauseAt(new Date(Date.now() + 1000))
+    await page.evaluate(async (id) => {
+      const { db } = window.__audit
+      const chat = await db.loadSession(id)
+      document.querySelector('textarea').dispatchEvent(new Event('input', { bubbles: true }))
+      await db.saveSession({
+        ...chat,
+        messages: [{ ...chat.messages[0], content: '已保存的新正文。' }],
+      }, [], undefined, { queueProtection: true })
+    }, id)
+    await page.clock.runFor(250)
+    assert.equal(vault.generation, previous, 'typing defers the queued copy past the normal delay')
+    assert.equal(await page.evaluate(async id => (await window.__audit.db.loadSession(id)).messages[0].content, id), '已保存的新正文。')
+    const commit = vault.pauseNext('commit')
+    try {
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await commit.reached
+    } finally {
+      commit.release()
+      await page.clock.resume()
+    }
+    await page.waitForFunction(() => window.__audit.historyVault.useHistoryVault.getState().phase === 'idle')
+    assert.equal(vault.generation, previous + 1)
+    assert.equal(body(vault, id), '已保存的新正文。')
   })
 
   await nativeApp(run, 'recopies a committed chat on startup after a deferred protection failure', async (page, vault) => {

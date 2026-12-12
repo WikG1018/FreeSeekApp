@@ -14,6 +14,7 @@ import { runImmersiveCases } from './test/immersive-cases.mjs'
 import { runImportCases } from './test/import-cases.mjs'
 import { runNavigationCases } from './test/navigation-cases.mjs'
 import { runThemeCases } from './test/theme-cases.mjs'
+import { runStartupGuidanceCases } from './test/startup-guidance-cases.mjs'
 import { runConversationBranchCases } from './test/conversation-branch-cases.mjs'
 import { runRoleVoiceCases } from './test/role-voice-cases.mjs'
 import { runInterfaceCases } from './test/interface-cases.mjs'
@@ -30,6 +31,13 @@ import { runAssistantCases } from './test/assistant-cases.mjs'
 import { runAgentWorkflowCases } from './test/agent-workflow-cases.mjs'
 import { runTaskModeCases } from './test/task-mode-cases.mjs'
 import { runDocumentLayoutCases } from './test/document-layout-cases.mjs'
+import { runMotionCases } from './test/motion-cases.mjs'
+import { runReadingAnchorCases } from './test/reading-anchor-cases.mjs'
+import { runKeyboardIsolationCases } from './test/keyboard-isolation-cases.mjs'
+import { runOverlayKeyboardCases } from './test/overlay-keyboard-cases.mjs'
+import { runSyncArchiveCases } from './test/sync-archive-cases.mjs'
+import { runSyncUiCases } from './test/sync-ui-cases.mjs'
+import { runSyncTransferCases } from './test/sync-transfer-cases.mjs'
 import { runTaskReaderCases } from './test/task-reader-cases.mjs'
 import { runNativeBrowserCases } from './test/native-browser-cases.mjs'
 import { runHistoryRecoveryCases } from './test/history-recovery-cases.mjs'
@@ -221,6 +229,7 @@ try {
   await runImportCases({ run })
   await runNavigationCases({ run })
   await runThemeCases({ run })
+  await runStartupGuidanceCases({ run })
   await runConversationBranchCases(run)
   await runRoleVoiceCases(run)
   await runInterfaceCases({ run })
@@ -229,6 +238,13 @@ try {
   await runAgentWorkflowCases(run)
   await runTaskModeCases(run)
   await runDocumentLayoutCases(run)
+  await runMotionCases(run)
+  await runReadingAnchorCases(run)
+  await runKeyboardIsolationCases(run)
+  await runOverlayKeyboardCases(run)
+  await runSyncArchiveCases(run)
+  await runSyncUiCases(run)
+  await runSyncTransferCases(run)
   await runTaskReaderCases(run)
   await runNativeBrowserCases(run)
   await runDesktopCases(run)
@@ -801,12 +817,17 @@ try {
           .request('https://example.invalid', { signal: controller.signal })
           .catch((e) => e.name)
         controller.abort()
-        return { headerError, bodyError, manual: await pending }
+        const manual = await pending
+        const { events } = await a.diagnostics.readDiagnosticLogs()
+        const requestEvents = events.filter(e => e.event === 'request.failed' || e.event === 'request.cancelled')
+          .map(({ event, level, details }) => [event, level, details.timedOut, details.cancelled])
+        return { headerError, bodyError, manual, requestEvents }
       })
       assert.deepEqual(result, {
         headerError: ['network', 'streamIdleTimeout'],
         bodyError: 'StreamIdleTimeoutError',
         manual: 'AbortError',
+        requestEvents: [['request.failed', 'error', true, false], ['request.cancelled', 'info', false, true]],
       })
     }
   )

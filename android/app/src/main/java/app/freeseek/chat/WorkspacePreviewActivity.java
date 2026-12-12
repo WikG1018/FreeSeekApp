@@ -66,8 +66,10 @@ public final class WorkspacePreviewActivity extends Activity {
         if (!new File(root, entry).isFile()) { finish(); return; }
         configureStorage();
         boolean dark = getIntent().getBooleanExtra("dark", false);
-        int background = dark ? 0xff1c1e22 : Color.WHITE;
-        int foreground = dark ? 0xfff4f6fb : 0xff171a20;
+        int background = NativePalette.opaque(getIntent().getStringExtra("background"),
+            dark ? 0xff151517 : Color.WHITE);
+        int foreground = NativePalette.opaque(getIntent().getStringExtra("foreground"),
+            dark ? 0xfff9fafb : 0xff0f1115);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setBackgroundDrawable(new ColorDrawable(background));
         getWindow().setStatusBarColor(Color.TRANSPARENT);

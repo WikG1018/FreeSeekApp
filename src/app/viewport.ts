@@ -11,12 +11,9 @@ const subscribe = (onChange: () => void) => {
 
 export const useIsMobile = () => useSyncExternalStore(subscribe, () => query.matches)
 
-const preventPageScroll = (event: TouchEvent) => {
-  if (event.touches.length !== 1) {
-    return
-  }
+const findScrollableAncestor = (target: EventTarget | null) => {
   for (
-    let element = event.target instanceof Element ? event.target : null;
+    let element = target instanceof Element ? target : null;
     element && element !== document.body;
     element = element.parentElement
   ) {
@@ -26,10 +23,10 @@ const preventPageScroll = (event: TouchEvent) => {
     const scrollsX =
       /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth
     if (scrollsY || scrollsX) {
-      return
+      return true
     }
   }
-  event.preventDefault()
+  return false
 }
 
 /** 阻止移动端整页滚动，保留内部可滚动区域的滚动和双指缩放。 */
@@ -38,12 +35,75 @@ export const usePreventPageScroll = (enabled: boolean) => {
     if (!enabled) {
       return
     }
+    let touchScrolls: boolean | undefined
+    const resetTouchScroll = () => {
+      touchScrolls = undefined
+    }
+    const preventPageScroll = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        resetTouchScroll()
+        return
+      }
+      // A tap needs no layout reads. A one-finger drag checks its scroll container once.
+      touchScrolls ??= findScrollableAncestor(event.target)
+      if (!touchScrolls) {
+        event.preventDefault()
+      }
+    }
+    document.addEventListener('touchstart', resetTouchScroll, { passive: true })
     document.addEventListener('touchmove', preventPageScroll, { passive: false })
-    return () => document.removeEventListener('touchmove', preventPageScroll)
+    return () => {
+      document.removeEventListener('touchstart', resetTouchScroll)
+      document.removeEventListener('touchmove', preventPageScroll)
+    }
   }, [enabled])
 }
 
-/** 各宽度页面跟随视觉视口，覆盖手机横屏和平板软键盘。 */
+/** Android 原生键盘会直接缩短 WebView。保持被覆盖的内容原高，避免收键盘时再次跳动。 */
+const preserveBackground = (frame: HTMLElement, layoutScale: number) => {
+  const root = document.documentElement
+  const background = frame.querySelector<HTMLElement>(':scope > main') ?? frame
+  let original: { width: number; height: number } | undefined
+  const release = () => {
+    if (original) {
+      background.style.removeProperty('height')
+      background.style.removeProperty('--fs-safe-bottom')
+      background.style.removeProperty('--fs-viewport-height')
+      original = undefined
+    }
+  }
+  const update = (covered: boolean, focused: boolean) => {
+    const android = root.hasAttribute('data-android-window')
+    if (original && original.width !== innerWidth) {
+      release()
+    }
+    if (!covered) {
+      // 点中结果、关闭抽屉时，焦点可能先于窗口恢复。聊天框接管键盘时立即解锁。
+      if (!focused && original && android && innerHeight < original.height) {
+        return
+      }
+      release()
+      return
+    }
+    // Windows 的标题栏由外层单独预留，窄窗口也应保留这段空间。
+    if (original || root.hasAttribute('data-fs-window') ||
+      (!android && !(query.matches && navigator.maxTouchPoints))) {
+      return
+    }
+    original = { width: innerWidth, height: innerHeight }
+    // 老版原生壳和会随键盘改变布局高度的触屏浏览器，回退到本次聚焦前的尺寸。
+    const height = `var(--fs-native-window-height, ${innerHeight / layoutScale}px)`
+    background.style.height = height
+    background.style.setProperty('--fs-viewport-height', height)
+    if (android) {
+      const bottom = root.style.getPropertyValue('--fs-native-bottom') || '24px'
+      background.style.setProperty('--fs-safe-bottom', `var(--fs-native-system-bottom, ${bottom})`)
+    }
+  }
+  return { update, release }
+}
+
+/** 仅由当前输入框所在的页面、抽屉或浮层跟随视觉视口。 */
 export const useMobileViewport = (enabled: boolean, layoutScale = 1) => {
   const frameRef = useRef<HTMLDivElement>(null)
 
@@ -54,22 +114,38 @@ export const useMobileViewport = (enabled: boolean, layoutScale = 1) => {
     }
     const viewport = window.visualViewport
     const inputSelector = 'textarea, input:not([type="file"])'
+    const background = preserveBackground(frame, layoutScale)
+    let target: HTMLElement = frame
     let animationFrame = 0
     let invalidViewport = false
+    const clearInsets = () => {
+      target.style.removeProperty('--app-viewport-height')
+      target.style.removeProperty('--app-viewport-top')
+    }
     const reset = () => {
-      frame.style.removeProperty('--app-viewport-height')
-      frame.style.removeProperty('--app-viewport-top')
-      frame.removeAttribute('data-ime-compact')
+      clearInsets()
+      target.removeAttribute('data-ime-compact')
       frame.removeAttribute('data-ime-open')
+      target = frame
     }
     const update = () => {
-      // 双指缩放由浏览器处理，保持当前布局尺寸。
-      if (viewport && viewport.scale !== 1) {
+      const active = document.activeElement
+      const input = active?.matches(inputSelector) ? active : null
+      const owner = input && frame.contains(input)
+        ? input.closest<HTMLElement>('[data-sider-viewport]') ?? frame
+        : null
+      background.update(!!input && owner !== frame, owner === frame)
+      // 失焦后直接恢复 CSS 的全高布局，不等 Safari 收键盘后的 resize。
+      if (!owner) {
+        reset()
         return
       }
-      // 失焦后直接恢复 CSS 的全高布局，不等 Safari 收键盘后的 resize。
-      if (!document.activeElement?.matches(inputSelector)) {
+      if (owner !== target) {
         reset()
+        target = owner
+      }
+      // 双指缩放时不改当前输入层的尺寸，仍需释放已失焦或关闭的抽屉。
+      if (viewport && viewport.scale !== 1) {
         return
       }
       const height = viewport?.height ?? innerHeight
@@ -97,13 +173,27 @@ export const useMobileViewport = (enabled: boolean, layoutScale = 1) => {
         invalidViewport = false
         logEvent('ui', 'viewport.measurement-recovered', { height, viewportHeight: innerHeight })
       }
-      frame.style.setProperty('--app-viewport-height', `${height / layoutScale}px`)
-      frame.style.setProperty('--app-viewport-top', `${top / layoutScale}px`)
-      frame.toggleAttribute(
-        'data-ime-compact',
-        (viewport?.height ?? innerHeight) / layoutScale < 260
-      )
-      frame.toggleAttribute('data-ime-open', innerHeight - (viewport?.height ?? innerHeight) >= 80)
+      // Keep the CSS defaults when the viewport has not moved. Applying equivalent custom
+      // properties would still restyle the whole chat on focus and again when sending blurs it.
+      const keyboard = innerHeight - height >= 80
+      const windows = document.documentElement.hasAttribute('data-fs-window')
+      let usable = height
+      if (top === 0 && Math.abs(height - innerHeight) <= 1) {
+        clearInsets()
+      } else {
+        const root = document.documentElement
+        const caption = windows && frame.closest('.app-scaler')
+          ? parseFloat(getComputedStyle(root).getPropertyValue('--fs-safe-top')) || 0
+          : 0
+        usable = Math.max(0, height - Math.max(0, caption - top))
+        target.style.setProperty('--app-viewport-height', `${usable / layoutScale}px`)
+        target.style.setProperty('--app-viewport-top', `${Math.max(0, top - caption) / layoutScale}px`)
+      }
+      // Windows 宽屏欢迎页有额外的品牌与设置入口；软键盘打开时优先保证输入与发送可见。
+      const desktopChat = windows && keyboard && !query.matches &&
+        target === frame && frame.hasAttribute('data-fs-app-frame')
+      target.toggleAttribute('data-ime-compact', usable / layoutScale < (desktopChat ? 380 : 260))
+      frame.toggleAttribute('data-ime-open', keyboard)
     }
     const scheduleFrame = () => {
       cancelAnimationFrame(animationFrame)
@@ -146,6 +236,7 @@ export const useMobileViewport = (enabled: boolean, layoutScale = 1) => {
       document.removeEventListener('focusin', onFocusIn)
       document.removeEventListener('focusout', scheduleFrame)
       reset()
+      background.release()
     }
   }, [enabled, layoutScale])
 

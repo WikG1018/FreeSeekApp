@@ -1,10 +1,10 @@
 export type Katex = typeof import('katex').default
 
 let katex: Katex | null = null
-let katexPromise: Promise<Katex> | null = null
+let katexPromise: Promise<Katex | null> | null = null
 
 /** 按需加载 KaTeX 及其样式、化学公式扩展；已加载时同步返回 */
-export const ensureKatex = (): Katex | Promise<Katex> => {
+export const ensureKatex = (): Katex | Promise<Katex | null> => {
   if (katex !== null) {
     return katex
   }
@@ -12,6 +12,10 @@ export const ensureKatex = (): Katex | Promise<Katex> => {
     import('katex'),
     import('katex/contrib/mhchem'),
     import('katex/dist/katex.min.css'),
-  ]).then(([module]) => (katex = module.default))
+  ]).then(([module]) => (katex = module.default), () => {
+    // The next formula can retry after a temporary offline or chunk-loading failure.
+    katexPromise = null
+    return null
+  })
   return katexPromise
 }

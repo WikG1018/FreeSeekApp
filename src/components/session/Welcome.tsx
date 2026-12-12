@@ -1,9 +1,11 @@
+import { useLayoutEffect, useRef } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import { getContextRounds } from '../../services/chat/reply.js'
 import { cancelInherit, useChatStore } from '../../services/chat/store.js'
 import { useSettings } from '../../services/settings.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
+import { rememberComposerHandoff } from '../chatInput/composerHandoff.js'
 import { IconCloseFill14 } from '../base/icons.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { FloatingIsle } from './FloatingIsle.js'
@@ -22,6 +24,18 @@ export const Welcome = ({ motionActive }: { motionActive: boolean }) => {
   const apiKey = useSettings((state) => state.apiKey)
   const showIsle = useSettings((state) => state.fsTheme !== 'classic' && state.showWelcomeIsle)
   const custom = useProviders((state) => state.selection.providerId !== 'deepseek')
+  const inputArea = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const composer = inputArea.current
+    return () => {
+      const { activeId, sessionCache, streaming } = useChatStore.getState()
+      const session = activeId && sessionCache[activeId]
+      if (composer && composer.isConnected && activeId && session && streaming[activeId] &&
+        session.messages.length === 2 && Date.now() - session.createdAt < 1_000) {
+        rememberComposerHandoff(activeId, composer, isMobile)
+      }
+    }
+  }, [isMobile])
   return (
     <div className={styles.container} data-composer-boundary="">
       {/* 浮岛只做欢迎页背景：对话页正文密度高，插画会干扰阅读 */}
@@ -59,7 +73,7 @@ export const Welcome = ({ motionActive }: { motionActive: boolean }) => {
             </button>
           </div>
         ) : null}
-        <div className={styles.inputArea}>
+        <div className={styles.inputArea} ref={inputArea}>
           <ChatInput sessionId={null} />
         </div>
       </div>

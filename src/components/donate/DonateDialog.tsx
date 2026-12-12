@@ -1,4 +1,5 @@
 import { useId, useRef, useEffect, useLayoutEffect, useState } from 'react'
+import clsx from 'clsx'
 import { App as NativeApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { useIsMobile } from '../../app/viewport.js'
@@ -11,7 +12,7 @@ import {
 } from '../../services/donate.js'
 import { closeTopModal, Modal } from '../base/Modal.js'
 import { Button } from '../base/Button.js'
-import { IconCheckOutline16 } from '../base/icons.js'
+import { IconCheckOutline16, IconEnvelopeOutline16 } from '../base/icons.js'
 import { SupportMark, useDocumentVisible } from './SupportMark.js'
 import styles from './DonateDialog.module.css'
 
@@ -43,9 +44,11 @@ const PaymentIcon = ({ method }: { method: PayMethod }) => (
 )
 
 export const DonateDialog = ({
+  onAuthorNote,
   onClose,
   onFullscreenChange,
 }: {
+  onAuthorNote: () => void
   onClose: () => void
   onFullscreenChange: (fullscreen: boolean) => void
 }) => {
@@ -148,6 +151,7 @@ export const DonateDialog = ({
 
   return (
     <Modal
+      ariaLabel={thanks ? undefined : t('donateTitle')}
       title={
         thanks ? (
           <span className={styles.thanksHeading}>
@@ -161,11 +165,20 @@ export const DonateDialog = ({
             </span>
           </span>
         ) : (
-          <span className={styles.heading}>
-            <span className={styles.mark}>
-              <SupportMark animated={documentVisible} />
+          <span className={styles.headingGroup}>
+            <span className={styles.heading}>
+              <span className={styles.mark}>
+                <SupportMark animated={documentVisible} />
+              </span>
+              {t('donateTitle')}
             </span>
-            {t('donateTitle')}
+            <button className={styles.authorEntry} type="button" disabled={busy}
+              aria-haspopup="dialog" onClick={onAuthorNote}>
+              <span className={styles.authorEntryFace}>
+                <IconEnvelopeOutline16 />
+                {t('authorNoteTitle')}
+              </span>
+            </button>
           </span>
         )
       }
@@ -175,7 +188,7 @@ export const DonateDialog = ({
         handoff.current = null
       }}
       onClose={onClose}
-      className={thanks ? styles.thanks : styles.sheet}
+      className={clsx(styles.palette, thanks ? styles.thanks : styles.sheet)}
       mainClassName={thanks ? styles.thanksMain : undefined}
       footer={
         !thanks && (

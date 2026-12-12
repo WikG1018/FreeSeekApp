@@ -39,14 +39,15 @@ public class AgentDeliveryTest {
         }
         app.startService(new Intent(app, HtmlCheckService.class).putExtra("html", html)
             .putExtra("inspectMotion", true).putExtra("reply", remote));
-        Bundle result = results.poll(10, TimeUnit.SECONDS);
+        Bundle result = results.poll(HtmlCheckService.REQUEST_MS, TimeUnit.MILLISECONDS);
         assertTrue("The isolated preview must return an observation", result != null);
         return result;
     }
 
     private void assertObserved(String html, int expected) throws Exception {
         Bundle result = checkPage(html);
-        assertEquals(result.getString("detail"), "opened", result.getString("status"));
+        assertEquals(result.getString("stage") + " " + result.getString("detail", ""), "opened", result.getString("status"));
+        assertEquals("observe", result.getString("stage"));
         assertEquals(expected, result.getInt("observed", -1));
     }
 

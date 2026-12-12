@@ -1,5 +1,36 @@
 # Release notes
 
+## v3.4.0 — 2026-12-12
+
+### Most of my time on this release went into making chat feel smoother.
+
+I spent a lot of time revisiting small delays when typing, sending a message and looking through long conversations. Here’s what changed compared with v3.3.2, using the same 420-turn conversation.
+
+- Opening a long conversation took about 61% less time, down from 594 ms to 229 ms.
+- Switching to another long conversation took about 74% less time, down from 485 ms to 128 ms.
+- The wait between tapping Send and seeing your message fell by about 80%, from 211 ms to 42 ms.
+
+These are the median times from 10 runs per version on the same computer emulating a phone. Results vary by device. Response time also depends on your network and model provider.
+
+### Pick up a conversation on your phone or computer
+
+- In Settings → Data management → Multi-device sync, use your own cloud drive or transfer directly between devices on the same Wi-Fi network. Both options are off by default.
+- On Android and Windows, automatic cloud sync can run when you open or return to FreeSeek and after a reply finishes. It retries after a connection loss. Settings shows when you last synced. If both devices choose to trust each other, they can sync automatically when both are open on the same network.
+- Conversations, branches, attachments, character voices and generated files travel together. If both devices edited a chat, both copies are kept. Deleting a chat on one device leaves it on the other. Keep your sync password safe. You need it to unlock your cloud copy.
+
+### Easier reading and better recovery
+
+- Thinking and answers appear gradually. Long replies stay at the beginning so you can start reading. Links, usage and controls appear more smoothly, and switching reply versions keeps your place where possible.
+- If you lose your connection, FreeSeek keeps the text received so far. Send “continue” to include the unanswered question and partial response.
+- The app tries to recover unreadable chats from its local backup. If one draft fails to save, other drafts can still be saved.
+
+### Everyday improvements
+
+- Two illustrated whales on white are the new default app icon. Choose Classic in Settings → Appearance and language → App icon to bring back the blue silhouettes.
+- The keyboard no longer pushes up the chat during sidebar searches on phones. The Windows title bar matches your theme. Large text works better in the composer, dialogs and file previews.
+- Corrected inconsistent usage totals. Cost figures are estimates. Top-ups and charges are handled by your model provider.
+- Share the FreeSeek poster from A note from the developer. On Android, you can also send the installer directly to a friend.
+
 ## v3.3.2 — 2026-12-08
 
 - Fixed a legacy upgrade issue that could hide chats in the sidebar while their messages and attachments were still on the device. FreeSeek now checks the chat list at startup and verifies unexpected read failures.

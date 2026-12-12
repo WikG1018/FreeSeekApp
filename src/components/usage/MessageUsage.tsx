@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   computeReplyUsage,
@@ -16,6 +16,53 @@ import { IconChevronDownOutline14 } from '../base/icons.js'
 import styles from './MessageUsage.module.css'
 
 const unavailable = '—'
+
+/** Older replies have no automatic bottom following. Reveal only the part hidden by the dock. */
+const useRevealUsage = (expanded: boolean) => {
+  const panel = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const node = panel.current
+    const scroll = node?.closest<HTMLElement>('[data-testid="message-scroll"]')
+    if (!expanded || !node || !scroll || !scroll.offsetHeight || !scroll.isConnected) {
+      return
+    }
+    const viewport = scroll.getBoundingClientRect()
+    if (!viewport.height) {
+      return
+    }
+    const scale = viewport.height / scroll.offsetHeight
+    const style = getComputedStyle(scroll)
+    const top = parseFloat(style.scrollPaddingTop) || 0
+    // Allow room for the floating jump button above the composer.
+    const bottom = (parseFloat(style.scrollPaddingBottom) || 0) + 26
+    const adjust = () => {
+      const rect = node.getBoundingClientRect()
+      const covered = (rect.bottom - viewport.bottom) / scale + bottom
+      const available = (rect.top - viewport.top) / scale - top
+      const shift = Math.min(covered, available)
+      if (rect.height > 0 && shift > 0.5) {
+        scroll.scrollTop += shift
+      }
+    }
+    const observer = new ResizeObserver(adjust)
+    const stop = () => {
+      observer.disconnect()
+      clearTimeout(timer)
+      document.removeEventListener('pointerdown', stop, true)
+      document.removeEventListener('touchstart', stop, true)
+      document.removeEventListener('wheel', stop, true)
+      document.removeEventListener('keydown', stop, true)
+    }
+    const timer = window.setTimeout(stop, 350)
+    observer.observe(node)
+    document.addEventListener('pointerdown', stop, true)
+    document.addEventListener('touchstart', stop, { capture: true, passive: true })
+    document.addEventListener('wheel', stop, { capture: true, passive: true })
+    document.addEventListener('keydown', stop, true)
+    return stop
+  }, [expanded])
+  return panel
+}
 const compactNumber = (value: number, locale: string) =>
   value >= 10000 ? (value / 1000).toFixed(1) + 'k' : value.toLocaleString(locale)
 
@@ -46,6 +93,7 @@ export const MessageUsage = ({
   const panel = useId()
   const [expanded, setExpanded] = useState(false)
   const [opened, setOpened] = useState(false)
+  const reveal = useRevealUsage(expanded && showUsage)
   const timing = readReplyTiming(message.timing)
   const hasUsage = Boolean(message.usage || message.usageHistory?.length)
   if (!showUsage || (!hasUsage && !timing)) {
@@ -107,12 +155,7 @@ export const MessageUsage = ({
           }}
         >
           {duration && <span className={styles.summaryValue}>{duration}</span>}
-          {tokens && (
-            <span className={styles.summaryValue}>
-              {tokens}
-              <span className={styles.tokenUnit}> tok</span>
-            </span>
-          )}
+          {tokens && <span className={styles.summaryValue}>{tokens} tok</span>}
           {priced && <span className={styles.summaryValue}>{cost}</span>}
           <span className={styles.chevron} aria-hidden="true">
             <IconChevronDownOutline14 />
@@ -120,7 +163,7 @@ export const MessageUsage = ({
         </button>
         {children}
       </div>
-      <div id={panel} className={styles.reveal} data-open={expanded} aria-hidden={!expanded}>
+      <div id={panel} ref={reveal} className={styles.reveal} data-open={expanded} aria-hidden={!expanded}>
         <div className={styles.clip}>
           {opened && (
             <section className={styles.details} aria-label={t('usageReplyDetails')}>

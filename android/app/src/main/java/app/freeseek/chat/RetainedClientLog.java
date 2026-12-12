@@ -32,7 +32,7 @@ final class RetainedClientLog {
     private static final Set<String> measures = fields("sessionCount previousSessionCount indexCount alternateCount restoredCount previousCount "
         + "protectedCount missingCount keptCount skippedCount missingOriginalCount "
         + "activeCount actualKeyCount indexEntryCount databaseVersion previousVersion requestedVersion alternateKeyCount "
-        + "verifiedAt elapsedMs timeoutMs attempt attempts retry retries status httpStatus statusCode code bytes "
+        + "verifiedAt elapsedMs timeoutMs snapshotMs transactionWaitMs commitMs saveWaitMs prepareMs attempt attempts retry retries status httpStatus statusCode code bytes bodyBytes "
         + "writtenBytes receivedBytes expectedBytes totalBytes expandedBytes fileCount originalBytes attachmentCount entryCount processed total "
         + "count sourceCount requestCount searchAttempts standaloneSearches inputTokens cachedInputTokens outputTokens "
         + "requestedTokens contextTokens limit maxTokens messageCount omittedFiles segments segment completedSegments step maxSteps "
@@ -42,7 +42,7 @@ final class RetainedClientLog {
         + "requestedOutputTokens previousOutputTokens receivedOutputTokens targetTokens reportedOutputLimit outputEscalations "
         + "segmentChars summaryChars processedChars totalChars retainedRounds coveredRounds historyTokensBefore historyTokensAfter");
     private static final Set<String> flags = fields("available cancelled preparing diskStaging confirmedEmpty previousSelection expected "
-        + "usingStagingStores createdDatabase repaired restored missing cached online secureContext native saved exhausted "
+        + "usingStagingStores createdDatabase repaired restored missing cached online secureContext native saved exhausted timedOut "
         + "hasFile automatic canRetry complete retained hasMessageTarget blocking waitingForHistory checkpointPresent allowEmpty canStartFresh "
         + "selectorPresent committedSelectorPresent selectionConflict interruptedImport partial requestInFlight "
         + "usageReported summaryComplete usableBudgetSample");
@@ -50,8 +50,8 @@ final class RetainedClientLog {
         + "QuotaExceededError NetworkError NotAllowedError NotFoundError InvalidStateError NotSupportedError SecurityError DataError "
         + "ConstraintError UnknownError TransactionInactiveError EncodingError VersionError ApiError ProviderConfigError UnsupportedImageError "
         + "BackupError ArchiveError ArchiveLimitError StreamIdleTimeoutError StreamReadError InvalidModificationError "
-        + "HistoryMissingError HistoryUpgradeBlockedError "
-        + "http stream network interrupted protocol no-space permission invalid-image quota invalid-file-id timeout json-format "
+        + "HistoryMissingError HistoryUpgradeBlockedError ChangedSessionError "
+        + "http stream network interrupted protocol no-space permission invalid-image quota invalid-file-id timeout json-format conflict connection space "
         + "context-limit output-limit unclassified endpoint-rejected provider-tools-configured sources-exhausted "
         + "deepseek freeseek anthropic openai responses gemini picker read validate write finalize chooser prepare browser-download "
         + "browser-open web-share open fetch headers body connect directory archive staged import export clear replace interrupted "

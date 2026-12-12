@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import {
   Fragment,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -49,6 +50,7 @@ import { useSessionSearch } from './useSessionSearch.js'
 import styles from './Sider.module.css'
 
 const historyBatchSize = 80
+const mobileHistoryBatchSize = 24
 
 export type SiderListPosition = {
   order: SiderOrder
@@ -59,12 +61,14 @@ export type SiderListPosition = {
 /** 展开的会话侧边栏，移动端放在由手势和系统返回控制的抽屉里。 */
 export const Sider = ({
   mobile = false,
+  visible = true,
   listPosition,
   donationOpen,
   onDonate,
   onSearchActive,
 }: {
   mobile?: boolean
+  visible?: boolean
   listPosition: MutableRefObject<SiderListPosition | null>
   donationOpen: boolean
   onDonate: () => void
@@ -85,9 +89,7 @@ export const Sider = ({
   const order = useSettings((state) => state.siderOrder)
   // 排序里的「按类型」依赖 Agent 会话：只有开关开启、或历史里已存在 Agent 会话时才有意义
   const askChatMode = useSettings((state) => state.askChatMode)
-  const hasAgentSessions = useChatStore((state) =>
-    state.sessions.some((session) => session.mode === 'agent')
-  )
+  const hasAgentSessions = useMemo(() => sessions.some((session) => session.mode === 'agent'), [sessions])
   const [now, setNow] = useState(Date.now)
   const [query, setQuery] = useState('')
   const keyword = query.trim()
@@ -102,22 +104,23 @@ export const Sider = ({
     setQuery('')
     searchBox.current?.focus({ preventScroll: true })
   }
-  const search = useSessionSearch(sessions, keyword)
+  const search = useSessionSearch(sessions, keyword, visible)
   const listRef = useRef<HTMLDivElement>(null)
-  const rowPositions = useRef<Map<string, number> | null>(null)
+  const orderChanging = useRef(false)
+  const batchSize = mobile ? mobileHistoryBatchSize : historyBatchSize
   const [visibleCount, setVisibleCount] = useState(() =>
-    listPosition.current?.order === order ? listPosition.current.visibleCount : historyBatchSize
+    listPosition.current?.order === order ? listPosition.current.visibleCount : batchSize
   )
   useLayoutEffect(() => {
     const saved = !keyword && listPosition.current?.order === order ? listPosition.current : null
     if (!saved) {
       listPosition.current = null
-      setVisibleCount(historyBatchSize)
+      setVisibleCount(batchSize)
     }
     if (listRef.current) {
       listRef.current.scrollTop = saved?.scrollTop ?? 0
     }
-  }, [keyword, listPosition, order])
+  }, [batchSize, keyword, listPosition, order])
   const ordered = useMemo(() => orderSessions(search.sessions, order), [search.sessions, order])
   const groups = useMemo(
     () => groupSessions(ordered.slice(0, visibleCount), now, t, order),
@@ -133,10 +136,20 @@ export const Sider = ({
       if (!keyword) {
         listPosition.current = { order, scrollTop, visibleCount }
       }
-      list.dataset.fadeMore = String(list.scrollHeight - scrollTop - list.clientHeight > 3)
+      const fade = String(list.scrollHeight - scrollTop - list.clientHeight > 3)
+      if (list.dataset.fadeMore !== fade) {
+        list.dataset.fadeMore = fade
+      }
     }
     update()
-    const observer = new ResizeObserver(update)
+    const observer = new ResizeObserver(() => {
+      // 键盘弹出时，正在改名的行可能落在缩短后的列表下方。
+      const active = document.activeElement
+      if (active instanceof HTMLInputElement && list.contains(active)) {
+        active.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }
+      update()
+    })
     observer.observe(list)
     if (list.firstElementChild) {
       observer.observe(list.firstElementChild)
@@ -151,44 +164,31 @@ export const Sider = ({
     if (next === order) {
       return
     }
-    const list = listRef.current
-    if (list && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const bounds = list.getBoundingClientRect()
-      const before = new Map<string, number>()
-      for (const row of list.querySelectorAll<HTMLElement>('[data-session-id]')) {
-        const rect = row.getBoundingClientRect()
-        const id = row.dataset.sessionId
-        if (id && rect.bottom > bounds.top && rect.top < bounds.bottom) {
-          before.set(id, rect.top)
-        }
-      }
-      rowPositions.current = before
-    }
+    orderChanging.current = true
     setSiderOrder(next)
   }
   useLayoutEffect(() => {
-    const before = rowPositions.current
-    rowPositions.current = null
-    if (!before?.size) {
-      return
+    const list = listRef.current
+    const changed = orderChanging.current
+    orderChanging.current = false
+    if (!changed || !list?.animate || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return undefined
     }
-    for (const row of listRef.current?.querySelectorAll<HTMLElement>('[data-session-id]') ?? []) {
-      const previousTop = before.get(row.dataset.sessionId ?? '')
-      if (previousTop !== undefined && typeof row.animate === 'function') {
-        const distance = previousTop - row.getBoundingClientRect().top
-        if (Math.abs(distance) >= 1 && Math.abs(distance) <= 120) {
-          row.animate([{ transform: 'translateY(' + distance + 'px)' }, { transform: 'none' }], {
-            duration: 175,
-            easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
-          })
-        }
-      }
-    }
+    // Rows can cross entire groups. Keep the hit targets at their final positions.
+    const animation = list.animate([{ opacity: 0.68 }, { opacity: 1 }], {
+      duration: 155,
+      easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+    })
+    return () => animation.cancel()
   }, [order])
-  const showMore = () => setVisibleCount((count) => Math.min(count + historyBatchSize, ordered.length))
+  const showMore = () => setVisibleCount((count) => Math.min(count + batchSize, ordered.length))
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
   const [deleteLinkedMemory, setDeleteLinkedMemory] = useState(false)
+  const requestDelete = useCallback((session: SessionSummary) => {
+    setDeleteLinkedMemory(false)
+    setDeleting(session)
+  }, [])
   const hasLinkedMemory = useAssistantLibrary(({ data }) =>
     Boolean(deleting && data.memories.some((note) => note.source?.sessionId === deleting.id))
   )
@@ -196,6 +196,9 @@ export const Sider = ({
   const documentVisible = useDocumentVisible()
 
   useEffect(() => {
+    if (!visible) {
+      return
+    }
     let timer: ReturnType<typeof setTimeout>
     const refresh = () => {
       clearTimeout(timer)
@@ -217,10 +220,13 @@ export const Sider = ({
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('focus', refresh)
     }
-  }, [])
+  }, [visible])
 
   return (
-    <div className={clsx(styles.sider, mobile && styles.mobile)}>
+    <div
+      className={clsx(styles.sider, mobile && styles.mobile)}
+      data-sider-viewport={mobile ? undefined : ''}
+    >
       <header className={styles.top} data-testid="sider-header">
         {!mobile && (
           <IconButton
@@ -367,10 +373,7 @@ export const Sider = ({
                       <SessionItem
                         session={session}
                         active={session.id === activeId}
-                        onDelete={() => {
-                          setDeleteLinkedMemory(false)
-                          setDeleting(session)
-                        }}
+                        onDelete={requestDelete}
                       />
                       {matches && (
                         <SessionSearchResults
@@ -409,7 +412,7 @@ export const Sider = ({
           type="button"
           className={clsx(styles.settings, styles.support)}
           data-support-motion={
-            documentVisible && !donationOpen && !settingsOpen && !deleting ? '' : undefined
+            visible && documentVisible && !donationOpen && !settingsOpen && !deleting ? '' : undefined
           }
           onClick={onDonate}
           aria-label={t('donateTitle')}

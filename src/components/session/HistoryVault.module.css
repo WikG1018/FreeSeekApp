@@ -52,10 +52,10 @@
 
 .description { margin: 0; line-height: 1.65; }
 .startup .error { margin-top: 12px; }
-.progress { margin-top: 24px; }
+.startup .progress { margin-top: 24px; }
 .progressLabel { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .progressLabel > :first-child { color: var(--dsw-alias-label-primary); }
-.count { font-variant-numeric: tabular-nums; }
+.count { flex: none; font-variant-numeric: tabular-nums; }
 .progress progress {
   appearance: none;
   display: block;
@@ -71,7 +71,18 @@
 .progress progress::-webkit-progress-bar { background: var(--fs-accent-wash); }
 .progress progress::-webkit-progress-value { background: var(--fs-accent-fill); border-radius: 6px; }
 .progress progress::-moz-progress-bar { background: var(--fs-accent-fill); border-radius: 6px; }
-.progress progress:indeterminate { appearance: auto; }
+.progress progress:indeterminate {
+  background: linear-gradient(var(--fs-accent-fill), var(--fs-accent-fill)) 20% center / 28% 100% no-repeat var(--fs-accent-wash);
+  animation: restore-progress 1.45s ease-in-out infinite alternate;
+}
+.progress progress:indeterminate::-webkit-progress-bar { background: transparent; }
+@keyframes restore-progress {
+  from { background-position: left center; }
+  to { background-position: right center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress progress:indeterminate { animation: none; }
+}
 .actions { margin-top: 22px; }
 .options { margin-top: 8px; }
 .options summary, .optionList button {

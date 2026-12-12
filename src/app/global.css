@@ -1,4 +1,5 @@
 :root {
+  --fs-desktop-rail-width: 261px;
   --message-list-max-width: 840px;
   --message-list-padding-horizontal: 44px;
 
@@ -29,6 +30,10 @@
   --fs-accent-line: #cedbf9;
   --fs-focus: #416bda;
   --fs-switch-off: #757e8d;
+  --fs-destructive-ink: #ca2328;
+  --fs-billing-bg: #fff4f3;
+  --fs-billing-line: #f4c6c1;
+  --fs-billing-ink: #e00000;
 
   /* 品牌色（FreeSeek 蓝 / 鲸鱼粉） */
   --fs-brand: var(--fs-accent-fill);
@@ -113,6 +118,15 @@ optgroup,
 option {
   font-family: inherit;
 }
+input,
+textarea,
+[contenteditable='true'] {
+  caret-color: var(--fs-brand-ink);
+}
+body ::selection {
+  background-color: var(--fs-selection-bg);
+  color: var(--dsw-alias-label-primary);
+}
 
 /*
  * 字体大小缩放（网页端）：固定容器按 1/scale 放大布局后再 transform 缩小，
@@ -126,6 +140,90 @@ option {
   height: calc(100% / var(--fs-ui-scale, 1));
   transform: scale(var(--fs-ui-scale, 1));
   transform-origin: top left;
+}
+
+/* Keep the physical Windows controls outside the app's independent text scale.
+ * Portals attached to body still measure their anchors in window coordinates. */
+:root[data-fs-window]:not([data-fs-fullscreen]) {
+  --fs-safe-top: env(titlebar-area-height, 32px);
+}
+:root[data-fs-window] .app-scaler {
+  top: env(titlebar-area-height, 32px);
+  height: calc((100% - env(titlebar-area-height, 32px)) / var(--fs-ui-scale, 1));
+  --fs-viewport-height: calc(100dvh - env(titlebar-area-height, 32px));
+  --fs-safe-top: 0px;
+}
+:root[data-fs-window][data-fs-fullscreen] .app-scaler {
+  top: 0;
+  height: calc(100% / var(--fs-ui-scale, 1));
+  --fs-viewport-height: 100dvh;
+}
+[data-fs-fullscreen] .fs-window-caption {
+  display: none;
+}
+.fs-window-caption {
+  position: fixed;
+  z-index: 2147482999;
+  inset: 0 0 auto;
+  height: var(--fs-safe-top);
+  background-color: var(--dsw-alias-bg-base);
+  user-select: none;
+}
+.fs-window-caption::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: env(titlebar-area-width, calc(100% - 140px));
+  -webkit-app-region: drag;
+}
+.fs-window-caption button {
+  position: relative;
+  z-index: 1;
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  height: calc(100% - 4px);
+  margin: 2px 0 0 6px;
+  padding: 0 8px;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.fs-window-caption button:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+.fs-window-caption button:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: -2px;
+}
+.fs-window-caption img {
+  width: 20px;
+  height: 100%;
+  max-height: 20px;
+  object-fit: contain;
+}
+.fs-window-caption svg {
+  width: 11px;
+  height: 11px;
+}
+/* Extend the actual rail up to the top edge with no duplicate wordmark. */
+.fs-window-caption:has(+ .app-scaler [data-sider-viewport]:not(#mobile-sider))::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  box-sizing: border-box;
+  background: var(--dsw-specific-sidebar-fill);
+  border-right: 1px solid var(--dsw-alias-border-l1);
+  width: calc(var(--fs-desktop-rail-width) * var(--fs-ui-scale, 1));
+}
+.fs-window-caption:has(+ .app-scaler [data-sider-viewport]:not(#mobile-sider)) span {
+  display: none;
 }
 
 :root {
@@ -142,7 +240,11 @@ body.dark {
 }
 
 body[data-ds-dark-theme] {
+  --fs-destructive-ink: #ff9287;
   --fs-settings-canvas: #18191c;
+  --fs-billing-bg: #372324;
+  --fs-billing-line: #71413f;
+  --fs-billing-ink: #ff5a54;
   /* 用量排行：深色下改用暗底 + 亮字，色相与亮色一致 */
   --fs-rank-1-bg: #3a2a17;
   --fs-rank-1-fg: #f0b078;
@@ -202,6 +304,7 @@ body.change-theme *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
     scroll-behavior: auto !important;
   }
 }

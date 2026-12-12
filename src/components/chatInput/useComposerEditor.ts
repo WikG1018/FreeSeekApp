@@ -1,8 +1,62 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useModalStack } from '../base/Modal.js'
 import { useDialogFocus } from '../base/useDialogFocus.js'
+import { onMotionInterrupted } from '../../utils/uiMotion.js'
 
-const canAnimate = () => !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const canAnimate = () => !document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const MIRROR_SAMPLE_LENGTH = 1024
+const ACTION_HEIGHT = 44
+const FOLD_MS = 160
+const FOLD_EASING = 'cubic-bezier(.4,0,.24,1)'
+
+const rememberScroll = (editor: HTMLTextAreaElement) => ({
+  top: editor.scrollTop,
+  start: editor.selectionStart,
+  end: editor.selectionEnd,
+  direction: editor.selectionDirection,
+  edited: false,
+})
+type ScrollPosition = ReturnType<typeof rememberScroll>
+
+/** Preserve independent reading offsets until the user edits or moves the selection. */
+const restoreScroll = (
+  editor: HTMLTextAreaElement,
+  mirror: HTMLElement,
+  saved: ScrollPosition
+) => {
+  const { selectionStart, selectionEnd, selectionDirection } = editor
+  if (
+    !saved.edited &&
+    saved.start === selectionStart &&
+    saved.end === selectionEnd &&
+    saved.direction === selectionDirection
+  ) {
+    editor.scrollTop = saved.top
+    return
+  }
+  const caret = selectionDirection === 'backward' ? selectionStart : selectionEnd
+  if (!caret || editor.scrollHeight <= editor.clientHeight) {
+    editor.scrollTop = 0
+    return
+  }
+  if (caret === editor.value.length) {
+    editor.scrollTop = editor.scrollHeight
+    return
+  }
+  // Measure once at the new wrapping width. Never reset the IME selection or focus.
+  const ruler = mirror.cloneNode(false) as HTMLElement
+  const style = getComputedStyle(editor)
+  const line = parseFloat(style.lineHeight)
+  ruler.style.cssText = 'display:block;position:absolute;max-height:none'
+  // Keep the fractional wrapping width at non-integer font scales.
+  ruler.style.width = `calc(100% - ${editor.offsetWidth - editor.clientWidth}px)`
+  ruler.style.padding = style.padding
+  ruler.textContent = editor.value.slice(0, caret) + '\u200b'
+  mirror.after(ruler)
+  const top = ruler.scrollHeight - line
+  ruler.remove()
+  editor.scrollTop = Math.max(0, top - Math.floor(editor.clientHeight / line / 2) * line)
+}
 
 const moveSurface = (
   surface: HTMLElement,
@@ -19,6 +73,7 @@ const moveSurface = (
   surface.style.transition = `height ${duration}ms ${easing}`
   surface.style.height = target
   const stop = () => {
+    unlisten()
     window.clearTimeout(timer)
     surface.removeEventListener('transitionend', onEnd)
     surface.style.removeProperty('transition')
@@ -33,6 +88,7 @@ const moveSurface = (
     }
   }
   const timer = window.setTimeout(complete, duration + 60)
+  const unlisten = onMotionInterrupted(complete)
   surface.addEventListener('transitionend', onEnd)
   return stop
 }
@@ -58,13 +114,19 @@ export const useComposerEditor = (
   const scrollbarRef = useRef<HTMLSpanElement>(null)
   const boundaryRef = useRef<HTMLElement | null>(null)
   const compactHeight = useRef(0)
-  const compactScroll = useRef(0)
-  const expandedScroll = useRef<number>()
+  const compactScroll = useRef<ScrollPosition>()
+  const expandedScroll = useRef<ScrollPosition>()
   const previousSession = useRef(sessionId)
   const stopMotion = useRef<() => void>()
   const closing = useRef(false)
   const [open, setOpen] = useState(false)
   const [overflow, setOverflow] = useState(false)
+  // The compact editor shows at most four lines. Measure a prefix first so that
+  // editing the end of a long draft does not lay out a second copy of the document.
+  const [measureFullText, setMeasureFullText] = useState(false)
+  const longDraft = text.length > MIRROR_SAMPLE_LENGTH
+  const truncated = longDraft && !measureFullText
+  const mirrorText = truncated ? text.slice(0, MIRROR_SAMPLE_LENGTH) : text
   const updateScrollbar = useCallback(() => {
     const editor = input.current
     const track = scrollbarRef.current
@@ -90,10 +152,28 @@ export const useComposerEditor = (
     if (!mirror || !wrapper || open) {
       return
     }
-    wrapper.style.height = mirror.offsetHeight + 'px'
-    setOverflow(mirror.scrollHeight > mirror.clientHeight + 1)
-  }, [open])
-  useLayoutEffect(measure, [measure, text])
+    const height = mirror.clientHeight
+    const nextHeight = `${height}px`
+    const overflowing = mirror.scrollHeight > height + 1
+    if (truncated && !overflowing) {
+      // A prefix of combining or zero-width characters might occupy less than four lines.
+      setMeasureFullText(true)
+      return
+    }
+    if (measureFullText && !longDraft) {
+      setMeasureFullText(false)
+    }
+    if (wrapper.style.height !== nextHeight) {
+      wrapper.style.height = nextHeight
+    }
+    if (wrapper.style.transition === 'none') {
+      // Commit the compact layout once. Later edits can animate line count changes again.
+      void wrapper.offsetHeight
+      wrapper.style.removeProperty('transition')
+    }
+    setOverflow(overflowing)
+  }, [open, measureFullText, truncated, longDraft])
+  useLayoutEffect(measure, [measure, mirrorText])
   useLayoutEffect(() => {
     const mirror = mirrorRef.current
     if (!mirror || open) {
@@ -111,7 +191,7 @@ export const useComposerEditor = (
     if (changed) {
       previousSession.current = sessionId
       expandedScroll.current = undefined
-      compactScroll.current = 0
+      compactScroll.current = undefined
     }
     if (open && (disabled || changed)) {
       finish()
@@ -128,7 +208,7 @@ export const useComposerEditor = (
     const height = surface.offsetHeight
     boundaryRef.current = boundary
     compactHeight.current = height
-    compactScroll.current = editor.scrollTop
+    compactScroll.current = rememberScroll(editor)
     slot.style.setProperty('--editor-compact-height', height + 'px')
     surface.style.height = height + 'px'
     setOpen(true)
@@ -143,23 +223,54 @@ export const useComposerEditor = (
     const surface = surfaceRef.current
     const editor = input.current
     if (editor) {
-      expandedScroll.current = editor.scrollTop
+      expandedScroll.current = rememberScroll(editor)
     }
     const height = surface?.offsetHeight ?? 0
-    if (!surface || !canAnimate() || height <= compactHeight.current) {
+    const slot = slotRef.current
+    const mirror = mirrorRef.current
+    const wrapper = textareaWrapperRef.current
+    if (!surface || !slot || !mirror || !wrapper) {
       finish()
       return
     }
     closing.current = true
     stopMotion.current?.()
+    if (editor) {
+      const spare = Math.max(0, wrapper.clientHeight - editor.offsetHeight)
+      surface.style.setProperty('--editor-tail-space', spare + 'px')
+    }
+    // A draft can shrink, gain attachments or rotate while open. Measure its
+    // actual compact layout before the next paint, preserving the same IME owner.
+    wrapper.style.transition = 'none'
+    const expanded = slot.getAttribute('data-expanded') ?? ''
+    slot.removeAttribute('data-expanded')
+    surface.style.removeProperty('height')
+    const textHeight = mirror.clientHeight
+    const fits = mirror.scrollHeight <= textHeight + 1
+    // The compact IME shows just two lines. Its expand and send actions stack
+    // vertically only after React replaces the collapse action.
+    wrapper.style.height = Math.max(textHeight, fits ? 0 : 2 * ACTION_HEIGHT) + 'px'
+    const target = surface.offsetHeight
+    slot.setAttribute('data-expanded', expanded)
+    if (!canAnimate() || height <= target + 1) {
+      finish()
+      return
+    }
     stopMotion.current = moveSurface(
       surface,
       height,
-      compactHeight.current + 'px',
-      160,
-      'cubic-bezier(.4,0,.24,1)',
+      target + 'px',
+      FOLD_MS,
+      FOLD_EASING,
       finish
     )
+    // A short draft must move beside the buttons before the second grid row disappears.
+    slot.style.setProperty('--editor-fold', `${FOLD_MS}ms ${FOLD_EASING}`)
+    slot.style.setProperty('--editor-compact-height', target + 'px')
+    if (fits) {
+      wrapper.style.removeProperty('transition')
+      slot.dataset.editorInline = textHeight < ACTION_HEIGHT ? 'single' : 'multi'
+    }
   }, [finish, input, open])
   const isTop = useModalStack(collapse, open)
   useDialogFocus(surfaceRef, isTop, open)
@@ -198,14 +309,26 @@ export const useComposerEditor = (
     const slot = slotRef.current
     const surface = surfaceRef.current
     const boundary = boundaryRef.current
+    const editor = input.current
+    const mirror = mirrorRef.current
+    if (!open && editor && mirror && compactScroll.current && expandedScroll.current) {
+      restoreScroll(editor, mirror, compactScroll.current)
+      compactScroll.current = undefined
+    }
     if (!open || !slot || !surface || !boundary) {
       return
     }
     boundary.setAttribute('data-composer-expanded', '')
     measureRoom(slot, boundary)
-    const editor = input.current
     if (editor) {
-      editor.scrollTop = expandedScroll.current ?? compactScroll.current
+      // Calculate the unused space below the final complete line only once.
+      // Rounding on every frame used to bounce the caret by a full line.
+      surface.style.removeProperty('height')
+      const wrapper = textareaWrapperRef.current
+      if (wrapper) {
+        const tailSpace = Math.max(0, wrapper.clientHeight - editor.offsetHeight)
+        surface.style.setProperty('--editor-tail-space', tailSpace + 'px')
+      }
     }
     if (canAnimate()) {
       stopMotion.current = moveSurface(
@@ -217,10 +340,20 @@ export const useComposerEditor = (
         () => {
           stopMotion.current = undefined
           surface.style.removeProperty('height')
+          surface.style.removeProperty('--editor-tail-space')
         }
       )
     } else {
       surface.style.removeProperty('height')
+      surface.style.removeProperty('--editor-tail-space')
+    }
+    if (editor && mirror) {
+      if (expandedScroll.current) {
+        restoreScroll(editor, mirror, expandedScroll.current)
+        expandedScroll.current = undefined
+      } else {
+        editor.scrollTop = compactScroll.current?.top ?? 0
+      }
     }
     const observer = new ResizeObserver((entries) => {
       if (entries.some(({ target }) => target === boundary)) {
@@ -239,21 +372,23 @@ export const useComposerEditor = (
       stopMotion.current?.()
       stopMotion.current = undefined
       surface.style.removeProperty('height')
+      surface.style.removeProperty('--editor-tail-space')
       closing.current = false
       boundary.removeAttribute('data-composer-expanded')
       slot.style.removeProperty('--editor-room')
       slot.style.removeProperty('--editor-compact-height')
-      if (editor?.isConnected) {
-        editor.scrollTop = compactScroll.current
-      }
+      slot.style.removeProperty('--editor-fold')
+      delete slot.dataset.editorInline
     }
   }, [input, open, updateScrollbar])
   useLayoutEffect(updateScrollbar, [open, text, updateScrollbar])
   useLayoutEffect(() => {
-    // A fresh draft has no meaningful offset from the last expanded editor.
-    if (!text) {
-      compactScroll.current = 0
-      expandedScroll.current = undefined
+    // Invalidate the offset even if a replacement leaves the caret at the same index.
+    if (compactScroll.current) {
+      compactScroll.current.edited = true
+    }
+    if (expandedScroll.current) {
+      expandedScroll.current.edited = true
     }
   }, [text])
   return {
@@ -261,6 +396,7 @@ export const useComposerEditor = (
     surfaceRef,
     textareaWrapperRef,
     mirrorRef,
+    mirrorText,
     scrollbarRef,
     open,
     overflow,

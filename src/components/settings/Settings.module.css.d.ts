@@ -1,4 +1,7 @@
 declare const styles: {
+  readonly aboutLink: string
+  readonly updateCheck: string
+  readonly directoryRow: string
   readonly sectionHeading: string
   readonly rowHeadline: string
   readonly rowStrong: string

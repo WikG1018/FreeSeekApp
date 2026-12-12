@@ -6,6 +6,8 @@ import android.os.SystemClock;
 import android.webkit.WebView;
 import androidx.core.view.ViewCompat;
 import com.getcapacitor.JSObject;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 
 /** Detects an attached WebView whose foreground document or visual state never becomes ready. */
@@ -19,8 +21,7 @@ final class WebViewHealth {
         "return [innerWidth,innerHeight,v?Math.round(v.height):innerHeight,painted(frame),painted(guard)];})()";
     private final MainActivity activity;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private int generation;
-    private JSObject evidence;
+    private Check current;
 
     WebViewHealth(MainActivity activity) {
         this.activity = activity;
@@ -29,94 +30,128 @@ final class WebViewHealth {
     void foreground(WebView web, boolean first) {
         stop();
         if (web == null) return;
-        int probe = generation;
         long started = SystemClock.elapsedRealtime();
-        evidence = new JSObject().put("phase", first ? "startup" : "resume")
+        JSObject evidence = new JSObject().put("phase", first ? "startup" : "resume")
             .put("webviewWidth", web.getWidth()).put("webviewHeight", web.getHeight());
-        main.postDelayed(() -> {
-            if (probe != generation) return;
-            // 超时后再宽限一次：从通知冷启动、WebView 首帧慢时先不要打断，
-            // 只有确认页面确实没有可渲染内容时才提示恢复。
-            inspect(web, probe, started, true, true);
-        }, DEADLINE_MS);
-        main.postDelayed(() -> inspect(web, probe, started, false), first ? 850 : 300);
-    }
-
-    private void inspect(WebView web, int probe, long started, boolean retried) {
-        inspect(web, probe, started, retried, false);
-    }
-
-    private void inspect(WebView web, int probe, long started, boolean retried, boolean lastChance) {
-        if (probe != generation) return;
-        if (!web.isAttachedToWindow() || !web.isShown() || web.getWidth() <= 1 || web.getHeight() <= 1) {
-            // 最后一次机会仍不可见：说明 WebView 本身没起来，
-            // 直接提示恢复，否则用户会卡在没有反馈的白屏上。
-            if (lastChance) {
-                JSObject report = evidence.put("reason", "webview-not-shown")
-                    .put("elapsedMs", SystemClock.elapsedRealtime() - started);
-                stop();
-                activity.showStartupRecovery(report);
-                return;
+        current = new Check(main::postDelayed, (check, attempt) -> inspect(web, evidence, check, attempt), reason -> {
+            stop();
+            evidence.put("elapsedMs", SystemClock.elapsedRealtime() - started);
+            if (reason == null) {
+                DiagnosticsLog.record(activity, "app", "webview.foreground-ready", evidence);
+            } else {
+                activity.showStartupRecovery(evidence.put("reason", reason));
             }
-            retry(web, probe, started, retried);
+        });
+        current.start(first);
+    }
+
+    private void inspect(WebView web, JSObject evidence, Check check, Attempt attempt) {
+        if (!web.isAttachedToWindow() || !web.isShown() || web.getWidth() <= 1 || web.getHeight() <= 1) {
+            check.result(attempt, "webview-not-shown");
             return;
         }
         ViewCompat.requestApplyInsets(activity.getWindow().getDecorView());
         web.requestLayout();
         web.invalidate();
-        web.evaluateJavascript(
-            "window.dispatchEvent(new Event('freeseek:native-foreground'));" + PROBE,
-            value -> {
-                if (probe != generation) return;
+        try {
+            web.evaluateJavascript("window.dispatchEvent(new Event('freeseek:native-foreground'));" + PROBE, value -> {
+                if (!check.pending(attempt)) return;
+                JSONArray frame;
                 try {
-                    JSONArray frame = new JSONArray(value);
-                    evidence.put("viewportWidth", frame.optInt(0))
-                        .put("viewportHeight", frame.optInt(1))
-                        .put("visualViewportHeight", frame.optInt(2))
-                        .put("appVisible", frame.optBoolean(3))
-                        .put("guardVisible", frame.optBoolean(4));
-                    if (frame.optInt(0) > 1 && frame.optInt(1) > 1 &&
-                        (frame.optBoolean(3) || frame.optBoolean(4))) {
-                        web.postVisualStateCallback(probe, new WebView.VisualStateCallback() {
-                            @Override
-                            public void onComplete(long requestId) {
-                                if (probe != generation) return;
-                                DiagnosticsLog.record(activity, "app", "webview.foreground-ready", evidence
-                                    .put("elapsedMs", SystemClock.elapsedRealtime() - started));
-                                stop();
-                            }
-                        });
-                        web.invalidate();
-                        return;
-                    }
+                    frame = new JSONArray(value);
                 } catch (Exception ignored) {
-                    // The page context is still starting or failed before returning a layout.
-                }
-                if (lastChance) {
-                    JSObject report = evidence.put("reason", "foreground-timeout")
-                        .put("elapsedMs", SystemClock.elapsedRealtime() - started);
-                    stop();
-                    activity.showStartupRecovery(report);
+                    check.result(attempt, "webview-invalid-layout");
                     return;
                 }
-                retry(web, probe, started, retried);
+                evidence.put("viewportWidth", frame.optInt(0))
+                    .put("viewportHeight", frame.optInt(1))
+                    .put("visualViewportHeight", frame.optInt(2))
+                    .put("appVisible", frame.optBoolean(3))
+                    .put("guardVisible", frame.optBoolean(4));
+                if (frame.optInt(0) <= 1 || frame.optInt(1) <= 1 ||
+                    !(frame.optBoolean(3) || frame.optBoolean(4))) {
+                    check.result(attempt, "webview-no-content");
+                    return;
+                }
+                check.awaitPaint();
+                try {
+                    web.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                        @Override public void onComplete(long requestId) {
+                            check.result(attempt, null);
+                        }
+                    });
+                    web.invalidate();
+                } catch (IllegalStateException detached) {
+                    check.result(attempt, "webview-visual-failed");
+                }
             });
-    }
-
-    private void retry(WebView web, int probe, long started, boolean retried) {
-        if (!retried) {
-            main.postDelayed(() -> inspect(web, probe, started, true), 2200);
-            return;
+        } catch (IllegalStateException detached) {
+            check.result(attempt, "webview-js-failed");
         }
-        // 已经重试过仍不可渲染：给出恢复提示，不要静默卡住。
-        JSObject report = evidence.put("reason", "webview-unavailable")
-            .put("elapsedMs", SystemClock.elapsedRealtime() - started);
-        stop();
-        activity.showStartupRecovery(report);
     }
 
     void stop() {
-        generation++;
+        if (current != null) current.cancel();
+        current = null;
         main.removeCallbacksAndMessages(null);
+    }
+
+    enum Attempt { FIRST, RETRY, FINAL }
+
+    /** One foreground visit. WebView callbacks can outlive both their attempt and the Activity's visit. */
+    static final class Check {
+        interface Timer { void post(Runnable action, long delayMs); }
+        private final Timer timer;
+        private final BiConsumer<Check, Attempt> inspect;
+        private final Consumer<String> finish;
+        private Attempt active;
+        private boolean cancelled;
+        private String timeoutReason = "webview-js-timeout";
+
+        Check(Timer timer, BiConsumer<Check, Attempt> inspect, Consumer<String> finish) {
+            this.timer = timer;
+            this.inspect = inspect;
+            this.finish = finish;
+        }
+
+        void start(boolean first) {
+            timer.post(() -> begin(Attempt.FIRST), first ? 850 : 300);
+            timer.post(() -> begin(Attempt.FINAL), DEADLINE_MS);
+        }
+
+        private void begin(Attempt attempt) {
+            if (cancelled || active == Attempt.FINAL) return;
+            active = attempt;
+            if (attempt == Attempt.FINAL) {
+                // A hung renderer can drop either callback. The UI thread must own the timeout.
+                timeoutReason = "webview-js-timeout";
+                timer.post(() -> result(Attempt.FINAL, timeoutReason), 1500);
+            }
+            inspect.accept(this, attempt);
+        }
+
+        boolean pending(Attempt attempt) {
+            return !cancelled && active == attempt;
+        }
+
+        void awaitPaint() {
+            timeoutReason = "webview-visual-timeout";
+        }
+
+        void result(Attempt attempt, String reason) {
+            if (!pending(attempt)) return;
+            if (reason == null || attempt == Attempt.FINAL) {
+                cancel();
+                finish.accept(reason);
+                return;
+            }
+            // An empty early sample does not end the grace period.
+            active = null;
+            if (attempt == Attempt.FIRST) timer.post(() -> begin(Attempt.RETRY), 2200);
+        }
+
+        void cancel() {
+            cancelled = true;
+        }
     }
 }

@@ -70,6 +70,7 @@ export const useComposerToolbarLayout = (ref: RefObject<HTMLDivElement>, content
       last.current = frame
       if (
         !motion ||
+        document.hidden ||
         !previous ||
         previous.width !== frame.width ||
         typeof row.animate !== 'function' ||
@@ -141,6 +142,10 @@ export const useComposerToolbarLayout = (ref: RefObject<HTMLDivElement>, content
     return () => {
       active = false
       observer.disconnect()
+      const model = last.current?.controls.get('model')
+      if (model && (widthMotion?.pending || widthMotion?.playState === 'running')) {
+        model.layoutWidth = model.element.offsetWidth
+      }
       cancel()
     }
   }, [ref, contentKey])

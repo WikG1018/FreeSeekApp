@@ -130,6 +130,8 @@ export const streamIdle = {
   longTimeoutMs: 300_000,
   progressTimeoutMs: 300_000,
   finishGraceMs: 5_000,
+  reconnectGraceMs: 8_000,
+  reconnectWaitMs: 30_000,
 }
 
 export const chatIdleTimeout = (extended: boolean) =>
@@ -139,6 +141,8 @@ export const chatIdleTimeout = (extended: boolean) =>
 export class ChatStreamProgress {
   private deadline = performance.now() + streamIdle.progressTimeoutMs
   private finishing = false
+
+  constructor(readonly recoverAfterOffline = false) {}
 
   get waitingForUsage() {
     return this.finishing
@@ -199,6 +203,42 @@ export async function* readServerSentEvents(
   let finished = false
   let receivedBytes = 0
   let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let rejectRead: ((error: StreamReadError) => void) | undefined
+  let offline = typeof navigator !== 'undefined' && navigator.onLine === false
+  let waitingAfterReconnect = false
+  const watchConnection = progress?.recoverAfterOffline && typeof window !== 'undefined'
+  const clearReconnect = () => {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+  }
+  const onOffline = () => {
+    offline = true
+    waitingAfterReconnect = false
+    clearReconnect()
+  }
+  const watchRecoveredRead = () => {
+    if (!waitingAfterReconnect || !rejectRead || reconnectTimer !== undefined || progress?.waitingForUsage) {
+      return
+    }
+    reconnectTimer = setTimeout(() => {
+      const error = new StreamReadError(receivedBytes)
+      rejectRead?.(error)
+      void reader.cancel(error).catch(() => {})
+    }, streamIdle.reconnectGraceMs)
+  }
+  const onOnline = () => {
+    if (!offline) {
+      return
+    }
+    offline = false
+    waitingAfterReconnect = true
+    watchRecoveredRead()
+  }
+  if (watchConnection) {
+    window.addEventListener('offline', onOffline)
+    window.addEventListener('online', onOnline)
+  }
   const clearIdle = () => {
     if (idleTimer !== undefined) {
       clearTimeout(idleTimer)
@@ -214,6 +254,8 @@ export async function* readServerSentEvents(
       const progressWait = progress?.remainingMs ?? Infinity
       const wait = Math.min(byteWait, progressWait)
       const chunk = await new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
+        rejectRead = reject
+        watchRecoveredRead()
         if (wait < Infinity) {
           idleTimer = setTimeout(() => {
             if (progress?.waitingForUsage) {
@@ -235,6 +277,7 @@ export async function* readServerSentEvents(
           (cause: unknown) => reject(signal?.aborted ? abortReason(signal) : new StreamReadError(receivedBytes, cause))
         )
       })
+      rejectRead = undefined
       clearIdle()
       if (chunk.done) {
         if (signal?.aborted) {
@@ -248,6 +291,10 @@ export async function* readServerSentEvents(
       if (signal?.aborted) {
         throw abortReason(signal)
       }
+      if (waitingAfterReconnect && chunk.value?.byteLength) {
+        waitingAfterReconnect = false
+        clearReconnect()
+      }
       receivedBytes += chunk.value?.byteLength ?? 0
       yield* decoder.push(textDecoder.decode(chunk.value, { stream: true }))
     }
@@ -258,6 +305,11 @@ export async function* readServerSentEvents(
     throw error
   } finally {
     clearIdle()
+    clearReconnect()
+    if (watchConnection) {
+      window.removeEventListener('offline', onOffline)
+      window.removeEventListener('online', onOnline)
+    }
     signal?.removeEventListener('abort', onAbort)
     if (!finished) {
       reader.cancel().catch(() => {})

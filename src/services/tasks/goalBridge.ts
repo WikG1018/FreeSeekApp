@@ -93,7 +93,7 @@ const Native = registerPlugin<
     forgetNotices(options: { sessionId: string } | { all: true }): Promise<void>
     noticeStatus(): Promise<NoticeStatus>
     noticeSettings(): Promise<NoticeStatus>
-    requestNotices(): Promise<NoticeStatus>
+    requestNotices(): Promise<NoticeStatus | { deferred: true }>
     setLiveProgress(options: { enabled: boolean }): Promise<NoticeStatus>
     pauseForAccessChange(): Promise<void>
   }

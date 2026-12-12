@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The pre-26 drawable inflater needs a fixed inset. The splash icon area is 288dp. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="53dp">
+    <bitmap
+        android:src="@mipmap/ic_classic_foreground"
+        android:gravity="fill"
+        android:tint="@color/freeseek_launch_ink" />
+</inset>

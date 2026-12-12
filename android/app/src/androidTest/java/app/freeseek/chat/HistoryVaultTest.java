@@ -3,6 +3,7 @@ package app.freeseek.chat;
 import static org.junit.Assert.*;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -225,6 +226,36 @@ public class HistoryVaultTest {
         assertTrue(store.list(true, 2, null, 4).items.isEmpty());
         assertEquals(0, store.status().originals);
         assertNull(store.status().pendingId);
+        assertTrue(cleanupErrors.isEmpty());
+    }
+
+    @Test public void reusesOriginalRowsOnMergeAndStagesThemOnReplacement() throws Exception {
+        byte[] bytes = new byte[]{7, 8, 9};
+        String first = store.begin("merge", 0L, this);
+        String digest = addOriginal(first, "photo", "photo-r1", bytes);
+        addSession(first, "chat", "chat-r1", ids("photo"), NONE);
+        store.commit(first);
+
+        String merge = store.begin("merge", 1L, this);
+        assertFalse(store.putOriginal(merge, "photo", bytes.length, BINARY, "photo-r1", null, digest, true));
+        addSession(merge, "chat", "chat-r2", ids("photo"), NONE);
+        try (SQLiteDatabase catalog = SQLiteDatabase.openDatabase(new File(root, "history.sqlite").getAbsolutePath(),
+            null, SQLiteDatabase.OPEN_READONLY);
+             Cursor staged = catalog.rawQuery("SELECT COUNT(*) FROM pending_originals", null)) {
+            assertTrue(staged.moveToFirst());
+            assertEquals(0, staged.getInt(0));
+        }
+        store.prepare(merge);
+        restart();
+        assertEquals(1, store.commit(merge).originals);
+
+        String replace = store.begin("replace", 2L, this);
+        assertFalse(store.putOriginal(replace, "photo", bytes.length, BINARY, "photo-r1", null, digest, true));
+        addSession(replace, "replacement", "replacement-r1", ids("photo"), NONE);
+        assertEquals(1, store.commit(replace).originals);
+        File restored = new File(sandbox, "reused-original");
+        store.restoreOriginal(3, "photo", restored);
+        assertArrayEquals(bytes, readBytes(restored));
         assertTrue(cleanupErrors.isEmpty());
     }
 

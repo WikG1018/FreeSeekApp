@@ -1,5 +1,5 @@
 import { describeKnownApiError } from './knownErrors.js'
-import { ApiError, retryAfterDelay } from './errorTypes.js'
+import { ApiError, ReplyConnectionLost, retryAfterDelay } from './errorTypes.js'
 import { isRetryableApiError } from './errors.js'
 import {
   ChatStreamProgress,
@@ -728,6 +728,7 @@ export async function* streamProviderMessage(
     managedTools,
     task,
     retryInitialRequest,
+    recoverAfterOffline,
     requireComplete,
     streamOverride,
   }: RequestContext & {
@@ -736,6 +737,7 @@ export async function* streamProviderMessage(
     managedTools?: boolean
     task?: TaskToolset
     retryInitialRequest?: boolean
+    recoverAfterOffline?: boolean
     requireComplete?: boolean
     /** Summary-only compatibility request for a gateway without a verified SSE ending. */
     streamOverride?: false
@@ -821,6 +823,7 @@ export async function* streamProviderMessage(
     yield* streamProviderRound(profile, model, body, signal, context, undefined, {
       retryInitialRequest: canRetry,
       requireComplete,
+      recoverAfterOffline,
     })
     return
   }
@@ -846,7 +849,11 @@ export async function* streamProviderMessage(
       signal,
       { ...context, requestId },
       collector,
-      { showToolInput: Boolean(task), retryInitialRequest: Boolean(!task && requestId && retryInitialRequest) }
+      {
+        showToolInput: Boolean(task),
+        retryInitialRequest: Boolean(!task && requestId && retryInitialRequest),
+        recoverAfterOffline,
+      }
     )
   }
   if (task) {
@@ -864,10 +871,11 @@ async function* streamProviderRound(
   signal: AbortSignal,
   { requestId = createId(), sessionId, operationId, extendedStreamIdle = false }: RequestContext,
   collector?: SearchTurnCollector,
-  { showToolInput, retryInitialRequest, requireComplete }: {
+  { showToolInput, retryInitialRequest, requireComplete, recoverAfterOffline }: {
     showToolInput?: boolean
     retryInitialRequest?: boolean
     requireComplete?: boolean
+    recoverAfterOffline?: boolean
   } = {}
 ): AsyncGenerator<MessageStreamEvent, ReturnType<SearchTurnCollector['finish']>> {
   const url = providerEndpoint(profile, 'chat', model, profile.stream)
@@ -893,7 +901,7 @@ async function* streamProviderRound(
     emittedText = false,
     reason: StopReason = 'end_turn',
     usage: MessageUsage | undefined
-  const progress = new ChatStreamProgress()
+  const progress = new ChatStreamProgress(recoverAfterOffline)
   let receivedToolInput = false
   let stopFailure: ApiError | undefined
   let knownStop = false
@@ -1261,7 +1269,9 @@ async function* streamProviderRound(
       if (timedOut) {
         throw new ApiError('network', { key: 'streamProgressTimeout' })
       }
-      throw nativeError ?? new ApiError('network', { key: 'streamConnectionLost' })
+      throw nativeError && nativeError.localMessage?.key !== 'streamConnectionLost'
+        ? nativeError
+        : new ReplyConnectionLost(progress.waitingForUsage || terminalSeen)
     }
     if (error instanceof StreamIdleTimeoutError) {
       const stalled = error.waitingFor === 'progress'

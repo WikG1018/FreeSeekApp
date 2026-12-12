@@ -1,14 +1,24 @@
 .container {
   display: flex;
+  box-sizing: border-box;
   width: 100%;
+  min-width: 0;
   justify-content: space-between;
   align-items: center;
-  padding: 6px;
+  gap: 6px;
+  padding: 2px 4px;
+  flex-wrap: wrap;
 }
 
 .name {
-  margin-left: 8px;
-  color: var(--dsw-alias-label-primary);
+  flex: 1 1 0%;
+  min-width: 0;
+  margin-left: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--fs-secondary-text);
+  font-weight: 550;
   font-family: var(--ds-font-family-code);
   font-size: 12px;
   line-height: 18px;
@@ -18,7 +28,9 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 28px;
+  min-height: 36px;
+  justify-content: center;
+  white-space: nowrap;
   padding: 0 10px;
   border: none;
   border-radius: 8px;
@@ -29,6 +41,17 @@
   line-height: 20px;
   cursor: pointer;
   user-select: none;
+  transition: color var(--fs-duration-quick) var(--fs-ease-out),
+    background-color var(--fs-duration-quick) var(--fs-ease-out);
+
+  &:focus-visible {
+    outline: 2px solid var(--fs-focus);
+    outline-offset: -2px;
+  }
+  &[data-copied] {
+    color: var(--fs-accent-text);
+    background: var(--fs-accent-wash);
+  }
 
   &:active {
     background-color: var(--dsw-alias-interactive-bg-hover);
@@ -43,5 +66,15 @@
   svg {
     width: 14px;
     height: 14px;
+  }
+}
+
+.container > .button {
+  min-width: 76px;
+  margin-inline-start: auto;
+}
+@media (pointer: coarse) {
+  .button {
+    min-height: 42px;
   }
 }

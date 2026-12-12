@@ -22,6 +22,13 @@
           preference=localStorage.getItem('freeseek:theme-preference');
           savedFont=localStorage.getItem('freeseek:font-family');
           fsTheme=localStorage.getItem('freeseek:fs-theme');
+          if(localStorage.getItem('freeseek:app-icon')==='classic'){
+            root.setAttribute('data-fs-icon','classic');
+            document.querySelector('link[rel="icon"]').setAttribute('href','./startup-classic.png');
+            document.querySelector('link[rel="preload"][as="image"]').setAttribute('href','./startup-classic.png');
+            document.querySelector('link[rel="manifest"]').setAttribute('href','./manifest-classic.webmanifest');
+            document.querySelector('link[rel="apple-touch-icon"]').setAttribute('href','./apple-touch-icon-classic.png');
+          }
         }catch(ignore){}
         if(savedFont==='misans')root.removeAttribute('data-fs-system-font');
         var fs=fsTheme==='dawn'||fsTheme==='dusk'||fsTheme==='firefly'?fsTheme:'classic';
@@ -32,6 +39,10 @@
         root.style.colorScheme=dark?'dark':'light';
         var themeColor=fs==='dusk'?'#2a2226':fs==='firefly'?'#131a17':fs==='dawn'?(dark?'#1f1b18':'#f6f1ea'):(dark?'#151517':'#ffffff');
         document.querySelector('meta[name="theme-color"]').setAttribute('content',themeColor);
+        if(window.freeseekCaption){
+          root.setAttribute('data-fs-window','');
+          window.freeseekCaption.palette(themeColor,dark?'#f3f5fa':'#111827');
+        }
       }());
     </script>
     <style>
@@ -57,7 +68,7 @@
       #fs-startup-hint,#fs-startup-version,#fs-startup-feedback{color:var(--fs-launch-muted)}
       #fs-startup-actions button{background:var(--fs-launch-button-bg);color:var(--fs-launch-button-ink);border-color:var(--fs-launch-line)}
       #fs-startup-actions button:focus{outline-color:var(--fs-launch-button-ink)}
-      :root[data-fs-startup-theme="dark"] .fs-whale-image,:root[data-fs-theme]:not([data-fs-theme="classic"]) .fs-whale-image{filter:url(#fs-whale-brand)}
+      :root[data-fs-icon="classic"][data-fs-startup-theme="dark"] .fs-whale-image,:root[data-fs-icon="classic"][data-fs-theme]:not([data-fs-theme="classic"]) .fs-whale-image{filter:url(#fs-whale-brand)}
       :root[data-fs-startup-home] [data-startup-target]{opacity:0}
       #fs-startup[data-handoff]{pointer-events:none;overflow:hidden}
       #fs-startup[data-handoff]::before{background:rgba(var(--startup-rgb),var(--startup-opacity,1))}
@@ -90,6 +101,7 @@
       (function(){
         var root=document.documentElement,panel=document.getElementById('fs-startup'),state='starting',timer,slowTimer,hardTimer,step='shell',report={phase:'bootstrap',errorName:'Error'};
         var title=document.getElementById('fs-startup-title'),description=document.getElementById('fs-startup-description'),failure=document.getElementById('fs-startup-failure'),mark=document.getElementById('fs-startup-mark'),feedback=document.getElementById('fs-startup-feedback'),exportButton=document.getElementById('fs-startup-export'),slowHint=document.getElementById('fs-startup-hint');
+        if(root.getAttribute('data-fs-icon')==='classic')mark.src='./startup-classic.png';
         var ios=/iPhone|iPad|iPod/.test(navigator.userAgent||'');
         var zh=(navigator.language||'zh').toLowerCase().indexOf('zh')===0;
         try{var saved=localStorage.getItem('freeseek:locale');if(saved){zh=saved==='zh-CN';}}catch(ignore){}
@@ -198,18 +210,12 @@
       /* 网页 App 安装引导：只在 iPhone/iPad 的 Safari、尚未添加到主屏幕时出现一次 */
       #fs-install-hint{position:fixed;left:0;right:0;bottom:0;z-index:2147482000;display:flex;justify-content:center;padding:0 12px calc(12px + env(safe-area-inset-bottom, 0px));pointer-events:none}
       #fs-install-hint[hidden]{display:none}
-      #fs-install-card{pointer-events:auto;box-sizing:border-box;width:100%;max-width:440px;padding:16px 18px;border:1px solid rgba(15, 23, 42, .08);border-radius:18px;background:#fff;color:#111827;font:15px/1.55 system-ui, -apple-system, sans-serif;box-shadow:0 12px 32px rgba(15, 23, 42, .18), 0 2px 8px rgba(15, 23, 42, .12);animation:fs-install-in .24s ease-out}
+      #fs-install-card{pointer-events:auto;box-sizing:border-box;width:100%;max-width:440px;padding:16px 18px;border:1px solid var(--fs-line,var(--fs-launch-line));border-radius:18px;background:var(--fs-settings-surface,rgb(var(--fs-launch-rgb)));color:var(--dsw-alias-label-primary,var(--fs-launch-ink));font:15px/1.55 system-ui, -apple-system, sans-serif;box-shadow:0 12px 32px rgba(15, 23, 42, .18), 0 2px 8px rgba(15, 23, 42, .12);animation:fs-install-in .24s ease-out}
       #fs-install-card h2{margin:0 0 6px;font-size:16px;line-height:1.4;font-weight:650}
-      #fs-install-card p{margin:0;color:#4b5563}
+      #fs-install-card p{margin:0;color:var(--fs-secondary-text,var(--fs-launch-muted))}
       #fs-install-actions{display:flex;justify-content:flex-end;margin-top:10px}
-      #fs-install-dismiss{min-height:40px;padding:8px 14px;border:0;border-radius:12px;background:transparent;color:#254edb;font:inherit;font-weight:600;cursor:pointer}
-      #fs-install-dismiss:focus-visible{outline:2px solid #111827;outline-offset:2px}
-      @media (prefers-color-scheme: dark){
-        #fs-install-card{background:#1c1f27;color:#f3f5fa;border-color:rgba(255, 255, 255, .12)}
-        #fs-install-card p{color:#b5bbc6}
-        #fs-install-dismiss{color:#adc4ff}
-        #fs-install-dismiss:focus-visible{outline-color:#adc4ff}
-      }
+      #fs-install-dismiss{min-height:40px;padding:8px 14px;border:0;border-radius:12px;background:transparent;color:var(--fs-accent-text,var(--fs-launch-button-ink));font:inherit;font-weight:600;cursor:pointer}
+      #fs-install-dismiss:focus-visible{outline:2px solid var(--fs-focus,var(--fs-launch-ink));outline-offset:2px}
       @keyframes fs-install-in{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
     </style>
     <section id="fs-install-hint" role="complementary" aria-labelledby="fs-install-title" hidden>

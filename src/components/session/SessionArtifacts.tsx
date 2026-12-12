@@ -33,6 +33,23 @@ import { ArtifactReader } from './ArtifactReader.js'
 import { useChatMode, useSessionAgent } from './SessionAssistant.js'
 import styles from './SessionArtifacts.module.css'
 
+/** Preserve the revision and extension when the file name is too long for the row. */
+export const ArtifactName = ({ name, heading }: { name: string; heading?: boolean }) => {
+  const ending = /(?:[_ -]v\d+(?:\.\d+){0,2})?\.[a-z0-9]{1,8}$/i.exec(name)
+  const split = ending && ending.index > 0 ? ending.index : name.length
+  return (
+    <strong
+      className={styles.fileName}
+      title={name}
+      tabIndex={heading ? -1 : undefined}
+      data-modal-initial-focus={heading ? '' : undefined}
+    >
+      <span>{name.slice(0, split)}</span>
+      {split < name.length && <span>{name.slice(split)}</span>}
+    </strong>
+  )
+}
+
 export const ArtifactMeta = ({ file }: { file: SessionArtifact }) => {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
@@ -52,7 +69,7 @@ export const ArtifactMeta = ({ file }: { file: SessionArtifact }) => {
           }
     )
   return (
-    <span className={styles.meta}>
+    <span className={styles.meta} data-time={displayTime ? '' : undefined}>
       {file.round && (
         <span className={styles.round}>{t('agentConversationRound', { round: file.round })}</span>
       )}
@@ -117,8 +134,6 @@ export const ArtifactPreview = ({
   const [pending, setPending] = useState<'save' | 'share' | 'open'>()
   const lock = useRef(false)
   const [notice, setNotice] = useState<TranslationMessage & { error?: boolean }>()
-  const ending = /(?:[_ -]v\d+(?:\.\d+){0,2})?\.[a-z0-9]{1,8}$/i.exec(file.name)
-  const suffix = ending && ending.index > 0 ? ending[0] : ''
   const agent = useSessionAgent(sessionId)
   const mode = useChatMode(sessionId)
   const attachmentsAllowed = useSettings((state) => mode !== 'agent' || state.agentTools.attachment)
@@ -133,6 +148,7 @@ export const ArtifactPreview = ({
     const { signal } = controller
     let closeDocument: (() => void) | undefined
     setPreview(undefined)
+    setBlob(undefined)
     setVerifiedOutput(false)
     setReadError(undefined)
     setLoading(true)
@@ -274,27 +290,23 @@ export const ArtifactPreview = ({
             <IconChevronLeftOutline16 />
           </button>
           <div className={styles.detailTitle}>
-            <strong
-              className={styles.fileName}
-              title={file.name}
-              tabIndex={-1}
-              data-modal-initial-focus=""
-            >
-              <span>{file.name.slice(0, file.name.length - suffix.length)}</span>
-              {suffix && <span>{suffix}</span>}
-            </strong>
+            <ArtifactName name={file.name} heading />
             <ArtifactMeta file={file} />
           </div>
-          <button
-            type="button"
-            className={styles.readerBack}
-            aria-label={t('more')}
-            disabled={!!pending || !blob}
-            ref={actions.anchorRef}
-            {...actions.trigger}
-          >
-            <IconEllipsisOutline16 />
-          </button>
+          {blob ? (
+            <button
+              type="button"
+              className={styles.readerBack}
+              aria-label={t('more')}
+              disabled={!!pending}
+              ref={actions.anchorRef}
+              {...actions.trigger}
+            >
+              <IconEllipsisOutline16 />
+            </button>
+          ) : (
+            <span aria-hidden />
+          )}
         </div>
       }
       ariaLabel={t('taskFilePreview', { name: file.name })}
@@ -303,7 +315,7 @@ export const ArtifactPreview = ({
       mainClassName={styles.readerMain}
       dismissible={!pending}
       onClose={back ?? close}
-      footer={
+      footer={blob && (
         <div className={styles.detailFooter}>
           {feedback && (
             <p
@@ -318,19 +330,19 @@ export const ArtifactPreview = ({
             <Button
               size="m"
               variant="outlined"
-              disabled={!blob || !!pending}
+              disabled={!!pending}
               onClick={() => void act('share')}
             >
               <IconShareOutline16 />
               <span>{t('taskFileShare')}</span>
             </Button>
-            <Button size="m" disabled={!blob || !!pending} onClick={() => void act('save')}>
+            <Button size="m" disabled={!!pending} onClick={() => void act('save')}>
               <IconDownloadOutline16 />
               <span>{t('agentArtifactSaveOriginal')}</span>
             </Button>
           </div>
         </div>
-      }
+      )}
     >
       {receipt && (
         <div className={styles.evidenceControl}>
@@ -392,31 +404,34 @@ export const ArtifactPreview = ({
         <ArtifactReader value={preview} fileId={file.id} fileName={file.name} location={location}
           onOpenPage={openPageFromChat ? close : undefined} />
       ) : loading ? (
-        <p className={styles.feedback} role="status">
-          {t('taskFileLoading')}
-        </p>
+        <div className={styles.readerState} role="status">
+          <span className={styles.fileIcon} aria-hidden><IconFileOutline16 /></span>
+          <p>{t('taskFileLoading')}</p>
+        </div>
       ) : (
         readError && (
-          <>
-            <p className={styles.feedback} role="alert" data-error="true">
-              {t(readError)}
-            </p>
-            <Button
-              variant="outlined"
-              onClick={() => {
-                setLoading(true)
-                setReadError(undefined)
-                setRevision((value) => value + 1)
-              }}
-            >
-              {t('retry')}
-            </Button>
-            {blob && (
-              <Button variant="outlined" onClick={() => void act('open')}>
-                {t('readerOpenOriginal')}
+          <div className={styles.readerState}>
+            <span className={styles.fileIcon} aria-hidden><IconFileOutline16 /></span>
+            <p role="alert">{t(readError)}</p>
+            <div className={styles.retryActions}>
+              <Button
+                variant={blob ? 'outlined' : 'primary'}
+                disabled={!!pending}
+                onClick={() => {
+                  setLoading(true)
+                  setReadError(undefined)
+                  setRevision((value) => value + 1)
+                }}
+              >
+                {t('retry')}
               </Button>
-            )}
-          </>
+              {blob && (
+                <Button variant="outlined" disabled={!!pending} onClick={() => void act('open')}>
+                  {t('readerOpenOriginal')}
+                </Button>
+              )}
+            </div>
+          </div>
         )
       )}
     </Modal>
@@ -481,6 +496,7 @@ export const SessionArtifactsButton = ({
       >
         <IconFileOutline16 />
         <span>{t('agentArtifactCount', { count: files.length })}</span>
+        <span aria-hidden className={styles.count}>{files.length}</span>
       </button>
       {panel.open &&
         panel.render(
@@ -537,7 +553,7 @@ export const SessionArtifactsButton = ({
                           <IconFileOutline16 />
                         </span>
                         <span className={styles.fileInfo}>
-                          <strong>{file.name}</strong>
+                          <ArtifactName name={file.name} />
                           <ArtifactMeta file={file} />
                         </span>
                       </button>

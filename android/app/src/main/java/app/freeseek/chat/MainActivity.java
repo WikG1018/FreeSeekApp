@@ -25,6 +25,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         createdAt = SystemClock.elapsedRealtime();
+        if (AppIcons.classic(this)) setTheme(R.style.AppTheme_ClassicLaunch);
         SplashScreen splash = SplashScreen.installSplashScreen(this);
         DiagnosticsLog.installCrashHandler(getApplicationContext());
         DiagnosticsLog.record(this, "app", "activity.created",
@@ -41,6 +42,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(HistoryVaultPlugin.class);
         registerPlugin(DiagnosticsPlugin.class);
         registerPlugin(CustomHttpPlugin.class);
+        registerPlugin(SyncTransportPlugin.class);
         registerPlugin(PublicWebPlugin.class);
         registerPlugin(AgentGoalsPlugin.class);
         registerPlugin(DeviceRuntimePlugin.class);
@@ -51,6 +53,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(WorkspaceFilesPlugin.class);
         // 插件先登记，super 创建 Bridge 后再安装观察器；无 WebView 时保留框架降级页。
         super.onCreate(savedInstanceState);
+        AppIcons.updateRecents(this);
         var bridge = getBridge();
         boolean hasWebView = bridge != null && bridge.getWebView() != null;
         JSObject ready = new JSObject().put("bridgeAvailable", bridge != null)

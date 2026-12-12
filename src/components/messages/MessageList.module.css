@@ -27,8 +27,18 @@
   cursor: pointer;
   box-shadow: var(--fs-floating-shadow);
   transition:
+    opacity var(--fs-duration-quick) var(--fs-ease-out),
+    visibility 0s,
     background-color var(--fs-duration-fast) var(--fs-ease-out),
-    transform var(--fs-duration-fast) var(--fs-ease-out);
+    transform var(--fs-duration-base) var(--fs-ease-out);
+
+  &:disabled {
+    visibility: hidden;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(-50%, 5px) scale(.94);
+    transition-delay: 0s, var(--fs-duration-quick), 0s, 0s;
+  }
 
   &:hover {
     background: var(--dsw-alias-interactive-bg-hover);
@@ -36,6 +46,14 @@
 
   &:active {
     transform: translateX(-50%) scale(0.95);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toBottom,
+  .toBottom:disabled {
+    transform: translateX(-50%);
+    transition: none;
   }
 }
 
@@ -96,7 +114,7 @@
   margin: 0 auto;
   /* 顶部悬浮栏与底部输入栏均为覆盖层，内容可滚到栏边并从栏底穿过 */
   padding-top: var(--message-list-top-inset, 0px);
-  padding-bottom: calc(var(--composer-inset, 150px) + var(--reply-reading-space, 0px));
+  padding-bottom: var(--composer-inset, 150px);
 }
 .loadEarlier,
 .loadLater {

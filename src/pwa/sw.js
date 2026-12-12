@@ -6,7 +6,14 @@ const prefix = 'freeseek-shell-v2:' + scope.href + '|'
 const cacheName = prefix + BUILD
 const shell = scope.href
 const previewPage = scope.pathname + 'static/artifact-preview.html'
-const icons = ['./manifest.webmanifest', './startup-mark.png', './icons/icon-192.png', './static/artifact-preview.html']
+const icons = [
+  './static/artifact-preview.html',
+  ...['', '-classic'].flatMap((suffix) => [
+    './manifest' + suffix + '.webmanifest', suffix ? './startup-classic.png' : './startup-mark.png',
+    './apple-touch-icon' + suffix + '.png', './icons/icon-192' + suffix + '.png',
+    './icons/icon-512' + suffix + '.png', './icons/icon-maskable-512' + suffix + '.png',
+  ]),
+]
 const optional = new Set(icons.map((path) => new URL(path, scope).pathname))
 const assetPath = scope.pathname + 'static/'
 const staticAsset = /\.(?:js|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|wasm|mjs|json)$/

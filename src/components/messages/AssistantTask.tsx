@@ -24,6 +24,7 @@ import {
 import type { TaskArtifact, TaskProgress, TaskStep } from '../../services/tasks/tools.js'
 import type { SessionArtifact } from '../../services/tasks/sessionArtifacts.js'
 import { Button } from '../base/Button.js'
+import { useDisclosureMotion } from './useDisclosureMotion.js'
 import {
   IconCheckOutline16,
   IconChevronDownOutline14,
@@ -34,7 +35,7 @@ import {
   IconWarningOutline16,
 } from '../base/icons.js'
 import { useOptionPanel } from '../base/OptionPanel.js'
-import { ArtifactMeta, ArtifactPreview } from '../session/SessionArtifacts.js'
+import { ArtifactMeta, ArtifactName, ArtifactPreview } from '../session/SessionArtifacts.js'
 import { TaskBrowserViewer } from './TaskBrowserViewer.js'
 import { TaskReminder } from './TaskReminder.js'
 import { openWorkspacePreview, workspaceDeviceFiles } from '../../services/tasks/workspacePlatform.js'
@@ -552,7 +553,9 @@ export const AgentProcessAction = ({
   children?: ReactNode
 }) => {
   const t = useTranslate()
-  const [open, setOpen] = useState(false)
+  const [openFor, setOpenFor] = useState<string>()
+  const actionId = step?.id ?? phase
+  const open = openFor === actionId
   const [source, setSource] = useState<string>()
   const id = useId()
   let caption = t(phase)
@@ -591,7 +594,7 @@ export const AgentProcessAction = ({
           type="button"
           aria-expanded={open}
           aria-controls={open ? id : undefined}
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => setOpenFor(open ? undefined : actionId)}
         >
           {content}
         </button>
@@ -1065,7 +1068,7 @@ const OutputFile = ({
             {/\.html?$/i.test(file.name) ? <IconBrowseOutline16 /> : <IconFileOutline16 />}
           </span>
           <span className={styles.fileDetails}>
-            <strong>{file.name}</strong>
+            <ArtifactName name={file.name} />
             {pageState === 'opening' ? <small role="status">{t('agentOpeningPage')}</small> : <ArtifactMeta file={artifact} />}
           </span>
         </button>
@@ -1119,25 +1122,37 @@ export const AgentOutputs = ({
   const [expanded, setExpanded] = useState(false)
   const id = useId()
   const files = task.artifacts
-  if (files.length === 0) { return null }
   const grouped = files.length > 3
+  const disclosure = useDisclosureMotion(expanded, !grouped)
+  if (files.length === 0) { return null }
+  const output = (file: TaskArtifact) => (
+    <OutputFile file={file} createdAt={createdAt} sessionId={sessionId} round={round} key={file.id} />
+  )
   return (
-    <div className={styles.outputs} id={id}>
-      {(grouped && !expanded ? files.slice(0, 2) : files).map((file) => (
-        <OutputFile
-          file={file}
-          createdAt={createdAt}
-          sessionId={sessionId}
-          round={round}
-          key={file.id}
-        />
-      ))}
+    <div className={styles.outputs}>
+      {(grouped ? files.slice(0, 2) : files).map(output)}
       {grouped && (
-        <button type="button" className={styles.more} aria-expanded={expanded} aria-controls={id}
-          onClick={() => setExpanded(value => !value)}>
-          <IconChevronDownOutline14 />
-          {t(expanded ? 'agentFoldOutputs' : 'agentMoreOutputs', { count: files.length - 2 })}
-        </button>
+        <div className={styles.outputGroup}>
+          <button
+            type="button"
+            className={styles.more}
+            data-reading-toggle=""
+            aria-expanded={expanded}
+            aria-controls={id}
+            onClick={() => {
+              disclosure.prepareToggle(true)
+              setExpanded(value => !value)
+            }}
+          >
+            <IconChevronDownOutline14 />
+            {t(expanded ? 'agentFoldOutputs' : 'agentMoreOutputs', { count: files.length - 2 })}
+          </button>
+          <div ref={disclosure.panel} id={id} aria-hidden={!expanded}>
+            {(expanded || disclosure.leaving) && (
+              <div className={styles.outputs}>{files.slice(2).map(output)}</div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   )

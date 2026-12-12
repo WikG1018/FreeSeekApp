@@ -398,8 +398,13 @@ public class WorkspaceFilesPlugin extends Plugin {
         }
         Handler main = new Handler(Looper.getMainLooper());
         AtomicBoolean settled = new AtomicBoolean();
+        long started = android.os.SystemClock.elapsedRealtime();
         Runnable timeout = () -> {
-            if (settled.compareAndSet(false, true)) call.resolve(new JSObject().put("status", "unavailable"));
+            if (!settled.compareAndSet(false, true)) return;
+            DiagnosticsLog.record(getContext(), "chat", "task.html.checked", new JSObject()
+                .put("status", "unavailable").put("stage", "service")
+                .put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started));
+            call.resolve(new JSObject().put("status", "unavailable"));
         };
         android.os.ResultReceiver reply = new android.os.ResultReceiver(main) {
             @Override protected void onReceiveResult(int code, android.os.Bundle data) {
@@ -410,12 +415,14 @@ public class WorkspaceFilesPlugin extends Plugin {
                 JSObject facts = new JSObject().put("motion", (bits & 1) != 0)
                     .put("paused", (bits & 2) != 0).put("resumed", (bits & 4) != 0);
                 DiagnosticsLog.record(getContext(), "chat", "task.html.checked",
-                    new JSObject().put("status", status).put("observed", bits));
+                    new JSObject().put("status", status).put("observed", bits)
+                        .put("stage", data.getString("stage", "busy"))
+                        .put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started));
                 call.resolve(new JSObject().put("status", status).put("detail", data.getString("detail", "")).put("observed", facts));
             }
         };
         try {
-            main.postDelayed(timeout, 7500);
+            main.postDelayed(timeout, HtmlCheckService.REQUEST_MS);
             getContext().startService(new Intent(getContext(), HtmlCheckService.class)
                 .putExtra("reply", reply).putExtra("html", html)
                 .putExtra("inspectMotion", Boolean.TRUE.equals(call.getBoolean("inspectMotion", false))));
@@ -463,6 +470,8 @@ public class WorkspaceFilesPlugin extends Plugin {
                 view.putExtra("loading", call.getString("loading", "Loading"));
                 view.putExtra("failed", call.getString("failed", "Could not load preview"));
                 view.putExtra("dark", Boolean.TRUE.equals(call.getBoolean("dark")));
+                view.putExtra("background", call.getString("background"));
+                view.putExtra("foreground", call.getString("foreground"));
                 // Keep writes to the diagnostic log in the main process.
                 view.putExtra("feedback", new android.os.ResultReceiver(new Handler(Looper.getMainLooper())) {
                     @Override protected void onReceiveResult(int outcome, android.os.Bundle data) {

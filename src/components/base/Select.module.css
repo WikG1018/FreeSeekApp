@@ -87,11 +87,17 @@
 .trigger.settingRow {
   box-sizing: border-box;
   min-height: 54px;
-  padding: 10px 14px;
+  padding: 11px 15px;
+  font-size: 15px;
+  line-height: 1.45;
   gap: 8px;
   border: 0;
   border-radius: 0;
   background: transparent;
+}
+.trigger.settingRow > svg {
+  width: 12px;
+  margin-left: 2px;
 }
 .trigger.settingRow[aria-expanded='true'] {
   color: var(--fs-accent-text);
@@ -132,6 +138,7 @@
 }
 .settingValue {
   max-width: 54%;
+  font-size: 13px;
   text-align: right;
 }
 .swatchedValue {
@@ -139,20 +146,22 @@
   align-items: center;
   gap: 6px;
 }
-@media (max-width: 420px) {
+@media (max-width: 380px) {
   :global([data-settings-page='appearance']) .trigger.settingRow {
-    gap: 6px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 8px;
+    padding-block: 9px;
   }
-  :global([data-settings-page='appearance']) .settingCopy {
-    min-width: min-content;
-  }
-  :global([data-settings-page='appearance']) .settingCopy strong {
-    overflow-wrap: normal;
-  }
-  :global([data-settings-page='appearance']) .trigger .settingValue,
-  :global([data-settings-page='appearance']) .swatchedValue > span {
+  :global([data-settings-page='appearance']) .trigger .settingValue {
+    grid-column: 1;
+    text-align: start;
+    max-width: 100%;
     white-space: normal;
-    line-height: 1.35;
+  }
+  :global([data-settings-page='appearance']) .trigger.settingRow > svg {
+    grid-column: 2;
+    grid-row: 1 / 3;
   }
 }
 .valueWithDetail {
@@ -168,4 +177,31 @@
   font-size: inherit;
   line-height: 1.35;
   white-space: normal;
+}
+.trigger.summary {
+  min-height: 64px;
+  padding: 10px 13px;
+  border-color: var(--fs-line);
+  border-radius: var(--fs-shape-card, 16px);
+}
+.trigger.summary .valueWithDetail {
+  min-width: 0;
+}
+.trigger.summary .valueWithDetail > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 16px;
+  font-weight: 650;
+}
+.trigger.summary .valueWithDetail > small {
+  color: var(--fs-secondary-text);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 400;
+}
+.optionGroup {
+  margin: 0;
+  padding: 8px 10px 3px;
+  color: var(--fs-secondary-text);
+  font-size: 12px;
 }

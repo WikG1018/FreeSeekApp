@@ -157,6 +157,12 @@
 .toolbar[data-dense] .tools {
   gap: 1px;
 }
+.toolbar[data-dense] {
+  --compact-tool-width: clamp(36px, calc(44px / var(--fs-ui-scale, 1)), 44px);
+}
+.toolbar[data-dense] .tool {
+  min-width: var(--compact-tool-width);
+}
 .toolbar[data-dense] .toolFace {
   padding-inline: 3px;
   font-size: 12px;
@@ -176,6 +182,17 @@
 }
 .toolbar[data-compact='icon-search'] [data-toolbar-control='search'] svg {
   margin: 0;
+}
+.toolbar[data-compact='icon-search'] [data-toolbar-control='search'] .toolFace {
+  width: var(--fs-chat-chip-height);
+  height: var(--fs-chat-chip-height);
+  justify-content: center;
+  padding: 0;
+  border-radius: 50%;
+}
+.toolbar[data-compact='icon-search'] .modelTrigger {
+  min-width: 50px;
+  font-size: 12px;
 }
 .toolbar[data-compact='icon-search'] [data-toolbar-control='mode'] .effortChevron {
   margin-left: 1px;
@@ -199,6 +216,16 @@
 }
 .toolbar[data-compact='stack'] {
   flex-wrap: wrap;
+  row-gap: 0;
+}
+.toolbar[data-compact='stack'] .tools {
+  flex-wrap: wrap;
+  max-width: 100%;
+  row-gap: 0;
+}
+.toolbar[data-compact='stack'] .modelTrigger {
+  flex-shrink: 1;
+  min-width: min(76px, 100%);
 }
 .toolbar[data-mode='agent'] .modelTrigger {
   max-width: 132px;
@@ -334,6 +361,7 @@ button:disabled .modelReason {
 
 .surfaceSlot[data-expanded] {
   height: var(--editor-compact-height);
+  transition: height var(--editor-fold, 0s);
 }
 
 .surface {
@@ -473,29 +501,58 @@ button:disabled .modelReason {
 }
 
 .surfaceSlot[data-expanded] .textareaWrapper {
-  grid-row: 1;
+  grid-row: 1 / -1;
   grid-column: 1 / -1;
   align-self: stretch;
   height: auto !important;
   min-height: 0;
-  margin: 0;
+  margin: 10px 0 calc(44px + 7px);
   transition: none;
 }
 
 .surfaceSlot[data-expanded] .textarea {
-  padding: 10px 14px 7px;
+  /* Leave space for complete lines when the cursor sits at the end of a long draft. */
+  height: calc(100% - var(--editor-tail-space, 0px));
+  padding: 0 14px;
   scrollbar-width: none;
+}
+
+@supports (height: round(down, 100%, 1px)) {
+  .surfaceSlot[data-expanded] .textarea {
+    --editor-line-remainder: calc(100% - round(down, 100%, var(--line-height)));
+    height: calc(100% - var(--editor-tail-space, var(--editor-line-remainder)));
+  }
 }
 
 .surfaceSlot[data-expanded] .textarea::-webkit-scrollbar {
   display: none;
 }
 
+/* When the draft now fits, turn the lower toolbar into inline controls as it folds. */
+.surfaceSlot[data-expanded][data-editor-inline] .textareaWrapper {
+  --action: var(--compact-action-width, 44px);
+  margin: var(--inline-gap, 0px) calc(2 * var(--action) + 3px)
+    var(--inline-gap, 0px) calc(var(--action) + 3px);
+  transition: margin var(--editor-fold);
+}
+.surfaceSlot[data-editor-inline='single'] {
+  --inline-gap: calc((44px - var(--line-height)) / 2);
+}
+.surfaceSlot[data-expanded][data-editor-inline] .textarea {
+  height: 100%;
+  padding: 0;
+  transition: padding var(--editor-fold);
+}
+.surfaceSlot[data-editor-inline] .inputRow::after {
+  opacity: 0;
+  transition: opacity var(--editor-fold);
+}
+
 .editorScrollbar {
   position: absolute;
-  top: 10px;
+  top: 0;
   right: 5px;
-  bottom: 8px;
+  bottom: 0;
   width: 3px;
   border-radius: 3px;
   background: var(--fs-line);
@@ -572,7 +629,7 @@ button:disabled .modelReason {
   overscroll-behavior: contain;
   overflow-y: auto;
   color: var(--dsw-alias-label-primary);
-  caret-color: var(--dsw-alias-brand-text);
+  caret-color: var(--fs-brand-ink);
   background: transparent;
 }
 .textarea::placeholder {
@@ -687,7 +744,39 @@ button:disabled .modelReason {
   outline: 2px solid var(--fs-focus);
   outline-offset: -2px;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .sendButton {
+    transition: opacity 140ms var(--fs-ease-out);
+  }
+  .sendButton svg {
+    animation: composer-action-in 140ms var(--fs-ease-out) both;
+  }
+}
+@keyframes composer-action-in {
+  from {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
 @media (max-width: 360px) {
+  .surfaceSlot:not([data-expanded]) .inputRow,
+  .surfaceSlot[data-editor-inline] .inputRow {
+    --compact-action-width: clamp(36px, calc(44px / var(--fs-ui-scale, 1)), 44px);
+  }
+  .surfaceSlot:not([data-expanded]) .attachTrigger,
+  .surfaceSlot:not([data-expanded]) .inputRow .expandButton,
+  .surfaceSlot:not([data-expanded]) .right button,
+  .surfaceSlot[data-editor-inline] .attachTrigger,
+  .surfaceSlot[data-editor-inline] .right button {
+    width: var(--compact-action-width);
+  }
+  .surfaceSlot:not([data-expanded]) .expandButton::before,
+  .surfaceSlot:not([data-expanded]) .sendButton::before,
+  .surfaceSlot[data-editor-inline] .expandButton::before,
+  .surfaceSlot[data-editor-inline] .sendButton::before {
+    left: calc(50% - 17px);
+    right: calc(50% - 17px);
+  }
   .toolFace {
     padding-left: 6px;
     padding-right: 6px;

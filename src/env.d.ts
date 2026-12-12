@@ -9,6 +9,10 @@ declare module '*.png' {
   const src: string
   export default src
 }
+declare module '*.webp' {
+  const src: string
+  export default src
+}
 
 /** 公开 API 的地址，见 rspack.config.ts 的 createConfig */
 declare const __API_ORIGIN__: string
@@ -25,6 +29,12 @@ declare module 'core-js/stable' {}
 declare module 'abortcontroller-polyfill/dist/polyfill-patch-fetch' {}
 
 interface Window {
+  freeseekCaption?: {
+    icon: (classic: boolean, updateShortcuts: boolean) => void
+    palette: (background: string, foreground: string) => void
+    menu: () => void
+  }
+  freeseekBeforeClose?: (save: () => Promise<boolean>) => () => void
   freeseekDesktopMenu?: {
     setLocale: (locale: 'zh-CN' | 'en-US') => void
     subscribe: (receive: (command: 'new-chat' | 'search' | 'settings' | 'regenerate') => void) => () => void

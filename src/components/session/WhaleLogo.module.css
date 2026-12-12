@@ -1,8 +1,14 @@
-/* The split follows the transparent gap in the original pair of whales. */
+/* Split the artwork only through transparent pixels so the two whales can swim separately. */
 .large {
-  clip-path: polygon(0 0, 100% 0, 100% 62.5%, 86.52% 54.1%, 49.61% 54.1%, 36.13% 60.64%, 0 62.5%);
+  clip-path: polygon(0 0, 100% 0, 100% 54%, 67% 54%, 55% 57.3%, 50% 58.4%, 46% 59.6%, 43% 62%, 40% 64%, 0 64%);
 }
 .small {
+  clip-path: polygon(0 64%, 40% 64%, 43% 62%, 46% 59.6%, 50% 58.4%, 55% 57.3%, 67% 54%, 100% 54%, 100% 100%, 0 100%);
+}
+:global([data-fs-icon='classic']) .large {
+  clip-path: polygon(0 0, 100% 0, 100% 62.5%, 86.52% 54.1%, 49.61% 54.1%, 36.13% 60.64%, 0 62.5%);
+}
+:global([data-fs-icon='classic']) .small {
   clip-path: polygon(
     0 62.5%,
     36.13% 60.64%,

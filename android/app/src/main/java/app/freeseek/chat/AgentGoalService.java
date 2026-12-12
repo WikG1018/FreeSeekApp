@@ -629,7 +629,7 @@ public final class AgentGoalService extends Service {
         String title = progress == null
             ? (ticket.chinese ? "FreeSeek 正在执行后台目标" : "FreeSeek is running a goal")
             : (ticket.chinese ? "Agent 后台目标" : "Agent goal");
-        builder.setSmallIcon(R.drawable.freeseek_notification_mark)
+        builder.setSmallIcon(AppIcons.notification(this))
             .setContentTitle(title)
             .setContentText(ticket.chinese ? "打开原对话查看进度" : "Open the conversation to view progress")
             .setContentIntent(ticket.open)

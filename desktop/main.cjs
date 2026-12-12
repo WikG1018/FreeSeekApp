@@ -1,21 +1,25 @@
-const { app, BrowserWindow, ipcMain, Menu, net, protocol, screen, session, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, screen, session, shell } = require('electron')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { registerWindowsUpdates } = require('./updates.cjs')
 const { registerOutputShare } = require('./share.cjs')
 const { registerOfficePreview } = require('./officePreview.cjs')
 const { registerPublicWeb } = require('./publicWeb.cjs')
+const { registerSyncTransport } = require('./syncTransport.cjs')
 const { createDesktopDiagnostics } = require('./diagnostics.cjs')
 const { createAppMenu } = require('./appMenu.cjs')
+const { protectWindowClose } = require('./closeGuard.cjs')
 const { restoreWindowState, rememberWindowState, MIN_WIDTH, MIN_HEIGHT } = require('./windowState.cjs')
 
 const SCHEME = 'freeseek'
 const HOME = 'freeseek://app/'
+const integratedCaption = process.platform === 'win32'
+const captionHeight = 32
 const goalSmoke = !app.isPackaged && process.env.FREESEEK_GOAL_SMOKE === '1'
 const assets = path.join(__dirname, '..', 'dist')
 const allowedAssets =
-  /^(?:index\.html|startup-mark\.png|web-version\.json|LICENSE|static\/[\w./~-]+)$/
-let mainWindow, agentHost, diagnostics
+  /^(?:index\.html|startup-(?:mark|classic)\.png|web-version\.json|LICENSE|static\/[\w./~-]+)$/
+let mainWindow, agentHost, diagnostics, menuChinese
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -141,11 +145,22 @@ const appResponse = async (request) => {
 const createWindow = () => {
   const stateFile = path.join(app.getPath('userData'), 'window-state.json')
   const state = restoreWindowState(stateFile, screen)
+  const backgroundColor = nativeTheme.shouldUseDarkColors ? '#151517' : '#ffffff'
   mainWindow = new BrowserWindow({
     ...state.bounds,
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
     autoHideMenuBar: true,
+    ...(integratedCaption && {
+      show: false,
+      backgroundColor,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: backgroundColor,
+        symbolColor: nativeTheme.shouldUseDarkColors ? '#f3f5fa' : '#111827',
+        height: captionHeight,
+      },
+    }),
     icon: path.join(assets, 'startup-mark.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -156,6 +171,26 @@ const createWindow = () => {
       navigateOnDragDrop: false,
     },
   })
+  if (integratedCaption) {
+    const win = mainWindow
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) win.show()
+    })
+    // A hidden title bar removes the native menu strip. Keep a keyboard path to it.
+    win.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.key === 'F10' && !input.shift && !input.control &&
+          !input.alt && !input.meta && !input.isAutoRepeat && !input.isComposing) {
+        event.preventDefault()
+        Menu.getApplicationMenu()?.popup({ window: win, x: 4, y: captionHeight })
+      }
+    })
+    const markFullscreen = () => {
+      if (!win.isDestroyed()) win.webContents.send('freeseek:caption-fullscreen', win.isFullScreen())
+    }
+    win.on('enter-full-screen', markFullscreen)
+    win.on('leave-full-screen', markFullscreen)
+    win.webContents.on('did-finish-load', markFullscreen)
+  }
   if (state.maximized) mainWindow.maximize()
   rememberWindowState(mainWindow, stateFile)
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -180,6 +215,7 @@ const createWindow = () => {
     mainWindow = null
   })
   agentHost?.attach(mainWindow)
+  protectWindowClose(mainWindow, ipcMain, dialog, () => menuChinese, diagnostics)
   void mainWindow.loadURL(HOME).catch(() => {})
 }
 
@@ -215,11 +251,31 @@ if (app.requestSingleInstanceLock()) {
         event.sender === mainWindow?.webContents &&
         event.senderFrame === event.sender.mainFrame &&
         isAppUrl(event.senderFrame?.url)
+      if (integratedCaption) {
+        ipcMain.on('freeseek:caption-icon', (event, classic, shortcuts) => {
+          if (!isMainFrame(event) || typeof classic !== 'boolean') return
+          const mark = path.join(assets, classic ? 'startup-classic.png' : 'startup-mark.png')
+          mainWindow.setIcon(mark)
+          agentHost?.setIcon(mark)
+          if (app.isPackaged && shortcuts === true) {
+            const { updateShortcuts } = require('./appIcon.cjs')
+            updateShortcuts(shell, app, process.execPath, process.resourcesPath, classic)
+          }
+        })
+        ipcMain.on('freeseek:caption-palette', (event, background, foreground) => {
+          const color = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+          if (!isMainFrame(event) || !color(background) || !color(foreground)) return
+          mainWindow.setBackgroundColor(background)
+          mainWindow.setTitleBarOverlay({ color: background, symbolColor: foreground, height: captionHeight })
+        })
+        ipcMain.on('freeseek:caption-menu', event => {
+          if (isMainFrame(event)) Menu.getApplicationMenu()?.popup({ window: mainWindow, x: 4, y: captionHeight })
+        })
+      }
       ipcMain.handle('freeseek:diagnostics:snapshot', (event) => {
         if (!isMainFrame(event)) throw new Error('Diagnostics require the app window')
         return diagnostics.snapshot()
       })
-      let menuChinese
       const setLanguage = (chinese) => {
         if (menuChinese !== chinese) {
           menuChinese = chinese
@@ -235,6 +291,7 @@ if (app.requestSingleInstanceLock()) {
       registerOutputShare(isMainFrame)
       registerOfficePreview(isMainFrame)
       registerPublicWeb(isMainFrame)
+      registerSyncTransport(isMainFrame)
       if (goalSmoke) {
         const { registerAgentHost } = require('./agentHost.cjs')
         agentHost = registerAgentHost(isMainFrame, () => {

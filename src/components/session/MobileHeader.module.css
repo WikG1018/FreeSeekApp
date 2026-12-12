@@ -20,6 +20,17 @@
 .header button {
   pointer-events: auto;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .header {
+    transition: opacity var(--fs-duration-quick) var(--fs-ease-out);
+  }
+}
+:global([data-composer-expanded]) .header {
+  opacity: 0;
+}
+:global([data-composer-expanded]) .header button {
+  pointer-events: none;
+}
 .header > * {
   position: relative;
   z-index: 1;
@@ -94,7 +105,19 @@ button.title:focus:not(:focus-visible) {
   gap: 8px;
   margin-left: auto;
 }
-@media (max-width: 360px) {
+@media (max-width: 480px) {
+  .header[data-artifacts] .prefix,
+  .header[data-branch-source] .prefix {
+    display: none;
+  }
+}
+@media (max-width: 380px) {
+  .header {
+    padding-inline: calc(var(--fs-safe-left) + 10px) calc(var(--fs-safe-right) + 10px);
+  }
+  .prefix {
+    display: none;
+  }
   .header[data-artifacts] .title,
   .header[data-voices] .title,
   .header[data-branch-source] .title {

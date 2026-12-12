@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import type { CSSProperties } from 'react'
-import logo from '../../assets/logo.png'
+import { useAppMark } from '../../services/appIcon.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useSettings } from '../../services/settings.js'
 import {
@@ -63,7 +63,7 @@ const starPositions = Array.from({ length: 25 }, (_, index) => [
   1.4 + (index % 5) * 0.47,
 ])
 
-const MilestoneArt = ({ tone, paused }: { tone: Tone; paused: boolean }) => (
+const MilestoneArt = ({ tone, paused, logo }: { tone: Tone; paused: boolean; logo: string }) => (
   <div
     className={styles.art}
     aria-hidden="true"
@@ -161,6 +161,7 @@ export const UsageMilestoneDialog = ({
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
   const visible = useDocumentVisible()
+  const logo = useAppMark()
   const scene = scenes[hours]
   const value = hours.toLocaleString(locale)
   return (
@@ -172,7 +173,7 @@ export const UsageMilestoneDialog = ({
       closable
       onClose={closeScreenTimeMilestone}
     >
-      <MilestoneArt tone={scene.tone} paused={covered || !visible} />
+      <MilestoneArt tone={scene.tone} paused={covered || !visible} logo={logo} />
       <div className={styles.copy}>
         <h2 data-modal-initial-focus tabIndex={-1} className={styles.title}>
           <span className={styles.prefix}>{t('milestonePrefix')}</span>

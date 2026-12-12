@@ -8,19 +8,76 @@
 
   :global(.ds-assistant-message-main-content) {
     padding-bottom: 6px;
+
+    > :first-child {
+      margin-block-start: 0;
+    }
+
+    > :last-child {
+      margin-block-end: 0;
+    }
+
+    > h1,
+    > h2,
+    > h3 {
+      margin-block-start: 1.2em;
+      margin-block-end: 0.55em;
+    }
+
+    > h1:first-child,
+    > h2:first-child,
+    > h3:first-child {
+      margin-block-start: 0;
+    }
+
+    > h1:last-child,
+    > h2:last-child,
+    > h3:last-child {
+      margin-block-end: 0;
+    }
   }
 }
 
 /* 新回复（重新生成/续写）入场：柔和淡入 */
-.fresh {
-  animation: replyIn var(--fs-duration-slow) var(--fs-ease-out) both;
+@media (prefers-reduced-motion: no-preference) {
+  .fresh {
+    animation: replyIn var(--fs-duration-slow) var(--fs-ease-out) both;
+  }
 }
 
 @keyframes replyIn {
   from {
-    opacity: 0;
-    transform: translateY(4px);
+    opacity: 0.72;
+    transform: translateY(3px);
   }
+}
+
+.footerFrame {
+  position: relative;
+}
+
+.footerFrame[data-reveal-pending],
+.footerFrame[data-opening] {
+  overflow: hidden;
+}
+
+.footerFrame[data-reveal-pending] .footer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  visibility: hidden;
+}
+
+.footerFrame[data-opening] {
+  pointer-events: none;
+}
+
+.layoutProgress {
+  display: block;
+  padding: 8px 0;
+  color: var(--fs-secondary-text);
+  font-size: 0.8125rem;
 }
 
 .waiting {
@@ -103,8 +160,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 10px;
-  padding-bottom: 10px;
+  padding: 10px 0;
 }
 
 .actions {

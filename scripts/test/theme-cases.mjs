@@ -22,6 +22,7 @@ export const runThemeCases = async ({ run }) => {
     assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:theme-intro-seen')), '1')
   }, context => context.addInitScript(() => {
     localStorage.setItem('freeseek:notice-version', '1')
+    localStorage.setItem('freeseek:author-note-seen', '1')
     localStorage.setItem('freeseek:role-voice-intro-seen', '1')
     localStorage.setItem('freeseek:use-system-font', 'false')
     localStorage.setItem('freeseek:fs-theme', 'dusk')
@@ -564,6 +565,22 @@ export const runThemeCases = async ({ run }) => {
   await run(
     'whale logo follows the theme accent colour',
     async (page) => {
+      const open = () => page.evaluate(() => window.__audit.settingsDialog.openSettings('appearance'))
+      const choose = (icon) => page.locator('[data-app-icon-choice="' + icon + '"]').click()
+      const mark = page.locator('[data-testid="welcome-whale"] img').first()
+      await page.evaluate(() => window.__audit.settings.setFsTheme('firefly'))
+      await mark.waitFor({ state: 'attached' })
+      assert.equal(await mark.getAttribute('src'), './startup-mark.png')
+      assert.equal(await mark.evaluate(el => getComputedStyle(el).filter), 'none')
+      await open()
+      assert.equal(await page.locator('[data-app-icon-choice="whales"] input').isChecked(), true)
+      await choose('classic')
+      await page.waitForFunction(() => document.documentElement.dataset.fsIcon === 'classic')
+      assert.equal(await page.locator('link[rel=manifest]').getAttribute('href'), './manifest-classic.webmanifest')
+      await page.reload()
+      await page.waitForFunction(() => window.__audit && document.querySelector('[data-whale-ride] img')?.naturalWidth)
+      assert.equal(await mark.getAttribute('src'), './startup-classic.png')
+      assert.equal(await page.locator('link[rel=icon]').getAttribute('href'), './startup-classic.png')
       const result = await page.evaluate(async () => {
         const wait = (ms = 400) => new Promise((resolve) => setTimeout(resolve, ms))
         const s = window.__audit.settings
@@ -591,6 +608,25 @@ export const runThemeCases = async ({ run }) => {
       assert.equal(result.dawn.accent, '#c8613a')
       assert.equal(result.dusk.accent, '#e88a5a')
       assert.equal(result.firefly.accent, '#d9d36a')
+      await open()
+      await page.evaluate(() => {
+        const original = Storage.prototype.setItem
+        Storage.prototype.setItem = function (key, value) {
+          if (key === 'freeseek:app-icon') {
+            Storage.prototype.setItem = original
+            throw new DOMException('Cannot store icon', 'QuotaExceededError')
+          }
+          return original.call(this, key, value)
+        }
+      })
+      await choose('whales')
+      await page.getByText('图标未能切换，请重试。').waitFor()
+      assert.equal(await mark.getAttribute('src'), './startup-classic.png')
+      await choose('whales')
+      await page.waitForFunction(() => document.documentElement.dataset.fsIcon === 'whales')
+      assert.equal(await mark.getAttribute('src'), './startup-mark.png')
+      assert.equal(await page.locator('link[rel=manifest]').getAttribute('href'), './manifest.webmanifest')
+      assert.equal(await mark.evaluate(el => getComputedStyle(el).filter), 'none')
     }
   )
 }

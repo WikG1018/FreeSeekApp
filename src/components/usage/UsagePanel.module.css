@@ -74,22 +74,18 @@
   background: var(--dsw-alias-label-dimmed);
 }
 
-/* 明细两格 */
 .tiles {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.tile {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 12px;
   padding: 12px 14px;
   border-radius: 14px;
-  background: var(--dsw-alias-bg-layer-2);
-  box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l1);
+  background: var(--fs-settings-surface);
+  border: 1px solid var(--fs-line);
 }
-
-[data-ds-dark-theme] .tile {
-  background: var(--dsw-alias-bg-layer-3);
+.tile {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .tileLabel {
@@ -108,13 +104,35 @@
 }
 
 .tileRate {
-  margin: 4px 0;
-  color: var(--fs-brand-ink);
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 3px;
+  padding-top: 8px;
+  border-top: 1px solid var(--fs-line);
+  color: var(--fs-secondary-text);
   font-size: 12px;
 }
 
 .tileRate strong {
+  color: var(--fs-accent-text);
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cacheTrack {
+  grid-column: 1 / -1;
+  height: 5px;
+  border-radius: 4px;
+  background: var(--fs-accent-line);
+}
+.cacheTrack span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--fs-brand-ink);
 }
 
 .tileSub {
@@ -122,6 +140,12 @@
   font-size: 11px;
   line-height: 16px;
   color: var(--fs-secondary-text);
+}
+.tileSub b {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* 区块 */
@@ -154,18 +178,64 @@
 
 /* 柱状图 */
 .chart {
-  display: flex;
-  align-items: flex-end;
-  gap: 5px;
-  height: 104px;
-  padding: 10px 12px 0;
+  padding: 9px 9px 6px;
   border-radius: 14px;
-  background: var(--dsw-alias-bg-layer-2);
-  box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l1);
+  background: var(--fs-settings-surface);
+  border: 1px solid var(--fs-line);
 }
 
-[data-ds-dark-theme] .chart {
-  background: var(--dsw-alias-bg-layer-3);
+.chartReadout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+  padding: 0 4px 9px;
+  color: var(--fs-secondary-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.chartReadout time {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+.chartReadout strong {
+  margin-inline-start: auto;
+  font-size: 14px;
+  color: var(--fs-accent-text);
+}
+.chartPlot {
+  display: flex;
+  position: relative;
+  border-radius: 6px;
+}
+.chartPlot input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  appearance: none;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+.chartPlot input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: calc(100% / 14);
+  height: 100%;
+}
+.chartPlot input::-moz-range-thumb {
+  width: calc(100% / 14);
+}
+.chartPlot:focus-within {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: 2px;
+}
+@supports selector(:has(:focus-visible)) {
+  .chartPlot:focus-within:not(:has(:focus-visible)) {
+    outline: none;
+  }
 }
 
 .chartBarWrap {
@@ -173,25 +243,48 @@
   flex: 1;
   flex-direction: column;
   align-items: stretch;
-  justify-content: flex-end;
-  height: 100%;
   min-width: 0;
+  border-radius: 6px;
+  transition: background-color var(--fs-duration-fast) var(--fs-ease-out);
+}
+.chartBarWrap[data-current] {
+  background: var(--fs-accent-wash);
+}
+.chartColumn {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 74px;
+  padding-top: 5px;
+  border-bottom: 1px solid var(--fs-line);
 }
 
 .chartBar {
-  min-height: 3px;
-  border-radius: 4px 4px 2px 2px;
-  background: linear-gradient(to top, var(--fs-accent-fill), var(--fs-accent-line));
+  width: 62%;
+  max-width: 24px;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: var(--fs-accent-fill);
+  opacity: .58;
+  transition: opacity var(--fs-duration-fast) var(--fs-ease-out);
+}
+.chartBarWrap[data-current] .chartBar {
+  opacity: 1;
 }
 
 .chartLabel {
   margin-top: 5px;
-  padding-bottom: 6px;
-  font-size: 9px;
-  line-height: 12px;
+  padding-bottom: 4px;
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
   text-align: center;
   font-variant-numeric: tabular-nums;
   color: var(--fs-secondary-text);
+}
+.chartBarWrap[data-current] .chartLabel {
+  color: var(--fs-accent-text);
+  font-weight: 650;
 }
 
 /* 会话排行 */
@@ -199,13 +292,9 @@
   display: flex;
   flex-direction: column;
   border-radius: 14px;
-  background: var(--dsw-alias-bg-layer-2);
-  box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l1);
+  background: var(--fs-settings-surface);
+  border: 1px solid var(--fs-line);
   overflow: hidden;
-}
-
-[data-ds-dark-theme] .sessionList {
-  background: var(--dsw-alias-bg-layer-3);
 }
 
 .sessionRow {
@@ -324,6 +413,51 @@
   font-size: 15px;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary);
+}
+@media (max-width: 360px) {
+  .chart {
+    padding-inline: 5px;
+  }
+  .sessionRow {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 3px 9px;
+    padding: 9px 11px;
+  }
+  .rank {
+    grid-row: span 2;
+  }
+  .sessionMeta {
+    flex-wrap: wrap;
+    row-gap: 1px;
+  }
+  .sessionCost {
+    margin-inline-start: auto;
+  }
+  .hero {
+    padding: 10px 13px 13px;
+  }
+  .ledgerTotals {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .heroValue {
+    max-width: 100%;
+    margin-top: 0;
+    font-size: 28px;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+  }
+  .ledgerTotals .heroToday {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    padding-bottom: 0;
+  }
+  .tiles {
+    padding: 11px 10px;
+  }
 }
 .emptyActions {
   display: flex;

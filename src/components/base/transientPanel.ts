@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react'
 
 type Dismiss = (restoreFocus: boolean) => void
 let active: Dismiss | null = null
+export const transientPanelClosedEvent = 'freeseek:transient-panel-closed'
 
 export const hasTransientPanel = () => active !== null
 export const closeTransientPanel = () => {
@@ -26,6 +27,7 @@ export const useTransientPanel = (open: boolean, dismiss: Dismiss) => {
     return () => {
       if (active === close) {
         active = null
+        window.dispatchEvent(new Event(transientPanelClosedEvent))
       }
     }
   }, [open])

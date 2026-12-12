@@ -1,5 +1,31 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+if (process.platform === 'win32') {
+  contextBridge.exposeInMainWorld('freeseekCaption', {
+    icon: (classic, shortcuts) => ipcRenderer.send('freeseek:caption-icon', classic, shortcuts),
+    palette: (background, foreground) => ipcRenderer.send('freeseek:caption-palette', background, foreground),
+    menu: () => ipcRenderer.send('freeseek:caption-menu'),
+  })
+  ipcRenderer.on('freeseek:caption-fullscreen', (_event, fullscreen) => {
+    document.documentElement?.toggleAttribute('data-fs-fullscreen', fullscreen === true)
+  })
+}
+
+contextBridge.exposeInMainWorld('freeseekBeforeClose', (save) => {
+  const listener = async (_event, id) => {
+    let saved = false
+    try {
+      saved = (await save()) === true
+    } catch {
+      // The main window offers a way back if the renderer cannot commit its data.
+    }
+    ipcRenderer.send('freeseek:close-result', id, saved)
+  }
+  ipcRenderer.on('freeseek:close-request', listener)
+  ipcRenderer.send('freeseek:close-ready')
+  return () => ipcRenderer.removeListener('freeseek:close-request', listener)
+})
+
 contextBridge.exposeInMainWorld('freeseekDesktopDiagnostics', () =>
   ipcRenderer.invoke('freeseek:diagnostics:snapshot')
 )
@@ -52,3 +78,15 @@ if (process.argv.includes('--freeseek-goal-smoke')) {
     )
   )
 }
+
+contextBridge.exposeInMainWorld('freeseekSync', Object.fromEntries(
+  ['dav', 'listen', 'accept', 'connect', 'send', 'receive', 'close',
+    'discover', 'nextBeacon', 'beacon',
+    'saveSecret', 'hasSecret', 'readSecret', 'clearSecret'].map((method) => [method, async (options) => {
+    const result = await ipcRenderer.invoke('freeseek:sync:' + method, options)
+    if (result.error) {
+      throw Object.assign(new Error(result.error), { code: result.error })
+    }
+    return result.value
+  }])
+))

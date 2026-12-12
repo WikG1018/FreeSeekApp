@@ -100,22 +100,28 @@ export const ReaderToolbar = ({
   navigation,
   zoom,
   search,
+  onSearchClose,
 }: {
   navigation?: ReactNode
   zoom?: ReactNode
   search?: ReactNode
+  onSearchClose?: () => void
 }) => {
   const t = useTranslate()
   const [finding, setFinding] = useState(false)
   const searchId = useId()
   const searchBox = useRef<HTMLDivElement>(null)
   const searchButton = useRef<HTMLButtonElement>(null)
-  const close = useCallback((restoreFocus: boolean) => {
-    setFinding(false)
-    if (restoreFocus) {
-      searchButton.current?.focus({ preventScroll: true })
-    }
-  }, [])
+  const close = useCallback(
+    (restoreFocus: boolean) => {
+      onSearchClose?.()
+      setFinding(false)
+      if (restoreFocus) {
+        searchButton.current?.focus({ preventScroll: true })
+      }
+    },
+    [onSearchClose]
+  )
   useTransientPanel(finding && Boolean(search), close)
   useLayoutEffect(() => {
     if (!finding) {
@@ -277,7 +283,14 @@ export const PagedLayoutReader = ({
     }
   }, [document, page, token])
   useEffect(() => () => searchRequest.current?.abort(), [])
+  const cancelSearch = useCallback(() => {
+    searchRequest.current?.abort()
+    searchRequest.current = undefined
+    setSearch(undefined)
+  }, [])
   const jump = (index: number) => {
+    // A pending page read may finish after the reader has moved elsewhere.
+    cancelSearch()
     setPage(between(index, 0, document.count - 1))
     if (scroller.current) {
       scroller.current.scrollTop = 0
@@ -285,7 +298,7 @@ export const PagedLayoutReader = ({
   }
   const find = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    searchRequest.current?.abort()
+    cancelSearch()
     const needle = query.trim().toLowerCase()
     if (!document.text || !needle) {
       return
@@ -302,7 +315,6 @@ export const PagedLayoutReader = ({
         signal.throwIfAborted()
         if (value.toLowerCase().includes(needle)) {
           jump(index)
-          setSearch(undefined)
           return
         }
       }
@@ -334,6 +346,7 @@ export const PagedLayoutReader = ({
           </button>
         }
         zoom={<ZoomControls scale={zoom.zoom} change={zoom.change} />}
+        onSearchClose={cancelSearch}
         search={
           document.text && (
             <form className={styles.find} onSubmit={(event) => void find(event)}>
@@ -344,9 +357,8 @@ export const PagedLayoutReader = ({
                 placeholder={t('agentFileSearch')}
                 value={query}
                 onChange={(event) => {
-                  searchRequest.current?.abort()
+                  cancelSearch()
                   setQuery(event.currentTarget.value)
-                  setSearch(undefined)
                 }}
               />
               <Button

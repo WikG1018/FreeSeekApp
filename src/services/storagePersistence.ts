@@ -7,13 +7,14 @@ import { diagnosticError, logEvent } from './diagnostics/log.js'
  * 声明为持久化存储后浏览器会尽量保留（Android WebView 不一定支持，所以结果要记日志）。
  * 只请求一次，不打扰用户；被拒绝也不影响使用。
  */
-let requested = false
+let request: Promise<void> | undefined
+let pending = false
 
-export const requestPersistentStorage = async (): Promise<void> => {
-  if (requested) {
-    return
-  }
-  requested = true
+export const storagePersistencePromptInProgress = () => pending
+export const storagePersistenceSettledEvent = 'freeseek:storage-persistence-settled'
+
+const persistStorage = async (): Promise<void> => {
+  pending = true
   try {
     const storage = navigator.storage
     if (typeof storage?.persist !== 'function') {
@@ -25,8 +26,18 @@ export const requestPersistentStorage = async (): Promise<void> => {
       return
     }
     const granted = await storage.persist()
-    logEvent('storage', granted ? 'persist.granted' : 'persist.denied', {}, granted ? 'info' : 'warn')
+    logEvent(
+      'storage',
+      granted ? 'persist.granted' : 'persist.denied',
+      {},
+      granted ? 'info' : 'warn'
+    )
   } catch (error) {
     logEvent('storage', 'persist.failed', diagnosticError(error), 'warn')
+  } finally {
+    pending = false
+    window.dispatchEvent(new Event(storagePersistenceSettledEvent))
   }
 }
+
+export const requestPersistentStorage = () => (request ??= persistStorage())

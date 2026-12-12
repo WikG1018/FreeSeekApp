@@ -53,7 +53,8 @@ public class StartupHandoffPlugin extends Plugin {
             return;
         }
         Bitmap image;
-        try (var input = getContext().getAssets().open("public/startup-mark.png")) {
+        boolean classic = Boolean.TRUE.equals(call.getBoolean("classic", false));
+        try (var input = getContext().getAssets().open(classic ? "public/startup-classic.png" : "public/startup-mark.png")) {
             image = BitmapFactory.decodeStream(input);
         } catch (IOException error) {
             call.reject("Startup mark unavailable", error);
@@ -87,16 +88,17 @@ public class StartupHandoffPlugin extends Plugin {
         FrameLayout layer = new FrameLayout(getActivity());
         layer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         shade = new View(getActivity());
-        shade.setBackgroundColor(dark ? Color.rgb(21, 21, 23) : Color.WHITE);
+        shade.setBackgroundColor(NativePalette.opaque(call.getString("background"),
+            dark ? Color.rgb(21, 21, 23) : Color.WHITE));
         layer.addView(shade, new FrameLayout.LayoutParams(-1, -1));
 
         mark = new ImageView(getActivity());
         mark.setImageBitmap(image);
         mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        if (dark) {
-            mark.setColorFilter(
-                getContext().getColor(R.color.freeseek_whale_dark), PorterDuff.Mode.SRC_IN
-            );
+        int tint = NativePalette.opaque(call.getString("mark"),
+            dark ? getContext().getColor(R.color.freeseek_whale_dark) : Color.TRANSPARENT);
+        if (Boolean.TRUE.equals(call.getBoolean("classic", false)) && tint != Color.TRANSPARENT) {
+            mark.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
         }
         FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(size, size);
         position.leftMargin = webOrigin[0] - parentOrigin[0] + (int) Math.round(left * ratio);

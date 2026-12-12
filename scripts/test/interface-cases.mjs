@@ -44,6 +44,317 @@ const mockMilestoneForeground = (context) =>
   })
 
 export const runInterfaceCases = async ({ run }) => {
+  for (const protocol of ['deepseek', 'openai']) {
+    await run('follow-up sends the original question after a timeout (' + protocol + ')', async (page) => {
+      await page.evaluate(async (protocol) => {
+        const a = window.__audit
+        const official = protocol === 'deepseek'
+        a.settings.setSearch(false)
+        a.settings.setAutoCompress(false)
+        Object.assign(a.sse.streamIdle, { timeoutMs: 400, progressTimeoutMs: 650 })
+        if (official) {
+          a.settings.setApiKey('follow-up-fixture')
+        } else {
+          a.providers.saveProvider({
+            ...a.providers.emptyProfile(),
+            name: '续聊验收连接',
+            url: 'https://follow-up-fixture.invalid/v1',
+            apiKey: 'follow-up-fixture',
+            model: 'follow-up-test-model',
+          }, true)
+        }
+        const f = a.fixtures
+        const messages = [
+          f.user('news-question', '今天有什么大事？'),
+          f.assistant('news-answer', '这是全天概况。'),
+          f.user('invalid-question', '这条请求服务已经拒绝。'),
+          f.assistant('invalid-answer', '', {
+            status: 'error', error: { kind: 'http', message: 'Invalid request', status: 400 },
+          }),
+        ]
+        await a.seed([f.session({
+          id: 'timed-out-follow-up',
+          title: '时间范围验收',
+          messages,
+          // This route must also preserve the unanswered question with an existing summary.
+          contextSummary: official ? {
+            text: '已经讨论了全天概况。',
+            coveredRounds: 1,
+            signature: a.compression.prefixSignature(a.compression.contextRounds(messages), 1),
+            updatedAt: Date.now(),
+          } : undefined,
+        })])
+        const fetcher = window.fetch
+        const requests = window.__followUpRequests = []
+        const endpoint = official ? '/anthropic/v1/messages' : '/chat/completions'
+        window.fetch = async (url, init) => {
+          if (!String(url).endsWith(endpoint)) return fetcher(url, init)
+          requests.push(JSON.parse(init.body).messages)
+          const success = requests.length > (official ? 1 : 3)
+          const encoder = new TextEncoder()
+          let heartbeat
+          return new Response(new ReadableStream({
+            start(controller) {
+              const emit = (event) => controller.enqueue(encoder.encode('data: ' + JSON.stringify(event) + '\n\n'))
+              if (!success) {
+                emit(official
+                  ? { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '正在核对时间范围。' } }
+                  : { choices: [{ delta: { reasoning_content: '正在核对时间范围。' } }] })
+                if (official) {
+                  emit({ type: 'content_block_stop', index: 0 })
+                  emit({ type: 'content_block_start', index: 1, content_block: {
+                    type: 'server_tool_use', id: 'prior-search', name: 'deepseek_web_search',
+                    kind: 'search', input: { action: 'search', queries: ['小时新闻'] },
+                  } })
+                  emit({ type: 'content_block_start', index: 2, content_block: {
+                    type: 'web_search_tool_result', tool_use_id: 'prior-search', kind: 'search',
+                    content: [{ type: 'web_search_result', url: 'https://example.test/previous',
+                      title: '已读来源', snippet: '此前检索已收到的摘要。', encrypted_content: 'private-tool-payload' }],
+                  } })
+                  emit({ type: 'content_block_start', index: 3, content_block: {
+                    type: 'text', text: '已收到但没写完的第一条。',
+                  } })
+                }
+                heartbeat = setInterval(() => controller.enqueue(encoder.encode(': ping\n\n')), 30)
+                return
+              }
+              const text = '已按用户指定的时间范围作答。'
+              if (official) {
+                emit({ type: 'content_block_start', index: 0, content_block: { type: 'text', text } })
+                emit({ type: 'content_block_stop', index: 0 })
+                emit({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })
+                emit({ type: 'message_stop' })
+              } else {
+                emit({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] })
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+              }
+              controller.close()
+            },
+            cancel() { clearInterval(heartbeat) },
+          }), { headers: { 'Content-Type': 'text/event-stream' } })
+        }
+      }, protocol)
+      const send = async (text) => {
+        await page.getByTestId('chat-composer').locator('textarea').fill(text)
+        await page.locator('[data-chat-mode-send]').click()
+      }
+      const timeout = page.getByText('长时间没有收到模型的新内容。已收到的部分会保留，可以重试。', { exact: true })
+      await send('最近 2 小时的呢？')
+      await timeout.first().waitFor()
+      if (protocol === 'openai') {
+        await send('最近 2 小时的呢？')
+        await timeout.nth(1).waitFor()
+        await send('只列出已经核实的消息。')
+        await timeout.nth(2).waitFor()
+      }
+      await send('继续')
+      await page.getByText('已按用户指定的时间范围作答。', { exact: true }).waitFor()
+      const requests = await page.evaluate(() => window.__followUpRequests)
+      const sent = requests.at(-1).filter(({ role }) => ['assistant', 'user'].includes(role))
+      const text = (message) => typeof message.content === 'string' ? message.content :
+        message.content.filter(({ type }) => type === 'text').map((part) => part.text).join('\n\n')
+      assert.deepEqual(sent.map(({ role }) => role), ['user', 'assistant', 'user'])
+      assert.ok(!sent.some((message) => text(message).includes('这条请求服务已经拒绝。')))
+      const question = text(sent.at(-1))
+      if (protocol === 'deepseek') {
+        assert.match(text(sent[0]), /最近 2 小时的呢？/)
+        assert.match(text(sent[0]), /已经讨论了全天概况。/)
+        assert.match(text(sent[1]), /已收到但没写完的第一条。/)
+        assert.match(text(sent[1]), /此前检索已收到的摘要。/)
+        assert.match(text(sent[1]), /https:\/\/example\.test\/previous/)
+        assert.doesNotMatch(JSON.stringify(sent), /正在核对时间范围|private-tool-payload|prior-search/)
+      } else {
+        assert.ok(question.includes('最近 2 小时的呢？'), 'the final request must carry the timed-out question')
+        const repeated = requests[1].filter(({ role }) => role === 'user').at(-1)
+        assert.equal(text(repeated), '最近 2 小时的呢？')
+        assert.equal(question.split('最近 2 小时的呢？').length, 2)
+        assert.ok(question.includes('只列出已经核实的消息。'))
+        assert.ok(question.indexOf('最近 2 小时的呢？') < question.indexOf('只列出已经核实的消息。'))
+      }
+      assert.ok(question.endsWith('继续'))
+      const saved = await page.evaluate(async () => {
+        const a = window.__audit
+        await a.waitIdle()
+        const session = await a.db.loadSession('timed-out-follow-up')
+        return a.branches.getVisibleMessages(session).at(-2).content
+      })
+      assert.equal(saved, '继续')
+    })
+  }
+
+  for (const scenario of ['stale', 'stale-large-input', 'broken', 'still-online', 'second-failure', 'live', 'stop']) {
+    await run('ordinary chat handles a short network outage (' + scenario + ')', async (page) => {
+      const official = scenario.startsWith('stale')
+      const largeInput = scenario === 'stale-large-input'
+      const question = '只看最近两小时。' + (largeInput ? '\n' + '原始记录 继续阅读🏙\n'.repeat(6500) + '末尾' : '')
+      await page.evaluate(async ({ official, scenario }) => {
+        const a = window.__audit
+        a.settings.setSearch(official)
+        a.settings.setAutoCompress(false)
+        Object.assign(a.sse.streamIdle, {
+          timeoutMs: 30_000, longTimeoutMs: 30_000, progressTimeoutMs: 30_000,
+          reconnectGraceMs: 220, reconnectWaitMs: 2_000,
+        })
+        if (official) {
+          a.settings.setApiKey('reconnect-fixture')
+        } else {
+          a.providers.saveProvider({
+            ...a.providers.emptyProfile(),
+            name: '短时断网验收',
+            url: 'https://reconnect-fixture.invalid/v1',
+            apiKey: 'reconnect-fixture',
+            model: 'mimo-v2.6-flash',
+          }, true)
+        }
+        await a.seed([a.fixtures.session({ id: 'network-recovery', title: '短时断网验收', messages: [] })])
+        if (scenario === 'broken') {
+          a.drafts.addDraftFiles('network-recovery', [
+            new File(['原附件里的时刻表。'], '时刻表.txt', { type: 'text/plain' }),
+          ], '')
+        }
+        const originalFetch = window.fetch
+        const fixture = window.__replyRecovery = { requests: [], cancelled: [], ready: false, rejections: 0 }
+        const endpoint = official ? '/anthropic/v1/messages' : '/chat/completions'
+        window.fetch = async (url, init) => {
+          if (!String(url).endsWith(endpoint)) return originalFetch(url, init)
+          const messages = JSON.parse(init.body).messages
+          if (scenario === 'stale-large-input' && messages.some(({ role, content }) =>
+            role === 'user' && JSON.stringify(content).length > 36000)) {
+            fixture.rejections++
+            return Response.json({ error: { message: 'user input too long, 60000 tokens exceeds max 32768 tokens' } }, { status: 400 })
+          }
+          const attempt = fixture.requests.push(messages)
+          const encoder = new TextEncoder()
+          return new Response(new ReadableStream({
+            start(controller) {
+              const write = (event) => controller.enqueue(encoder.encode('data: ' + JSON.stringify(event) + '\n\n'))
+              const answer = (text) => write(official
+                ? { type: 'content_block_start', index: 0, content_block: { type: 'text', text } }
+                : { choices: [{ delta: { content: text } }] })
+              const finish = () => {
+                answer('网络恢复后的回答。')
+                if (official) {
+                  write({ type: 'content_block_stop', index: 0 })
+                  write({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 7, output_tokens: 10 } })
+                  write({ type: 'message_stop' })
+                } else {
+                  write({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 10 } })
+                  controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+                }
+                controller.close()
+              }
+              if (attempt > 1 && scenario === 'second-failure') {
+                controller.error(new TypeError('Simulated failure on the recovery request'))
+              } else if (attempt > 1) {
+                finish()
+              } else {
+                if (official) {
+                  write({ type: 'message_start', message: {
+                    id: 'first-elevator-stream', model: 'deepseek-flash', usage: { input_tokens: 3 },
+                  } })
+                  write({ type: 'content_block_start', index: 0, content_block: {
+                    type: 'server_tool_use', id: 'elevator-search', name: 'deepseek_web_search',
+                    kind: 'search', input: { action: 'search', queries: ['两小时新闻'] },
+                  } })
+                  write({ type: 'content_block_start', index: 1, content_block: {
+                    type: 'web_search_tool_result', tool_use_id: 'elevator-search', kind: 'search',
+                    content: [{ type: 'web_search_result', url: 'https://example.test/elevator',
+                      title: '原来找到的网页', snippet: '原来已经搜到的内容。' }],
+                  } })
+                } else {
+                  answer('已收到的开头。')
+                }
+                fixture.ready = true
+                fixture.breakConnection = () => controller.error(new TypeError('Simulated network loss'))
+                fixture.finish = finish
+              }
+            },
+            cancel() { fixture.cancelled.push(attempt) },
+          }), { headers: { 'Content-Type': 'text/event-stream' } })
+        }
+      }, { official, scenario })
+      if (largeInput) {
+        await page.evaluate((text) => {
+          const a = window.__audit
+          a.drafts.setDraftText('network-recovery', text)
+          a.store.sendMessage('network-recovery')
+        }, question)
+      } else {
+        await page.getByTestId('chat-composer').locator('textarea').fill(question)
+        await page.locator('[data-chat-mode-send]').click()
+      }
+      await page.waitForFunction(() => window.__replyRecovery.ready)
+      if (official) {
+        await page.getByText('已阅读 1 个网页', { exact: true }).waitFor()
+      } else {
+        await page.getByText('已收到的开头。', { exact: true }).waitFor()
+      }
+      if (scenario === 'still-online' || scenario === 'second-failure') {
+        assert.equal(await page.evaluate(() => navigator.onLine), true)
+        await page.evaluate(() => window.__replyRecovery.breakConnection())
+      } else {
+        try {
+          await page.context().setOffline(true)
+          await page.waitForFunction(() => navigator.onLine === false)
+          if (scenario === 'broken' || scenario === 'stop') {
+            await page.evaluate(() => window.__replyRecovery.breakConnection())
+          }
+          if (scenario === 'stop') {
+            await page.getByRole('button', { name: '停止生成', exact: true }).click()
+          }
+          assert.equal(await page.evaluate(() => window.__replyRecovery.requests.length), 1)
+        } finally {
+          await page.context().setOffline(false)
+        }
+      }
+      if (scenario === 'live') {
+        await page.evaluate(() => window.__replyRecovery.finish())
+      }
+      if (scenario === 'second-failure') {
+        await page.getByText('接收回答时连接断开了，请重试。', { exact: true }).waitFor()
+      } else if (scenario !== 'stop') {
+        await page.getByTestId('message-scroll').getByText(/网络恢复后的回答。/).waitFor({ timeout: 5_000 })
+      }
+      const result = await page.evaluate(async () => {
+        const a = window.__audit
+        await a.waitIdle()
+        const stored = a.branches.getVisibleMessages(await a.db.loadSession('network-recovery'))
+        const fixture = window.__replyRecovery
+        return {
+          requests: fixture.requests, cancelled: fixture.cancelled,
+          rejections: fixture.rejections,
+          savedQuestion: stored[0].content, count: stored.length, status: stored[1].status,
+          answer: a.reply.getReplyText(stored[1]), usageEntries: stored[1].usageHistory?.length,
+        }
+      })
+      assert.equal(result.savedQuestion, question)
+      assert.equal(result.count, 2, 'recovery must not create another user turn or reply version')
+      const restarted = scenario !== 'stop' && scenario !== 'live'
+      assert.equal(result.requests.length, restarted ? 2 : 1)
+      assert.equal(result.status, scenario === 'stop' ? 'stopped' : scenario === 'second-failure' ? 'error' : 'done')
+      if (restarted) {
+        const latest = result.requests.at(-1).filter(({ role }) => role === 'user' || role === 'assistant')
+        if (largeInput) {
+          assert.equal(result.rejections, 2)
+          assert.equal(latest.slice(0, -2).filter(({ role }) => role === 'user')
+            .map(({ content }) => content.map(({ text }) => text).join('')).join(''), question)
+        } else {
+          assert.deepEqual(latest.map(({ role }) => role), ['user', 'assistant', 'user'])
+        }
+        assert.match(JSON.stringify(latest[0]), /只看最近两小时/)
+        assert.match(JSON.stringify(latest.at(-2)), official ? /原来已经搜到的内容/ : /已收到的开头/)
+        if (scenario === 'broken') {
+          assert.match(JSON.stringify(latest[0]), /原附件里的时刻表/)
+        }
+        assert.match(result.answer, scenario === 'second-failure' ? /已收到的开头/ : /网络恢复后的回答/)
+      }
+      if (official) {
+        assert.deepEqual(result.cancelled, [1])
+        assert.equal(result.usageEntries, 2)
+      }
+    })
+  }
+
   await run(
     'Android About shares the installer once per tap and shows a retryable error on the same page',
     async (page) => {
@@ -172,6 +483,10 @@ export const runInterfaceCases = async ({ run }) => {
       const totals = page.locator('[data-settings-page="usage"]')
       await totals.getByText('缓存命中率').waitFor()
       await totals.getByText('20.7%', { exact: true }).waitFor()
+      // Unreported input still contributes to total usage, but is not a measured miss.
+      await totals.getByText('209', { exact: true }).waitFor()
+      await totals.getByText('801', { exact: true }).waitFor()
+      await totals.getByText('3.0k', { exact: true }).waitFor()
       await page.evaluate(() => window.__audit.settings.setLocale('en-US'))
       await totals.getByText('Cache hit rate').waitFor()
     }
@@ -421,6 +736,7 @@ export const runInterfaceCases = async ({ run }) => {
       const verifyReply = async ({ text, rate, input, output }) => {
         await page.evaluate(() => window.__audit.waitIdle())
         await page.getByText(text, { exact: true }).waitFor()
+        await usage.waitFor()
         assert.equal(await usage.count(), 1)
         assert.match(await usage.getAttribute('title'), new RegExp(`缓存命中率 ${rate}`))
         assert.ok((await usage.innerText()).includes((input + output).toLocaleString('zh-CN') + ' tok'))
@@ -575,7 +891,7 @@ export const runInterfaceCases = async ({ run }) => {
       )
       assert.equal(
         await page.evaluate(() => localStorage.getItem('freeseek:role-voice-intro-seen')),
-        '1'
+        null
       )
       await page.setViewportSize({ width: 320, height: 568 })
       await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
@@ -588,6 +904,7 @@ export const runInterfaceCases = async ({ run }) => {
       await intro.getByRole('button', { name: '去设置', exact: true }).click()
       const speech = page.locator('[data-settings-page="chatSpeech"]')
       await speech.getByRole('button', { name: '如何配置角色配音', exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:role-voice-intro-seen')), '1')
       await back(page)
       await page.locator('[data-settings-page="chat"]').waitFor()
       await page.reload()
@@ -596,6 +913,7 @@ export const runInterfaceCases = async ({ run }) => {
     },
     (context) =>
       context.addInitScript(() => {
+        localStorage.setItem('freeseek:author-note-seen', '1')
         localStorage.setItem('freeseek:theme-intro-seen', '1')
         localStorage.setItem('freeseek:notice-version', '1')
         localStorage.setItem('freeseek:onboarded', '1')
@@ -695,7 +1013,12 @@ export const runInterfaceCases = async ({ run }) => {
       assert.equal(await guide.getByRole('listitem').count(), 4)
       for (const name of ['打开「创建 API Key」页面', '打开「充值」页面', '打开「余额」页面'])
         assert.ok(await guide.getByRole('button', { name, exact: true }).isVisible())
-      const disclosure = guide.getByRole('button', { name: /如何获取 API Key/ })
+      const billing = guide.getByRole('complementary', { name: 'DeepSeek API 充值与扣费说明' })
+      const warning = billing.getByText('充值与 API 费用由 DeepSeek 官方收取。', { exact: true })
+      assert.equal(await warning.evaluate((el) => getComputedStyle(el).color), 'rgb(224, 0, 0)')
+      assert.equal(await warning.evaluate((el) => getComputedStyle(el).fontWeight), '700')
+      assert.ok(await billing.getByText('FreeSeek 和作者仅提供客户端。', { exact: true }).isVisible())
+      const disclosure = guide.getByRole('button', { name: /如何获取 DeepSeek API Key/ })
       await disclosure.click()
       await page.getByLabel('API Key', { exact: true }).fill('synthetic-ui-verified-key')
       await page.evaluate(() => {
@@ -1669,7 +1992,7 @@ export const runInterfaceCases = async ({ run }) => {
         ])
         a.settingsDialog.openSettings('usage')
       })
-      const pricing = page.getByRole('button', { name: '价格设置', exact: true })
+      const pricing = page.getByRole('button', { name: '估算单价', exact: true })
       await pricing.waitFor()
       if (process.env.FREESEEK_TASK_PREVIEWS) {
         await page.screenshot({
@@ -1678,29 +2001,74 @@ export const runInterfaceCases = async ({ run }) => {
       }
       await pricing.click()
       const model = page.getByRole('button', { name: '计价模型', exact: true })
-      assert.match(await model.textContent(), /DeepSeek Flash/)
-      const rates = page.getByRole('spinbutton')
-      assert.equal(await rates.nth(1).inputValue(), '1')
+      assert.match(await model.textContent(), /DeepSeek Flash.*内置单价/)
+      const estimate = page.getByText('这里设置的是估算单价', { exact: true })
+      assert.equal(await estimate.evaluate((el) => getComputedStyle(el).color), 'rgb(224, 0, 0)')
+      const rate = (name) => page.getByRole('spinbutton', { name, exact: true })
+      assert.equal(await rate('缓存未命中 空闲时段').inputValue(), '1')
+      await page.getByRole('button', { name: '高峰时段说明', exact: true }).click()
+      assert.ok(await page.getByText(/北京时间周一至周五/).isVisible())
+      const historyRate = page.getByRole('button', { name: '历史联网工具单价', exact: true })
+      await historyRate.click()
+      assert.equal(await rate('历史联网工具单价').inputValue(), '5')
+      await historyRate.click()
       await model.click()
       await page.getByRole('option', { name: 'DeepSeek V4 Pro', exact: true }).click()
-      assert.equal(await rates.nth(1).inputValue(), '4.5')
-      assert.equal(await rates.nth(4).inputValue(), '9')
+      const proMiss = rate('缓存未命中 空闲时段')
+      assert.equal(await proMiss.inputValue(), '4.5')
+      assert.equal(await rate('缓存未命中 高峰时段').inputValue(), '9')
       if (process.env.FREESEEK_TASK_PREVIEWS) {
         await page.screenshot({
           path: 'tmp/regression/task/pricing-' + page.viewportSize().width + '.png',
         })
       }
-      await rates.nth(1).fill('6')
-      await page.getByRole('button', { name: '保存价格', exact: true }).click()
+      const save = page.getByRole('button', { name: '保存估算单价', exact: true })
+      const confirmation = page.getByRole('dialog', { name: '确认保存估算单价', exact: true })
+      const confirmSave = confirmation.getByRole('button', { name: /^确认保存/ })
+      const storedPrices = () => page.evaluate(() => localStorage.getItem('freeseek:model-prices'))
+      const initialPrices = await storedPrices()
+      await proMiss.fill('-1')
+      assert.equal(await save.isDisabled(), true)
+      await proMiss.fill('6')
+      await page.clock.install()
+      await save.click()
+      assert.equal(await confirmSave.isDisabled(), true)
+      assert.match(await confirmation.getByTestId('pricing-changes').innerText(), /DeepSeek V4 Pro[\s\S]*4\.5[\s\S]*6/)
+      await confirmation.getByRole('button', { name: '返回修改', exact: true }).click()
+      await confirmation.waitFor({ state: 'detached' })
+      assert.equal(await proMiss.inputValue(), '6')
+      assert.equal(await storedPrices(), initialPrices)
+      await save.click()
+      assert.equal(await confirmSave.isDisabled(), true)
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await page.clock.fastForward(8000)
+      assert.equal(await confirmSave.isDisabled(), true)
+      await page.evaluate(() => {
+        delete document.hidden
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await page.clock.fastForward(5000)
+      await confirmation.getByRole('button', { name: '确认保存', exact: true }).waitFor()
+      assert.equal(await storedPrices(), initialPrices)
+      await confirmSave.click()
+      await confirmation.waitFor({ state: 'detached' })
       await page.getByRole('status').filter({ hasText: '已保存' }).waitFor()
       await model.click()
       await page.getByRole('option', { name: /example-model.*报价测试服务/ }).click()
-      assert.equal(await rates.count(), 3)
-      assert.equal(await rates.nth(1).inputValue(), '')
-      await rates.nth(0).fill('0')
-      await rates.nth(1).fill('2')
-      await rates.nth(2).fill('4')
-      await page.getByRole('button', { name: '保存价格', exact: true }).click()
+      assert.match(await model.textContent(), /报价测试服务.*待填写单价/)
+      assert.equal(await page.getByRole('spinbutton').count(), 3)
+      assert.equal(await rate('缓存未命中 单价').inputValue(), '')
+      await rate('缓存命中 单价').fill('0')
+      await rate('缓存未命中 单价').fill('2')
+      await rate('输出 单价').fill('4')
+      await save.click()
+      assert.equal(await confirmSave.isDisabled(), true)
+      await page.clock.fastForward(5000)
+      await confirmSave.click()
+      await confirmation.waitFor({ state: 'detached' })
       await page.getByRole('status').filter({ hasText: '已保存' }).waitFor()
       const values = await page.evaluate(async () => {
         const a = window.__audit
@@ -1718,7 +2086,35 @@ export const runInterfaceCases = async ({ run }) => {
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('usagePricing'))
       await model.click()
       await page.getByRole('option', { name: 'DeepSeek V4 Pro', exact: true }).click()
-      assert.equal(await rates.nth(1).inputValue(), '6')
+      assert.equal(await proMiss.inputValue(), '6')
+      await page.getByRole('button', { name: '恢复内置单价', exact: true }).click()
+      assert.equal(await proMiss.inputValue(), '4.5')
+      const beforeRestore = await storedPrices()
+      assert.match(beforeRestore, /"offPeakMiss":6/)
+      await save.click()
+      assert.equal(await confirmSave.isDisabled(), true)
+      await page.keyboard.press('Escape')
+      await confirmation.waitFor({ state: 'detached' })
+      assert.equal(await storedPrices(), beforeRestore)
+      await save.click()
+      await page.clock.fastForward(5000)
+      await confirmSave.click()
+      await confirmation.waitFor({ state: 'detached' })
+      await page.getByText('已恢复内置单价。', { exact: true }).waitFor()
+      assert.doesNotMatch(await storedPrices(), /deepseek-v4-pro/)
+      await model.click()
+      await page.getByRole('option', { name: /example-model.*报价测试服务/ }).click()
+      const clear = page.getByRole('button', { name: '清除单价', exact: true })
+      await clear.click()
+      const clearing = page.getByRole('dialog', { name: '确认清除估算单价', exact: true })
+      const confirmClear = clearing.getByRole('button', { name: /^确认清除/ })
+      assert.equal(await confirmClear.isDisabled(), true)
+      assert.equal(await rate('缓存未命中 单价').inputValue(), '2')
+      await page.clock.fastForward(5000)
+      await confirmClear.click()
+      await clearing.waitFor({ state: 'detached' })
+      assert.equal(await rate('缓存未命中 单价').inputValue(), '')
+      assert.equal(await storedPrices(), '{}')
     }
   )
 
@@ -1809,15 +2205,29 @@ export const runInterfaceCases = async ({ run }) => {
         const brush = canvas.getContext('2d')
         brush.drawImage(img, 0, 0)
         const { data } = brush.getImageData(0, 0, canvas.width, canvas.height)
-        let brandPixels = 0
+        const colors = new Set()
+        let blues = 0, warm = 0, brandPixels = 0
         for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] < 245) continue
+          blues += Number(data[i + 2] > 165 && data[i + 2] > data[i] + 50)
+          warm += Number(data[i] > 220 && data[i + 2] < data[i] - 30)
+          colors.add((data[i] << 16) + (data[i + 1] << 8) + data[i + 2])
+        }
+        const classic = new Image()
+        classic.src = './startup-classic.png'
+        await classic.decode()
+        brush.clearRect(0, 0, canvas.width, canvas.height)
+        brush.drawImage(classic, 0, 0)
+        const original = brush.getImageData(0, 0, canvas.width, canvas.height).data
+        for (let i = 0; i < original.length; i += 4) {
           brandPixels += Number(
-            data[i] === 52 && data[i + 1] === 93 && data[i + 2] === 204 && data[i + 3] === 255
+            original[i] === 52 && original[i + 1] === 93 && original[i + 2] === 204 && original[i + 3] === 255
           )
         }
-        return brandPixels
+        return { brandPixels, blues, warm, colors: colors.size }
       })
-      assert.ok(art > 200, 'visible whale pixels use the approved blue')
+      assert.ok(art.brandPixels > 200, 'classic whales retain the original brand blue')
+      assert.ok(art.blues > 20000 && art.warm > 2000 && art.colors > 5000, 'default whales keep their blue and warm highlights')
       assert.notEqual(
         await heading.evaluate((node) => getComputedStyle(node).color),
         'rgb(52, 93, 204)'
@@ -1974,7 +2384,7 @@ export const runInterfaceCases = async ({ run }) => {
     async (page) => {
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('account'))
       const guide = page.getByTestId('api-tutorial'),
-        header = guide.getByRole('button', { name: /如何获取 API Key/ })
+        header = guide.getByRole('button', { name: /如何获取 DeepSeek API Key/ })
       assert.equal(await header.getAttribute('aria-expanded'), 'true')
       await header.click()
       await header.click()

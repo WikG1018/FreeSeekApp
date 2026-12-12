@@ -1,4 +1,4 @@
-import logo from '../../assets/logo.png'
+import { currentMark } from '../appIcon.js'
 import downloadQr from '../../assets/share-download-qr.png'
 import { translate } from '../../i18n/index.js'
 import { REPO } from '../update.js'
@@ -191,7 +191,7 @@ export const renderConversationImages = async (
   signal.throwIfAborted()
   const brand = new Image()
   const qr = new Image()
-  brand.src = logo
+  brand.src = currentMark()
   qr.src = downloadQr
   await Promise.all([brand.decode(), qr.decode()])
   signal.throwIfAborted()

@@ -794,6 +794,34 @@ export const runAndroidStabilityCases = async ({ run, behavior }) => {
       assert.deepEqual(result, { restored: '未发送草稿', afterSend: null, afterClear: null })
     }
   )
+  await run('a failed draft write does not block other drafts or erase a newer edit', async (page) => {
+    const result = await page.evaluate(() => {
+      const { drafts } = window.__audit
+      const read = id => JSON.parse(localStorage.getItem('freeseek:draft-texts:' + JSON.stringify(id)))?.text
+      const original = Storage.prototype.setItem
+      drafts.setDraftText('sent', '已发送的文字')
+      drafts.flushDraftTexts()
+      try {
+        Storage.prototype.setItem = function (key, value) {
+          if (key === 'freeseek:draft-texts:"large"') {
+            throw new DOMException('Synthetic capacity limit', 'QuotaExceededError')
+          }
+          return original.call(this, key, value)
+        }
+        drafts.setDraftText('large', '长草稿')
+        drafts.setDraftText('small', '继续写')
+        drafts.clearDraft('sent')
+      } finally {
+        Storage.prototype.setItem = original
+      }
+      const small = read('small')
+      const cleared = read('sent')
+      drafts.setDraftText('large', '修改后的草稿')
+      drafts.flushDraftTexts()
+      return { small, cleared, large: read('large') }
+    })
+    assert.deepEqual(result, { small: '继续写', cleared: '', large: '修改后的草稿' })
+  })
   await run(
     'archive JSON admission rejects huge declared records before reading their bytes',
     async (page) => {

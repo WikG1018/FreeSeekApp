@@ -17,9 +17,13 @@ export type MenuOption = {
 /** 点击触发，向下展开；点外部或 Esc 关闭 */
 export const Menu = ({
   options,
+  aboveCenter,
+  panelClassName,
   children,
 }: {
-  options: MenuOption[]
+  options: MenuOption[] | (() => MenuOption[])
+  aboveCenter?: boolean
+  panelClassName?: string
   children: (props: { open: boolean; toggle: () => void }) => ReactNode
 }) => {
   const [open, setOpen] = useState(false)
@@ -27,7 +31,7 @@ export const Menu = ({
   // 左侧对齐并再左移 5px，让菜单文字与触发元素图标对齐
   const { anchorRef, floatingRef, position } = useAnchoredPosition<HTMLSpanElement, HTMLDivElement>(
     open,
-    { align: 'start', alignOffset: -5, offset: 4 }
+    aboveCenter ? { side: 'top', align: 'center', offset: 7 } : { align: 'start', alignOffset: -5, offset: 4 }
   )
   const returnFocus = () => {
     close()
@@ -52,7 +56,7 @@ export const Menu = ({
         ? createPortal(
             <div
               ref={floatingRef}
-              className={styles.menu}
+              className={clsx(styles.menu, panelClassName)}
               style={position ?? undefined}
               role="menu"
               onKeyDown={(event) => {
@@ -83,7 +87,7 @@ export const Menu = ({
                 }
               }}
             >
-              {options.map((option) => (
+              {(typeof options === 'function' ? options() : options).map((option) => (
                 <button
                   type="button"
                   key={option.key}

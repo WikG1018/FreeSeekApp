@@ -102,9 +102,15 @@ export const flushDraftTexts = () => {
   if (!draftEdits.size) {
     return
   }
+  let cleared: number
   try {
-    const cleared = draftClearTime()
-    for (const [id, edit] of draftEdits) {
+    cleared = draftClearTime()
+  } catch (error) {
+    logEvent('storage', 'drafts.save-failed', diagnosticError(error), 'warn')
+    return
+  }
+  for (const [id, edit] of draftEdits) {
+    try {
       const key = draftTextKey(id)
       const saved = decodeDraftText(localStorage.getItem(key))
       // Compare edit times, independent of which window was closed first.
@@ -114,9 +120,11 @@ export const flushDraftTexts = () => {
         localStorage.setItem(key, JSON.stringify({ text, editedAt }))
       }
       draftEdits.delete(id)
+    } catch (error) {
+      // A large draft can exceed the quota while smaller edits and clears still fit.
+      // Keep only the failed write pending, with its original conflict timestamp.
+      logEvent('storage', 'drafts.save-failed', diagnosticError(error), 'warn')
     }
-  } catch (error) {
-    logEvent('storage', 'drafts.save-failed', diagnosticError(error), 'warn')
   }
 }
 

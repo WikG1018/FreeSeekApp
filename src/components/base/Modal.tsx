@@ -1,11 +1,12 @@
 import clsx from 'clsx'
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { useMobileViewport } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16 } from './icons.js'
-import { hasTransientPanel } from './transientPanel.js'
+import { closeTransientPanel, hasTransientPanel } from './transientPanel.js'
 import { IconButton } from './IconButton.js'
-import { restoreDialogFocus } from './useDialogFocus.js'
+import { restoreDialogFocus, useRevealDialogInput } from './useDialogFocus.js'
 import styles from './Modal.module.css'
 
 /** 当前打开的弹窗，后打开的在末尾；叠放时 Esc 只关闭最上层，原生返回键同理 */
@@ -37,7 +38,7 @@ export const useModalStack = (close: () => void, open = true) => {
     const dismiss = entry.current
     openModals.push(dismiss)
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && isTop()) {
+      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && !event.defaultPrevented && isTop()) {
         event.preventDefault()
         dismiss()
       }
@@ -52,7 +53,7 @@ export const useModalStack = (close: () => void, open = true) => {
   return isTop
 }
 
-/** 退出动画时长：与 sheetOut/dialogOut 的 CSS 时长一致；reduced-motion 下动画瞬时完成 */
+/** Allow the 140ms surface and scrim transitions to finish before unmount. */
 const EXIT_MS = 145
 
 /**
@@ -71,6 +72,7 @@ export const Modal = ({
   centered = false,
   motion = 'standard',
   className,
+  overlayClassName,
   titleClassName,
   mainClassName,
   scrollEdgeFeedback = false,
@@ -91,6 +93,7 @@ export const Modal = ({
   centered?: boolean
   motion?: 'standard' | 'fade'
   className?: string
+  overlayClassName?: string
   titleClassName?: string
   /** 内容区的 class */
   mainClassName?: string
@@ -102,29 +105,25 @@ export const Modal = ({
   const t = useTranslate()
   const titleId = useId()
   const [closing, setClosing] = useState(false)
-  const [entered, setEntered] = useState(false)
+  // The portal is not zoomed. Its content applies the font scale separately.
+  const overlayRef = useMobileViewport(true)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  useRevealDialogInput(overlayRef, contentRef)
   const fading = motion === 'fade'
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   const closingRef = useRef(false)
   const closeTimer = useRef<number>()
   useEffect(() => () => clearTimeout(closeTimer.current), [])
-  useEffect(() => {
-    if (!fading) {
-      return
+  useLayoutEffect(() => {
+    const surface = contentRef.current
+    if (surface?.parentElement) {
+      // Establish a single starting style even in WebViews without @starting-style.
+      // A dismissal can then reverse both transitions at their current position.
+      void getComputedStyle(surface).opacity
+      surface.parentElement.dataset.entered = ''
     }
-    // Paint the initial position before starting a transition that can reverse in place.
-    let enterFrame: number | undefined
-    const prepareFrame = requestAnimationFrame(() => {
-      enterFrame = requestAnimationFrame(() => setEntered(true))
-    })
-    return () => {
-      cancelAnimationFrame(prepareFrame)
-      if (enterFrame !== undefined) {
-        cancelAnimationFrame(enterFrame)
-      }
-    }
-  }, [fading])
+  }, [])
 
   /** 播放退出动画后真正卸载；重复调用只生效一次 */
   const requestCloseRef = useRef<(fromFooter?: boolean) => void>(() => {})
@@ -133,9 +132,11 @@ export const Modal = ({
       return
     }
     closingRef.current = true
+    // pointer-events alone leaves the focused action reachable with Enter.
+    contentRef.current?.setAttribute('inert', '')
     onDismissStart?.()
     setClosing(true)
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       onCloseRef.current()
     } else {
       closeTimer.current = window.setTimeout(() => onCloseRef.current(), EXIT_MS)
@@ -144,7 +145,6 @@ export const Modal = ({
 
   /** 打开前的焦点，关闭后还回去；键盘与读屏用户不会丢掉位置 */
   const previousFocusRef = useRef<HTMLElement | null>(null)
-  const contentRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     previousFocusRef.current =
@@ -173,7 +173,7 @@ export const Modal = ({
   const isTop = useModalStack(() => requestCloseRef.current())
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isTop()) {
+      if (!isTop() || closingRef.current || event.isComposing || event.keyCode === 229) {
         return
       }
       // Tab 焦点陷阱：只在最上层弹窗内循环
@@ -211,23 +211,38 @@ export const Modal = ({
   }, [isTop])
 
   const requestClose = () => requestCloseRef.current()
+  const blockDuringExit = (event: SyntheticEvent) => {
+    if (closingRef.current) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }
   const footerContent =
     typeof footer === 'function' ? footer(() => requestCloseRef.current(true)) : footer
 
   return createPortal(
     <div
+      ref={overlayRef}
       className={clsx(
         styles.overlay,
+        overlayClassName,
         centered && styles.overlayCentered,
         fading && styles.overlayFade,
-        fading && entered && !closing && styles.overlayEntered,
         closing && styles.overlayClosing
       )}
-      onMouseDown={(event) => event.target === event.currentTarget && requestClose()}
+      onPointerDown={(event) => {
+        // Dismiss only the upper panel, keeping its trigger focused in the dialog.
+        if (event.target === event.currentTarget && closeTransientPanel()) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}
+      onMouseDown={(event) => event.target === event.currentTarget && isTop() && requestClose()}
     >
       <div
         className={clsx(
           styles.content,
+          !mainClassName && styles.standard,
           centered && styles.centered,
           closing && styles.contentClosing,
           className
@@ -238,6 +253,9 @@ export const Modal = ({
         aria-labelledby={ariaLabel ? undefined : titleId}
         aria-describedby={ariaDescribedBy}
         ref={contentRef}
+        onClickCapture={blockDuringExit}
+        onSubmitCapture={blockDuringExit}
+        onKeyDownCapture={blockDuringExit}
         tabIndex={-1}
       >
         <div className={styles.header}>

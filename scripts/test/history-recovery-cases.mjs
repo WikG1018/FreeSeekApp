@@ -345,6 +345,8 @@ export const runHistoryRecoveryCases = async (run) => {
     await page.locator('#fs-startup').waitFor({ state: 'hidden' })
     await page.getByText('已自动找回 1 个对话，备份里缺少 1 份附件。', { exact: true }).waitFor()
     await page.getByTestId('chat-composer').waitFor()
+    assert.equal(await page.getByRole('dialog', { name: '作者寄语', exact: true }).count(), 0)
+    assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:author-note-seen')), null)
     const session = await page.evaluate(() => window.__audit.db.loadSession('vault-ui-restored'))
     assert.equal(session.messages[0].content, '从本机副本找回的正文')
     assert.equal(session.messages[0].files[0].name, '样本.txt')

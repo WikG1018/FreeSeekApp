@@ -13,6 +13,7 @@ import styles from './MobileHeader.module.css'
  */
 export const MobileHeader = ({
   title,
+  prefix,
   headerRef,
   openAssistant,
   onTop,
@@ -21,6 +22,7 @@ export const MobileHeader = ({
   openBranchSource,
 }: {
   title?: string
+  prefix?: string
   headerRef?: Ref<HTMLDivElement>
   openAssistant?: () => void
   onTop?: () => void
@@ -56,7 +58,8 @@ export const MobileHeader = ({
         <>
           {openAssistant && onTop ? (
             <SessionTitle
-              title={title}
+              title={(prefix ?? '') + title}
+              label={prefix ? <><span className={styles.prefix}>{prefix}</span>{title}</> : undefined}
               className={styles.title}
               headingClassName={styles.titleHeading}
               textClassName={styles.titleText}

@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { IconChevronDownOutline14 } from '../base/icons.js'
+import { watchUiMotion } from '../../utils/uiMotion.js'
 import styles from './SettingsDisclosure.module.css'
 
 /** A compact in-page disclosure; its controls retain drafts and are disabled while collapsed. */
@@ -30,7 +31,7 @@ export const SettingsDisclosure = ({
   const expanded = open ?? local
   const id = useId()
   const shelf = useRef<HTMLDivElement>(null)
-  const animation = useRef<Animation | null>(null)
+  const stopMotion = useRef<() => void>()
   const previous = useRef(expanded)
   const Heading = settingRow ? 'h3' : 'h2'
   useLayoutEffect(() => {
@@ -38,13 +39,14 @@ export const SettingsDisclosure = ({
     if (!element) {
       return
     }
-    const start = element.getBoundingClientRect().height
-    animation.current?.cancel()
-    animation.current = null
     const changed = previous.current !== expanded
     previous.current = expanded
+    // Read local layout pixels while any previous transition is still painted.
+    const start = changed ? element.offsetHeight : 0
+    stopMotion.current?.()
+    stopMotion.current = undefined
     element.hidden = !expanded
-    if (!changed || !element.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!changed || document.hidden || !element.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       return
     }
     element.hidden = false
@@ -54,16 +56,13 @@ export const SettingsDisclosure = ({
       easing: 'cubic-bezier(.2,.72,.25,1)',
       fill: 'both',
     })
-    animation.current = effect
-    effect.onfinish = () => {
-      if (animation.current === effect) {
-        element.hidden = !expanded
-        animation.current = null
-        effect.cancel()
-      }
-    }
+    stopMotion.current = watchUiMotion(effect, () => {
+      element.hidden = !expanded
+      effect.cancel()
+      stopMotion.current = undefined
+    })
   }, [expanded])
-  useEffect(() => () => animation.current?.cancel(), [])
+  useEffect(() => () => stopMotion.current?.(), [])
   return (
     <section
       data-testid={testId}

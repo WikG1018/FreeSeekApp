@@ -1,4 +1,4 @@
-import type { Message, Session } from './types.js'
+import type { AssistantMessage, Message, Session } from './types.js'
 
 /** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间。 */
 export const normalizeSession = (session: Session): Session =>
@@ -14,14 +14,21 @@ export const normalizeSession = (session: Session): Session =>
         })),
       }
 
-/** 展示内容与请求上下文共用当前选中的分支路径。 */
+const visiblePaths = new WeakMap<Message[], { rootId: string | null; path: Message[] }>()
+
+/** 展示内容与请求上下文共用当前选中的分支路径。消息有改动时会生成新的数组。 */
 export const getVisibleMessages = (session: Pick<Session, 'messages' | 'rootMessageId'>): Message[] => {
-  if (session.rootMessageId === undefined) {
-    return session.messages
+  const { messages, rootMessageId } = session
+  if (rootMessageId === undefined) {
+    return messages
   }
-  const byId = new Map(session.messages.map((message) => [message.id, message]))
+  const cached = visiblePaths.get(messages)
+  if (cached?.rootId === rootMessageId) {
+    return cached.path
+  }
+  const byId = new Map(messages.map((message) => [message.id, message]))
   const path: Message[] = []
-  let id = session.rootMessageId
+  let id = rootMessageId
   while (id) {
     const message = byId.get(id)
     if (!message) {
@@ -31,19 +38,30 @@ export const getVisibleMessages = (session: Pick<Session, 'messages' | 'rootMess
     byId.delete(id)
     id = message.selectedChildId ?? null
   }
+  visiblePaths.set(messages, { rootId: rootMessageId, path })
   return path
 }
 
 export type MessageVersions = { ids: string[]; index: number }
+const messageVersions = new WeakMap<Message[], {
+  linear: boolean
+  versions: ReadonlyMap<string, MessageVersions>
+}>()
 
 /** 一次遍历收集兄弟版本；版本列表未变化时复用旧对象与索引，避免流式正文更新重绘历史消息。 */
 export const buildMessageVersions = (
   session: Session,
   previous: ReadonlyMap<string, MessageVersions>
 ): ReadonlyMap<string, MessageVersions> => {
+  const { messages, rootMessageId } = session
+  const linear = rootMessageId === undefined
+  const cached = messageVersions.get(messages)
+  if (cached?.linear === linear) {
+    return cached.versions
+  }
   const groups = new Map<string | null | undefined, string[]>()
-  for (const message of session.messages) {
-    const key = session.rootMessageId === undefined ? message.id : message.parentId
+  for (const message of messages) {
+    const key = linear ? message.id : message.parentId
     const ids = groups.get(key)
     if (ids) {
       ids.push(message.id)
@@ -53,7 +71,7 @@ export const buildMessageVersions = (
   }
 
   const versions = new Map<string, MessageVersions>()
-  let unchanged = previous.size === session.messages.length
+  let unchanged = previous.size === messages.length
   for (const ids of groups.values()) {
     const cachedIds = previous.get(ids[0])?.ids
     const stableIds =
@@ -70,7 +88,37 @@ export const buildMessageVersions = (
       }
     })
   }
-  return unchanged ? previous : versions
+  const result = unchanged ? previous : versions
+  messageVersions.set(messages, { linear, versions: result })
+  return result
+}
+
+/** A streamed reply changes its body and progress without changing the conversation tree. */
+export const replaceReplyBody = (session: Session, reply: AssistantMessage): Session => {
+  const index = session.messages.findLastIndex(({ id }) => id === reply.id)
+  if (index < 0) {
+    return session
+  }
+  const old = session.messages[index]
+  const replacement = { ...reply, parentId: old.parentId, selectedChildId: old.selectedChildId }
+  const messages = session.messages.slice()
+  messages[index] = replacement
+  const cachedVersions = messageVersions.get(session.messages)
+  if (cachedVersions) {
+    messageVersions.set(messages, cachedVersions)
+  }
+  const cachedPath = visiblePaths.get(session.messages)
+  if (cachedPath && cachedPath.rootId === session.rootMessageId) {
+    const visibleIndex = cachedPath.path.lastIndexOf(old)
+    if (visibleIndex < 0) {
+      visiblePaths.set(messages, cachedPath)
+    } else {
+      const path = cachedPath.path.slice()
+      path[visibleIndex] = replacement
+      visiblePaths.set(messages, { rootId: cachedPath.rootId, path })
+    }
+  }
+  return { ...session, messages }
 }
 
 /** 新消息挂在指定父节点下，并选择新分支；原节点与其后续对话保持不变。 */

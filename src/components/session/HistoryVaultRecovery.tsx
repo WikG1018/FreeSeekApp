@@ -55,6 +55,33 @@ export const useHistoryVaultRestore = (onResult: (result: HistoryVaultResult) =>
   return { working, failed, restore, clearFailure: () => setFailed(false) }
 }
 
+export const HistoryRestoreProgress = ({ compact = false }: { compact?: boolean }) => {
+  const t = useTranslate()
+  const vault = useHistoryVault()
+  const stage = vault.phase === 'restoring' ? vault.restoreStage : undefined
+  const isFile = stage === 'originals'
+  const stageTotal = isFile ? vault.protectedOriginals : vault.protectedSessions
+  const stageCount = Math.max(0, vault.processed - (isFile ? (vault.protectedSessions ?? 0) : 0))
+  const countKnown = (stage === 'sessions' || isFile) && stageTotal !== null && stageTotal > 0
+  const stageLabel = t(stage === 'commit' ? 'historyRestoreCommit' : isFile ? 'historyRestoreFiles' :
+    stage === 'sessions' ? 'historyRestoreChats' : 'historyVaultChecking')
+  return (
+    <div className={styles.progress}>
+      <div className={styles.progressLabel}>
+        <span>
+          {compact && (
+            <><strong>{t('historyRestoreTitle')}</strong><span aria-hidden="true"> · </span></>
+          )}
+          <span role="status">{stageLabel}</span>
+        </span>
+        {countKnown && <span className={styles.count} aria-hidden="true">{Math.min(stageCount, stageTotal)} / {stageTotal}</span>}
+      </div>
+      <progress aria-label={stageLabel} max={countKnown ? stageTotal : 1}
+        value={countKnown ? Math.min(stageCount, stageTotal) : undefined} />
+    </div>
+  )
+}
+
 export const HistoryStartupState = ({
   message, native, offerRestore, allowFresh, disabled, onRetry, onSettings, onFresh, onResult,
 }: {
@@ -80,13 +107,6 @@ export const HistoryStartupState = ({
   const running = native && (working || vault.phase === 'restoring')
   const offer = native && offerRestore && hasHistoryVaultCopy(vault)
   const checking = native && offerRestore && vault.phase === 'checking'
-  const stage = vault.phase === 'restoring' ? vault.restoreStage : undefined
-  const isFile = stage === 'originals'
-  const stageTotal = isFile ? vault.protectedOriginals : vault.protectedSessions
-  const stageCount = Math.max(0, vault.processed - (isFile ? (vault.protectedSessions ?? 0) : 0))
-  const countKnown = (stage === 'sessions' || isFile) && stageTotal !== null && stageTotal > 0
-  const stageLabel = t(stage === 'commit' ? 'historyRestoreCommit' : isFile ? 'historyRestoreFiles' :
-    stage === 'sessions' ? 'historyRestoreChats' : 'historyVaultChecking')
   return (
     <section className={styles.startup} aria-labelledby="history-startup-title">
       <span className={styles.mark} aria-hidden="true"><IconDataOutline16 /></span>
@@ -97,14 +117,7 @@ export const HistoryStartupState = ({
           : t(message)}
       </p>
       {running ? (
-        <div className={styles.progress}>
-          <div className={styles.progressLabel}>
-            <span role="status">{stageLabel}</span>
-            {countKnown && <span className={styles.count} aria-hidden="true">{Math.min(stageCount, stageTotal)} / {stageTotal}</span>}
-          </div>
-          <progress aria-label={stageLabel} max={countKnown ? stageTotal : 1}
-            value={countKnown ? Math.min(stageCount, stageTotal) : undefined} />
-        </div>
+        <HistoryRestoreProgress />
       ) : checking ? <p role="status">{t('historyVaultChecking')}</p> : (
         <>
           {(failed || (offer && vault.phase === 'error')) &&

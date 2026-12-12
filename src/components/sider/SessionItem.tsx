@@ -35,7 +35,7 @@ export const SessionItem = memo(function SessionItem({
 }: {
   session: SessionSummary
   active: boolean
-  onDelete: () => void
+  onDelete: (session: SessionSummary) => void
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
@@ -83,14 +83,20 @@ export const SessionItem = memo(function SessionItem({
     return (
       <input
         className={styles.renameInput}
+        aria-label={t('sessionItemMenuRenameOption')}
         defaultValue={displayTitle}
         autoFocus
         onFocus={(event) => event.target.select()}
         onBlur={(event) => finish(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) {
+            return
+          }
+          if (event.key === 'Enter') {
+            event.preventDefault()
             finish(event.currentTarget.value)
           } else if (event.key === 'Escape') {
+            event.preventDefault()
             setEditing(false)
           }
         }}
@@ -144,7 +150,7 @@ export const SessionItem = memo(function SessionItem({
         </span>
         <div className={styles.action} onClick={(event) => event.stopPropagation()}>
           <Menu
-            options={[
+            options={() => [
               {
                 key: 'pin',
                 label: t(session.pinned ? 'sessionUnpin' : 'sessionPin'),
@@ -193,7 +199,7 @@ export const SessionItem = memo(function SessionItem({
                 label: t('delete'),
                 icon: <IconTrashOutline16 />,
                 danger: true,
-                onSelect: onDelete,
+                onSelect: () => onDelete(session),
               },
             ]}
           >

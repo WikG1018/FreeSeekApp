@@ -4,6 +4,95 @@ import { resolve } from 'node:path'
 import { unzipSync, strFromU8 } from 'fflate'
 
 export const runStabilityCases = async ({ run, behavior, uploads, maxActive, root }) => {
+  const startPartialReply = async (page, id) => {
+    await page.evaluate(async (id) => {
+      const a = window.__audit
+      const f = a.fixtures
+      await a.seed([f.session({ id, title: '后台保存测试', messages: [
+        f.user('original-question', '前一轮问题'), f.assistant('original-reply', '前一轮回复'),
+      ] })])
+      a.settings.setApiKey('synthetic-chat-key')
+      const put = IDBObjectStore.prototype.put
+      window.__snapshotWrites = 0
+      IDBObjectStore.prototype.put = function(value, ...args) {
+        if (value?.id === id && Array.isArray(value.messages)) window.__snapshotWrites++
+        return put.call(this, value, ...args)
+      }
+      const fetchOriginal = window.fetch
+      window.fetch = (url, init) => {
+        if (!String(url).endsWith('/messages')) return fetchOriginal(url, init)
+        return Promise.resolve(new Response(new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder()
+            const emit = (event) => controller.enqueue(encoder.encode('data: ' + JSON.stringify(event) + '\n\n'))
+            emit({ type: 'message_start', message: { usage: { input_tokens: 20, output_tokens: 0 } } })
+            emit({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '第一段' } })
+            window.__appendReply = () => emit({
+              type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '、第二段' },
+            })
+          },
+        }), { headers: { 'Content-Type': 'text/event-stream' } }))
+      }
+      a.drafts.setDraftText(id, '测试后台保存')
+      if (!a.store.sendMessage(id)) throw new Error('Fixture did not start the reply')
+    }, id)
+  }
+
+  await run('a foreground partial answer is checkpointed before pagehide and survives reload', async (page) => {
+    const id = 'foreground-write-count'
+    await startPartialReply(page, id)
+    await page.waitForFunction(() => window.__snapshotWrites >= 2)
+    const before = await page.evaluate(async id => {
+      const a = window.__audit, saved = await a.db.loadSession(id)
+      return a.reply.getReplyText(saved.messages.at(-1))
+    }, id)
+    assert.equal(before, '第一段')
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    const restored = await page.evaluate(async id => {
+      const a = window.__audit, saved = await a.db.loadSession(id)
+      return a.reply.getReplyText(saved.messages.at(-1))
+    }, id)
+    assert.equal(restored, before)
+  })
+
+  await run('backgrounding an active reply saves new content without rewriting an already saved snapshot', async (page) => {
+    const id = 'background-write-count'
+    await startPartialReply(page, id)
+    const saveOnHide = () => page.evaluate(async (id) => {
+      window.dispatchEvent(new Event('pagehide'))
+      const saved = await window.__audit.db.loadSession(id)
+      return {
+        writes: window.__snapshotWrites,
+        text: window.__audit.reply.getReplyText(saved.messages.at(-1)),
+      }
+    }, id)
+    await page.getByText('第一段', { exact: true }).waitFor()
+    const first = await saveOnHide()
+    assert.deepEqual(first, { writes: 2, text: '第一段' })
+    assert.deepEqual(await saveOnHide(), first)
+
+    await page.evaluate(() => window.__appendReply())
+    await page.getByText('第一段、第二段', { exact: true }).waitFor()
+    const second = await saveOnHide()
+    assert.deepEqual(second, { writes: 3, text: '第一段、第二段' })
+    assert.deepEqual(await saveOnHide(), second)
+
+    const stopped = await page.evaluate(async (id) => {
+      const { store, waitIdle, db, diagnostics } = window.__audit
+      store.stopReply(id)
+      await waitIdle()
+      const saved = await db.loadSession(id)
+      const { events } = await diagnostics.readDiagnosticLogs()
+      return {
+        status: saved.messages.at(-1).status,
+        cancelled: events.some(event => event.event === 'reply.attempt.cancelled' && event.level === 'info'),
+        failed: events.some(event => event.event === 'reply.attempt.failed'),
+      }
+    }, id)
+    assert.deepEqual(stopped, { status: 'stopped', cancelled: true, failed: false })
+  })
+
   await run(
     'chat usage display switch persists while costs remain recorded and attachment notes stay hidden',
     async (page) => {
@@ -101,6 +190,35 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
       assert.equal(await page.getByText('Short branch answer', { exact: true }).count(), 1)
     }
   )
+
+  await run('switching reply versions in dense history keeps the chosen answer on screen', async (page) => {
+    await page.setViewportSize({ width: 390, height: 810 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const messages = Array.from({ length: 24 }, (_, i) => [
+        f.user('intro-' + i, '之前的问题 ' + i),
+        f.assistant('reply-' + i, i === 23 ? '分段说明\n\n'.repeat(160) : '之前的回答'),
+      ]).flat()
+      messages.push(f.user('branch-q', '还有其他方案吗？'), f.assistant('old-end', '第一种方案'))
+      const session = a.branches.normalizeSession(f.session({ messages }))
+      const path = [f.assistant('new-end', '第二种方案')]
+      for (let i = 0; i < 30; i++) {
+        path.push(f.user('more-' + i, '追问'), f.assistant('later-' + i, '后续回复'))
+      }
+      await a.seed([a.branches.selectVersion(a.branches.appendBranch(session, 'branch-q', path), 'old-end')])
+    })
+    const list = page.getByTestId('message-scroll')
+    await list.locator('[data-message-version="old-end"]').waitFor()
+    assert.ok(await list.locator('[data-message-id]').count() < 12)
+    await page.getByRole('button', { name: '下一个版本', exact: true }).click()
+    const chosen = list.locator('[data-message-version="new-end"]')
+    assert.equal(await chosen.count(), 1)
+    const bounds = await chosen.boundingBox()
+    assert.ok(bounds && bounds.y > 0 && bounds.y + bounds.height < 810)
+    await page.getByRole('button', { name: '上一个版本', exact: true }).click()
+    assert.equal(await list.locator('[data-message-version="old-end"]').count(), 1)
+  })
 
   await run(
     'offline update check restores verified ready APK and failed installation stays recoverable',
@@ -1418,10 +1536,10 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
       })
       assert.equal(result.count, 2001)
       assert.ok(result.textCharacters >= 2_000_000)
-      assert.equal(result.rendered, 20)
+      assert.equal(result.rendered, 6)
       assert.ok(result.domNodes < 1500)
       await page.getByRole('button', { name: /加载更早的消息/ }).click()
-      assert.equal(await page.locator('.ds-assistant-message-main-content').count(), 40)
+      assert.equal(await page.locator('.ds-assistant-message-main-content').count(), 26)
     }
   )
 
@@ -1440,19 +1558,20 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
         return {
           original:
             a.store.useChatStore.getState().sessionCache[session.id].messages[0].content.length,
-          rendered: document.body.textContent.length,
+          // Count the app content. The surrounding HTML also contains the startup guard and styles.
+          rendered: document.getElementById('root').textContent.length,
           payload: JSON.stringify(
             a.reply.toRequestMessages(session.messages, f.user('new', 'Continue'))
           ).length,
         }
       })
       assert.equal(result.original, 1_000_000)
-      assert.ok(result.rendered < 20000)
+      assert.ok(result.rendered < 10000)
       assert.ok(result.payload > 1_000_000)
       await page.getByRole('button', { name: /展开全文/ }).click()
-      assert.ok((await page.locator('body').textContent()).length > 1_000_000)
+      assert.ok((await page.locator('#root').textContent()).length > 1_000_000)
       await page.getByRole('button', { name: '收起全文', exact: true }).click()
-      assert.ok((await page.locator('body').textContent()).length < 20000)
+      assert.ok((await page.locator('#root').textContent()).length < 10000)
     }
   )
 

@@ -1,6 +1,11 @@
 .overlay {
+  --modal-viewport-height: var(--app-viewport-height, var(--fs-viewport-height));
   position: fixed;
-  inset: 0;
+  inset: var(--app-viewport-top, 0px) 0 auto;
+  box-sizing: border-box;
+  height: var(--app-viewport-height, 100%);
+  /* Global reduced-motion durations must not animate keyboard geometry. */
+  transition-property: none;
   z-index: 1000;
   display: flex;
   align-items: center;
@@ -11,28 +16,26 @@
 [data-ds-dark-theme] .overlay {
   --modal-scrim: rgba(0, 0, 0, 0.55);
 }
+/* Windows title bar occupies the top inset, including for full-height readers. */
+:root[data-fs-window] .overlay {
+  --modal-body-height: calc(var(--modal-viewport-height) - var(--fs-safe-top));
+  padding-top: var(--fs-safe-top);
+}
+:root[data-fs-window] .overlay > .content {
+  --fs-viewport-height: var(--modal-body-height);
+  --fs-safe-top: 0px;
+}
 .overlay::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
   background: var(--modal-scrim);
-  animation: scrimIn 150ms ease-out both;
-}
-.overlayClosing::before {
-  animation: scrimOut var(--fs-duration-quick) ease-in both;
-}
-@keyframes scrimIn {
-  from {
-    opacity: 0;
-  }
-}
-@keyframes scrimOut {
-  to {
-    opacity: 0;
-  }
+  opacity: 0;
+  transition: opacity 150ms ease-out;
 }
 .content {
+  --fs-viewport-height: var(--modal-viewport-height);
   zoom: var(--fs-overlay-scale);
   --surface-travel: 7px;
   display: flex;
@@ -50,28 +53,14 @@
   font-size: 14px;
   line-height: 22px;
   box-shadow: 0 12px 40px rgba(16, 23, 39, 0.15);
-  animation: surfaceIn 170ms var(--fs-ease-out) both;
+  opacity: 0;
+  transform: translateY(var(--surface-travel));
+  transition:
+    opacity 170ms var(--fs-ease-out),
+    transform 170ms var(--fs-ease-out);
 }
 .contentClosing {
-  animation: surfaceOut var(--fs-duration-quick) ease-in both;
   pointer-events: none;
-}
-@keyframes surfaceIn {
-  from {
-    transform: translateY(var(--surface-travel));
-  }
-}
-@keyframes surfaceOut {
-  to {
-    transform: translateY(var(--surface-travel));
-  }
-}
-
-.overlayFade::before,
-.overlayFade .content {
-  animation: none;
-  opacity: 0;
-  transition: opacity 180ms var(--fs-ease-out);
 }
 
 .overlayFade .content {
@@ -81,17 +70,17 @@
     transform 210ms var(--fs-ease-out);
 }
 
-.overlayFade.overlayEntered::before,
-.overlayFade.overlayEntered .content {
+.overlay[data-entered]:not(.overlayClosing)::before,
+.overlay[data-entered]:not(.overlayClosing) > .content {
   opacity: 1;
 }
 
-.overlayFade.overlayEntered .content {
+.overlay[data-entered]:not(.overlayClosing) > .content {
   transform: none;
 }
 
-.overlayFade.overlayClosing::before,
-.overlayFade.overlayClosing .content {
+.overlayClosing::before,
+.overlayClosing > .content {
   transition-duration: var(--fs-duration-quick);
   transition-timing-function: cubic-bezier(0.4, 0, 0.65, 1);
 }
@@ -124,11 +113,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .overlay::before,
-  .content {
-    animation: none;
-  }
-
-  .overlayFade::before,
+  .content,
   .overlayFade .content {
     opacity: 1;
     transform: none;
@@ -171,4 +156,29 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-top: var(--modal-footer-gap, 20px);
+}
+
+/* In landscape a keyboard may leave less room than the header and footer combined.
+   Scroll the whole form, keeping custom readers' own scroll areas intact. */
+.overlay[data-form-compact] > .standard {
+  --modal-header-gap: 4px;
+  --modal-footer-gap: 4px;
+  max-height: calc((var(--fs-viewport-height) - var(--fs-safe-top) - var(--fs-safe-bottom) - 8px) / var(--fs-overlay-scale));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
+  padding-block: 6px calc(6px + var(--fs-safe-bottom));
+}
+.overlay[data-form-compact] > .standard > .main {
+  flex-shrink: 0;
+  overflow: visible;
+}
+.overlay[data-form-compact] > .standard textarea {
+  max-height: calc((var(--fs-viewport-height) - var(--fs-safe-top) - var(--fs-safe-bottom) - 24px) / var(--fs-overlay-scale));
+}
+@media not all and (min-width: 768px) {
+  /* Leave room for search results while the reader's find field has the keyboard. */
+  .overlay[data-ime-compact] > .content:not(.standard) > .footer {
+    display: none;
+  }
 }

@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import { nativeColors } from '../../app/nativeAppearance.js'
 import { createId } from '../../utils/id.js'
 import { commitSha, githubRepo } from './githubRead.js'
 import { publicWebUrl, readPublicWeb } from './publicWeb.js'
@@ -52,6 +53,8 @@ const Native = registerPlugin<{
     label: string
     back: string
     dark: boolean
+    background?: string
+    foreground?: string
     waitForClose?: boolean
     loading: string
     failed: string
@@ -180,7 +183,10 @@ export const openWorkspacePreview = (
   files: SourceProject,
   entry: string,
   display: { label: string; back: string; dark: boolean; loading: string; failed: string; waitForClose?: boolean }
-) => Native.preview({ id: createId(), files, entry, ...display })
+) => {
+  const { background, foreground } = nativeColors()
+  return Native.preview({ id: createId(), files, entry, ...display, background, foreground })
+}
 
 export const captureReader = async (area: DOMRect) => {
   const id = createId()

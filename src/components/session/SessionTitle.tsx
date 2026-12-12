@@ -1,8 +1,10 @@
+import type { ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useLongPress } from '../base/useLongPress.js'
 
 export const SessionTitle = ({
   title,
+  label,
   className,
   headingClassName,
   textClassName,
@@ -10,6 +12,7 @@ export const SessionTitle = ({
   onAssistant,
 }: {
   title: string
+  label?: ReactNode
   className: string
   headingClassName: string
   textClassName?: string
@@ -48,7 +51,7 @@ export const SessionTitle = ({
           }
         }}
       >
-        {textClassName ? <span className={textClassName}>{title}</span> : title}
+        {textClassName ? <span className={textClassName}>{label ?? title}</span> : title}
       </button>
     </h1>
   )

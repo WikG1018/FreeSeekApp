@@ -5,6 +5,7 @@ import { historyVaultAvailable } from './historyVaultNative.js'
 import { readLocalCheckpoint } from './historyCheckpoint.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
+import { ReplyConnectionLost } from '../api/errorTypes.js'
 import { translate, type TranslationMessage, type TranslationParams } from '../../i18n/index.js'
 import {
   supportsOfficialChatExtensions,
@@ -34,7 +35,7 @@ import { thirdPartySearchKey, useSettings } from '../settings.js'
 import { UnsupportedImageError } from '../image.js'
 import { beginDiagnosticOperation, diagnosticError, logEvent } from '../diagnostics/log.js'
 import { requestPersistentStorage } from '../storagePersistence.js'
-import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import { appendBranch, getVisibleMessages, normalizeSession, replaceReplyBody, selectVersion } from './branches.js'
 import { createBranchSnapshot } from './forkConversation.js'
 import * as db from './db.js'
 import { allSessionMessages, mapSessionMessages, sessionOriginalIds } from './sessionData.js'
@@ -189,6 +190,8 @@ import {
   settleReply,
   toRequestMessages,
 } from './reply.js'
+import { interruptedTurns, withInterruptedContext, type InterruptedTurn } from './interruptedContext.js'
+import { watchReplyConnection } from './networkRecovery.js'
 import { addGenerationTiming, createReplyOutputMeter } from './replyTiming.js'
 import { localPdfMessages, streamOfficialChat, streamPresetDeepSeekTurn } from './officialTurn.js'
 import {
@@ -364,6 +367,35 @@ const sessionAccess = new Map<string, number>()
 const unsavedSessions = new Set<string>()
 /** 保存失败时保留原件，重试成功后才释放。 */
 const pendingFiles = new Map<string, db.StoredFile[]>()
+
+const PROGRESS_SAVE_WINDOW = 8_000
+const progressSaves = new Map<string, ReturnType<typeof setTimeout>>()
+
+const cancelProgressSave = (sessionId: string) => {
+  const timer = progressSaves.get(sessionId)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    progressSaves.delete(sessionId)
+  }
+}
+
+/** Coalesce intermediate snapshots. A final, explicit save always cancels the timer. */
+const scheduleProgressSave = (sessionId: string, delay = PROGRESS_SAVE_WINDOW) => {
+  unsavedSessions.add(sessionId)
+  if (progressSaves.has(sessionId)) {
+    return
+  }
+  const timer = setTimeout(() => {
+    if (progressSaves.get(sessionId) !== timer) {
+      return
+    }
+    progressSaves.delete(sessionId)
+    if (!get().importingHistory && !deletingSessions.has(sessionId)) {
+      void persist(sessionId)
+    }
+  }, delay)
+  progressSaves.set(sessionId, timer)
+}
 type AdmittedDraft = {
   owner: string | null
   sessionId: string
@@ -501,14 +533,7 @@ const updateSession = (id: string, update: (session: Session) => Session) =>
   })
 
 const updateReply = (sessionId: string, reply: AssistantMessage) =>
-  updateSession(sessionId, (session) => ({
-    ...session,
-    messages: session.messages.map((message) =>
-      message.id === reply.id
-        ? { ...reply, parentId: message.parentId, selectedChildId: message.selectedChildId }
-        : message
-    ),
-  }))
+  updateSession(sessionId, (session) => replaceReplyBody(session, reply))
 
 const saveFailure = (error: unknown): ChatSaveFailure => {
   if (error instanceof db.ChangedSessionError) {
@@ -553,6 +578,7 @@ const persist = async (
   }
   const session = getSession(sessionId)
   if (session) {
+    cancelProgressSave(sessionId)
     unsavedSessions.add(sessionId)
     if (deletingSessions.has(sessionId)) {
       return false
@@ -683,6 +709,16 @@ export const retrySaveSessions = (): Promise<boolean> => {
   }))
 }
 
+/** 同步只接收已保存且没有待写操作的会话。 */
+export const conversationBusyForSync = (id: string) => {
+  const state = get()
+  return deletingSessions.has(id) || unsavedSessions.has(id) || pendingFiles.has(id) ||
+    queueAdmissions.has(id) || queueWrites.has(id) || contextWrites.has(id) ||
+    !!state.sendQueues.get(id)?.saved || Object.hasOwn(state.streaming, id) ||
+    Object.hasOwn(state.sessionSaveErrors, id) || Object.hasOwn(state.compressing, id) ||
+    Object.hasOwn(state.manualCompression, id)
+}
+
 export const unsavedChatSnapshot = () => {
   flushChatUpdates()
   const sessions: Session[] = []
@@ -766,8 +802,9 @@ export const flushChatUpdates = () => {
   streamFlushes.forEach((flush) => flush())
 }
 
-/** An in-app update can restart the WebView immediately. Commit visible chats before launching it. */
-export const saveChatsBeforeRestart = async () => {
+/** Capture everything visible at a close request. A live stream may still append
+ * more tokens while the snapshot is being committed. Updates also require idle state. */
+const saveVisibleChats = async (requireIdle: boolean) => {
   if (get().importingHistory) {
     return false
   }
@@ -775,23 +812,21 @@ export const saveChatsBeforeRestart = async () => {
   flushChatUpdates()
   const ids = new Set([...unsavedSessions, ...streamFlushes.keys()])
   const saved = await Promise.all([...ids].map((id) => persist(id)))
-  return saved.every(Boolean) && !get().importingHistory && unsavedSessions.size === 0
+  return saved.every(Boolean) && !get().importingHistory && (!requireIdle || unsavedSessions.size === 0)
 }
+
+export const saveChatsBeforeRestart = () => saveVisibleChats(true)
 
 /** 离开前先合并尚未绘制的增量；隐藏期间浏览器可能暂停动画帧。 */
 export const bindChatPersistence = () => {
+  const unbindClose = window.freeseekBeforeClose?.(() => saveVisibleChats(false))
   const save = () => {
     if (get().importingHistory) {
       return
     }
-    for (const [id, flush] of streamFlushes) {
-      flush()
-      persist(id)
-    }
+    flushChatUpdates()
     for (const id of unsavedSessions) {
-      if (!streamFlushes.has(id)) {
-        persist(id)
-      }
+      void persist(id)
     }
   }
   const onVisibilityChange = () => {
@@ -835,6 +870,7 @@ export const bindChatPersistence = () => {
     }
   })
   return () => {
+    unbindClose?.()
     unbindTools()
     unbindMemory()
     document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -1125,7 +1161,6 @@ export const initChat = (allowEmpty = false): Promise<void> => {
         if (historyVaultAvailable()) {
           void import('./historyVault.js').then(vault => vault.protectAllHistory(false, !allowEmpty))
         }
-        void requestPersistentStorage()
         const missingModes = summaries.filter(({ mode }) => mode === undefined).map(({ id }) => id)
         if (missingModes.length) {
           void db
@@ -1393,6 +1428,7 @@ export const replaceHistory = (
       }
       await forgetTaskReminders()
       sessionAccess.clear()
+      progressSaves.forEach((_, id) => cancelProgressSave(id))
       unsavedSessions.clear()
       pendingFiles.clear()
       admittedDrafts.clear()
@@ -1431,15 +1467,23 @@ export const replaceHistory = (
     }
   })
 
+type OpenChatRecovery = {
+  session: Session
+  revision?: string
+  files?: db.StoredFile[]
+  restoredId?: string
+}
+
 export const mergeHistory = (
-  write: (reservedFileIds: ReadonlySet<string>) => Promise<void>,
+  write: (reservedFileIds: ReadonlySet<string>, openChats: ReadonlyMap<string, OpenChatRecovery>) => Promise<void>,
   choose: (preview: db.HistoryImportPreview) => Promise<ReadonlySet<string> | null>,
   rollback: () => Promise<void>,
   repairs?: ReadonlyMap<string, string | null>,
-  { onlyAfterLoss = false, discardLegacyStaging = false, importedWorkspaces }: {
+  { onlyAfterLoss = false, discardLegacyStaging = false, importedWorkspaces, expected }: {
     onlyAfterLoss?: boolean | 'missing'
     discardLegacyStaging?: boolean
     importedWorkspaces?: () => ReadonlyMap<string, readonly string[]> | undefined
+    expected?: db.ExpectedConversation
   } = {}
 ) =>
   db.withHistoryReplacement(async () => {
@@ -1447,18 +1491,49 @@ export const mergeHistory = (
     if (get().importingHistory) {
       throw new BackupError('backupOtherTabBusy')
     }
-    set({ importingHistory: true })
+    // Background single-chat updates have their own revision check. A global
+    // import flag would cancel dictation, disable send and reset other editors.
+    const quiet = expected?.background
+    if (!quiet) { set({ importingHistory: true }) }
+    const idle = () => {
+      if (quiet && (quiet.aborted || !get().ready || get().historyMissing ||
+        Object.keys(get().streaming).length || unsavedSessions.size ||
+        (expected && conversationBusyForSync(expected.id)))) {
+        throw new BackupError('backupConversationBusy')
+      }
+    }
     try {
+      idle()
       await Promise.all(deletionTasks)
       await Promise.all([...queueWrites.values(), ...queueAdmissions.values()])
       await db.loadSessionSummaries({
         previousSelection: Boolean(readActiveSession()),
         forReplacement: true,
       })
-      flushChatUpdates()
-      const saved = await Promise.all([...unsavedSessions].map((id) => persist(id)))
-      if (saved.some((ok) => !ok)) {
-        throw new BackupError('backupSaveBeforeMerge')
+      const fullRecovery = repairs !== undefined && onlyAfterLoss !== 'missing' &&
+        get().historyRecoveryReason === 'empty-after-known-history' &&
+        (await db.vaultCommitProof()).canRestoreAutomatically
+      const openChats = new Map<string, OpenChatRecovery>()
+      if (fullRecovery) {
+        // The old revisions cannot be updated in an empty database. Stage open chats alongside the backup.
+        for (const [id, controller] of Object.entries(get().streaming)) {
+          if (getSession(id)?.mode === 'agent') {
+            agentStopRequests.set(id, 'paused')
+          }
+          controller.abort()
+        }
+        await waitForIdle()
+        for (const session of Object.values(get().sessionCache)) {
+          openChats.set(session.id, {
+            session, revision: db.savedSessionRevision(session), files: pendingFiles.get(session.id),
+          })
+        }
+      } else if (!quiet) {
+        flushChatUpdates()
+        const saved = await Promise.all([...unsavedSessions].map((id) => persist(id)))
+        if (saved.some((ok) => !ok)) {
+          throw new BackupError('backupSaveBeforeMerge')
+        }
       }
       if (onlyAfterLoss) {
         const proof = await db.vaultCommitProof()
@@ -1476,7 +1551,7 @@ export const mergeHistory = (
       }
       let result: Awaited<ReturnType<typeof db.commitHistoryMerge>>
       try {
-        await write(reserved)
+        await write(reserved, openChats)
         const preview = await db.previewHistoryMerge(repairs !== undefined)
         const useBackup = await choose(preview)
         if (!useBackup) {
@@ -1491,18 +1566,41 @@ export const mergeHistory = (
             throw new BackupError('backupConversationBusy')
           }
         }
-        result = await db.commitHistoryMerge(preview, useBackup, repairs, importedWorkspaces?.())
+        idle()
+        result = await db.commitHistoryMerge(preview, useBackup, repairs, importedWorkspaces?.(), expected)
       } catch (error) {
         await discard()
         throw error
       }
       if (result.imported.length) {
         const { replaced } = result
-        for (const id of replaced) {
+        const recoveredIds = new Set<string>()
+        let copiedCount = 0
+        const imported = new Set(result.imported.map(({ id }) => id))
+        for (const [id, entry] of openChats) {
+          if (!entry.restoredId || !imported.has(entry.restoredId) || getSession(id) !== entry.session) {
+            continue
+          }
+          recoveredIds.add(id)
+          if (id !== entry.restoredId) {
+            copiedCount++
+          }
+          cancelProgressSave(id)
+          unsavedSessions.delete(id)
+          pendingFiles.delete(id)
+          settleAdmittedDraft(entry.session, draftForSave(id))
+        }
+        const reload = new Set([...replaced, ...recoveredIds])
+        const current = quiet && expected && replaced.has(expected.id) && getSession(expected.id)
+          ? await db.loadSession(expected.id).catch(() => undefined)
+          : undefined
+        // Preserve edits that started while the write transaction was finishing.
+        if (quiet && expected && conversationBusyForSync(expected.id)) { reload.delete(expected.id) }
+        for (const id of reload) {
           sessionLoads.delete(id)
         }
         const retained = <T>(records: Record<string, T>) =>
-          Object.fromEntries(Object.entries(records).filter(([id]) => !replaced.has(id)))
+          Object.fromEntries(Object.entries(records).filter(([id]) => !reload.has(id)))
         set((state) => ({
           ready: true,
           initError: false,
@@ -1510,12 +1608,22 @@ export const mergeHistory = (
           historyMissing: false,
           historyRecoveryReason: undefined,
           historyMayStartFresh: false,
-          sessions: sortSessions(result.summaries),
-          sessionCache: retained(state.sessionCache),
+          sessions: sortSessions(quiet
+            ? [...state.sessions.filter(row => !imported.has(row.id) || (replaced.has(row.id) && !reload.has(row.id))),
+              ...result.summaries.filter(row => imported.has(row.id) && (!replaced.has(row.id) || reload.has(row.id)))]
+            : result.summaries),
+          historyBranchRevision: state.historyBranchRevision + 1,
+          sessionCache: current && reload.has(current.id)
+            ? { ...retained(state.sessionCache), [current.id]: current }
+            : retained(state.sessionCache),
           sessionLoadErrors: retained(state.sessionLoadErrors),
-          sendQueues: new Map([...state.sendQueues].filter(([id]) => !replaced.has(id))),
-          targetMessageId: state.activeId && replaced.has(state.activeId) ? null : state.targetMessageId,
+          sessionSaveErrors: retained(state.sessionSaveErrors),
+          sendQueues: new Map([...state.sendQueues].filter(([id]) => !reload.has(id))),
+          targetMessageId: state.activeId && reload.has(state.activeId) ? null : state.targetMessageId,
         }))
+        if (recoveredIds.size) {
+          logEvent('storage', 'history.open-chats-recovered', { sessionCount: recoveredIds.size, copiedCount })
+        }
         void requestPersistentStorage()
         const bridge = agentGoalBridge()
         for (const runId of result.replacedRuns) {
@@ -1543,9 +1651,11 @@ export const mergeHistory = (
       }
       return result
     } finally {
-      set({ importingHistory: false })
-      void retrySaveSessions()
-      if (historyVaultAvailable() && !repairs) {
+      if (!quiet) {
+        set({ importingHistory: false })
+        void retrySaveSessions()
+      }
+      if (historyVaultAvailable() && !repairs && !quiet) {
         void import('./historyVault.js').then(vault => vault.protectAllHistory(false))
       }
       const { activeId, ready } = get()
@@ -1973,6 +2083,7 @@ const removeSessionData = async (id: string, deleteLinkedMemory: boolean): Promi
     }
     sessionLoads.delete(id)
     sessionAccess.delete(id)
+    cancelProgressSave(id)
     unsavedSessions.delete(id)
     pendingFiles.delete(id)
     forgetAdmittedDraft(id)
@@ -2879,7 +2990,11 @@ const reattachGoalIfNeeded = async (sessionId: string) => {
     await watchGoal(bridge, candidate.task.run.id, controller.signal, async (snapshot) => {
       current = await applyGoalSnapshot(current, snapshot)
       updateReply(sessionId, current)
-      await persist(sessionId)
+      if (snapshot.run.status === 'running') {
+        scheduleProgressSave(sessionId)
+      } else {
+        await persist(sessionId)
+      }
     })
   } catch {
     logEvent('chat', 'task.host.reattach-failed', { runId: candidate.task.run.id }, 'warn')
@@ -3503,6 +3618,7 @@ export const retryUpload = (sessionId: string, messageId: string) => {
 type Request = {
   history: Message[]
   question: UserMessage
+  interrupted?: InterruptedTurn[]
   skipCompressionPreflight?: boolean
   prefix?: AssistantMessage
   /** 对话接续：置于请求上下文最前的继承轮次 */
@@ -4282,10 +4398,11 @@ const refreshRequest = (sessionId: string, request: Request): Request => {
   const byId = new Map(allSessionMessages(session).map((message) => [message.id, message]))
   const pick = <T extends Message>(message: T): T =>
     (byId.get(message.id) as T | undefined) ?? message
-  const refreshed = {
+  const refreshed: Request = {
     ...request,
     history: request.history.map(pick),
     question: pick(request.question),
+    interrupted: request.interrupted?.map(([question, reply]) => [pick(question), reply]),
     prefix: request.prefix,
     inherited: request.inherited
       ? { ...request.inherited, messages: request.inherited.messages.map(pick) }
@@ -4398,6 +4515,7 @@ const prepareFiles = async (
       ...fresh,
       history: fresh.history.map(filter),
       question: filter(fresh.question),
+      interrupted: fresh.interrupted?.map(([question, reply]): InterruptedTurn => [filter(question), reply]),
       inherited: fresh.inherited
         ? { ...fresh.inherited, messages: fresh.inherited.messages.map(filter) }
         : undefined,
@@ -4674,6 +4792,9 @@ const streamReply = async (
   let request = original
   const scopedOriginal = taskMode ? scopeRequest(original) : original
   const rounds = contextRounds(scopedOriginal.history, scopedOriginal.inherited)
+  const previousInterrupted = taskMode || initial.agent ? [] : interruptedTurns(
+    original.history.length ? original.history : original.inherited?.messages ?? []
+  )
   let summary = applicableSummary(getSession(sessionId)?.contextSummary, rounds)
   const automaticCompression = mode === 'ask'
   const keepHistoryOnRetry = mode === 'send' && rejection?.compressionRefused === 1
@@ -4681,6 +4802,28 @@ const streamReply = async (
   let compressionAttempted = false
   let checkPressure = true
   let recentKeep = 4
+  let reconnectingFrom: AssistantMessage | undefined
+  let network: ReturnType<typeof watchReplyConnection> | undefined
+  const carryInterrupted = () => mode === 'recent' && recentKeep === 0 ? [] : previousInterrupted
+  // Leave the stored messages and the summary boundary intact.
+  const projectFollowUp = (prepared: Request, restoreReadLinks: boolean): Request => {
+    const turns = prepared.interrupted ?? []
+    const question = reconnectingFrom ? {
+      ...prepared.question,
+      content: 'Continue my previous request from where the answer stopped, without repeating its text. Use the sources already collected where relevant.',
+      files: [],
+    } : prepared.question
+    return {
+      ...prepared,
+      ...withInterruptedContext(
+        prepared.history,
+        question,
+        reconnectingFrom ? [...turns, [prepared.question, reconnectingFrom]] : turns,
+        restoreReadLinks,
+      ),
+      prefix: reconnectingFrom ? undefined : prepared.prefix,
+    }
+  }
   const controller = pendingController ?? new AbortController()
   if (!getSession(sessionId)?.title) {
     titleRequests.add(controller)
@@ -4698,12 +4841,25 @@ const streamReply = async (
     }
   }
   let reply = initial
+  let visibleReply: AssistantMessage | undefined
   let waitingForApproval = false
+  let firstCheckpoint = true
   let frame = 0
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
+    if (reply === visibleReply || !getSession(sessionId)) {
+      return
+    }
+    visibleReply = reply
+    unsavedSessions.add(sessionId)
     updateReply(sessionId, reply)
+    if (!taskMode && reply.status === 'streaming' && !document.hidden) {
+      // Closing a tab can destroy its IndexedDB connection before pagehide writes finish.
+      // Save the first partial answer early, then share the normal progress write window.
+      scheduleProgressSave(sessionId, firstCheckpoint ? 120 : PROGRESS_SAVE_WINDOW)
+      firstCheckpoint = false
+    }
     if (reply.status === 'pending' || reply.status === 'streaming') {
       retention?.showProgress(liveReplyActivity(reply))
     }
@@ -4795,7 +4951,11 @@ const streamReply = async (
             rejection?.rejectionKey === 'replyDocumentTextLimit'
           const documentCountIn = (candidate?: ContextSummary) => {
             const history = candidate ? uncompressedRounds(rounds, candidate) : rounds
-            const documents = [original.question, ...history.map(([question]) => question)]
+            const documents = [
+              original.question,
+              ...history.map(([question]) => question),
+              ...carryInterrupted().map(([question]) => question),
+            ]
             return documents.reduce((count, question) => count + question.files.filter(
               ({ id, isImage, serverId }) => !isImage && !omitted.has(id) &&
                 !(serverId && documentTexts?.has(serverId))
@@ -4822,8 +4982,13 @@ const streamReply = async (
             )
           }
           const recovering = mode === 'recover'
+          const carried = projectFollowUp({ ...original, history: [], interrupted: carryInterrupted() }, serverExtensions)
+          const carryoverTokens =
+            estimateContextHistory(contextRounds(carried.history)).tokens +
+            estimatedUserTokens(carried.question) - estimatedUserTokens(original.question)
           const current = {
             ...original,
+            carryoverTokens,
             system: (initial.systemPrompt ?? original.persona?.prompt ?? '') + taskPrompt,
           }
           let pressure =
@@ -4995,10 +5160,16 @@ const streamReply = async (
           }
         }
         // 先刷新快照，再判断实际发送的内容是否有附件。失效 file_id 重传时也要读到新状态。
-        let rawPrepared = refreshRequest(sessionId, scopeRequest(request))
+        let rawPrepared = refreshRequest(sessionId, {
+          ...scopeRequest(request),
+          interrupted: carryInterrupted(),
+        })
         requestAttachmentCount = rawPrepared.question.files.length
         if (connection.kind === 'deepseek') {
-          const context = contextRounds(rawPrepared.history, rawPrepared.inherited)
+          const context = [
+            ...contextRounds(rawPrepared.history, rawPrepared.inherited),
+            ...(rawPrepared.interrupted ?? []),
+          ]
           const files = [
             ...rawPrepared.question.files,
             ...context.flatMap(([question]) => question.files),
@@ -5042,16 +5213,15 @@ const streamReply = async (
         ) {
           throw new ApiError('protocol', { key: 'replyNoReadableAttachment' })
         }
+        const followUp = projectFollowUp(rawPrepared, serverExtensions)
+        const continuePreviousQuestion = Boolean(
+          reconnectingFrom && followUp.history.at(-2)?.id === rawPrepared.question.id
+        )
         let prepared = withSummaryText(
-          onlyLocalFiles
-            ? {
-                ...rawPrepared,
-                question: {
-                  ...rawPrepared.question,
-                  content: 'I attached these files for this task.',
-                },
-              }
-            : rawPrepared,
+          onlyLocalFiles ? {
+            ...followUp,
+            question: { ...followUp.question, content: 'I attached these files for this task.' },
+          } : followUp,
           summary
         )
         preparedContext = prepared
@@ -5085,7 +5255,7 @@ const streamReply = async (
           sessionId,
           connection,
           agentId: initial.agent?.id,
-          query: rawPrepared.question.content,
+          query: reconnectingFrom ? rawPrepared.question.content : followUp.question.content,
           recentQueries: [
             ...(rawPrepared.inherited?.messages.slice(-4) ?? []),
             ...rawPrepared.history.slice(-4),
@@ -5151,8 +5321,11 @@ const streamReply = async (
           memoryUse,
           memoryReadFailed: prepared.prefix ? initial.memoryReadFailed : memory.failed,
         }
-        updateReply(sessionId, reply)
-        persist(sessionId)
+        flush()
+        // Save ordinary chat request metadata with the reply checkpoint that uses it.
+        if (taskMode) {
+          void persist(sessionId)
+        }
         const searchSettings = useSettings.getState()
         const searchKey = thirdPartySearchKey(searchSettings)
         // Older Pro replies may have search: true from the Flash tools. Only a separate Pro opt-in can start a paid search.
@@ -5282,7 +5455,7 @@ const streamReply = async (
                 },
               }
             : undefined
-        if (standaloneSearch && searchResults.length) {
+        if (standaloneSearch && searchResults.length && !reconnectingFrom) {
           const references = searchContext(searchResults)
           prepared = {
             ...prepared,
@@ -5336,10 +5509,10 @@ const streamReply = async (
           prepareMs: Math.round(performance.now() - attemptStartedAt),
           saveWaitMs,
           messagesCount: messages.length,
-          bodyBytes: new Blob([JSON.stringify(messages)]).size,
           omittedFiles: omitted.size,
           compressedRounds: summary ? compressedRoundCount(summary) : 0,
           currentFiles: prepared.question.files.length,
+          interruptedQuestions: (rawPrepared.interrupted?.length ?? 0) + Number(Boolean(reconnectingFrom)),
           historyFiles: contextRounds(prepared.history, prepared.inherited).reduce(
             (total, [question]) => total + question.files.length,
             0
@@ -5661,7 +5834,9 @@ const streamReply = async (
                 await watchGoal(bridge, run.id, controller.signal, async (snapshot) => {
                   reply = await applyGoalSnapshot(reply, snapshot)
                   flush()
-                  await persist(sessionId)
+                  if (snapshot.run.status === 'running') {
+                    scheduleProgressSave(sessionId)
+                  }
                 })
               } finally {
                 controller.signal.removeEventListener('abort', control)
@@ -5706,6 +5881,11 @@ const streamReply = async (
           }
         }
         const requestConnection = connection
+        const recoverAfterOffline = !taskMode && !initial.agent && !reconnectingFrom &&
+          (requestConnection.kind === 'deepseek' || !['tools', 'functions', 'mcp_servers'].some((key) => {
+            const value = requestConnection.profile.extraBody[key]
+            return Array.isArray(value) ? value.length > 0 : Boolean(value)
+          }))
         const events =
           requestConnection.kind === 'custom'
             ? streamPresetDeepSeekTurn({
@@ -5727,10 +5907,12 @@ const streamReply = async (
                 ),
                 system, signal: controller.signal, requestId, sessionId, replyId: initial.id,
                 tools: Boolean(task),
+                continuePreviousQuestion,
                 send: (parts, text, id) => streamProviderMessage(
                   requestConnection.profile, requestConnection.model, parts, text, controller.signal, initial.reasoning, {
                   sessionId, search, requestId: id, managedTools: Boolean(initial.agent), task,
-                  retryInitialRequest: !initial.agent && !taskMode,
+                  retryInitialRequest: !initial.agent && !taskMode && !reconnectingFrom,
+                  recoverAfterOffline,
                 }),
               })
             : streamOfficialChat(
@@ -5759,7 +5941,9 @@ const streamReply = async (
                 {
                   sessionId,
                   replyId: reply.id,
-                  files: prepared.question.files,
+                  files: rawPrepared.question.files,
+                  recoverAfterOffline,
+                  continuePreviousQuestion,
                   original: loadBackupFile,
                   onMessages: (actual, wireId) => {
                     sentMessages = actual
@@ -5770,6 +5954,9 @@ const streamReply = async (
                   },
                 }
               )
+        if (recoverAfterOffline && !network) {
+          network = watchReplyConnection()
+        }
         requestDispatched = true
         const blockIndexes = new Map<number, number>()
         let usageStartedAt = Date.now()
@@ -5849,7 +6036,8 @@ const streamReply = async (
             if (document.visibilityState === 'hidden') {
               flush()
               const now = performance.now()
-              if (!backgroundCheckpoint && !get().importingHistory && now - checkpointAt >= 10_000) {
+              if (!backgroundCheckpoint && unsavedSessions.has(sessionId) &&
+                  !get().importingHistory && now - checkpointAt >= 10_000) {
                 checkpointAt = now
                 backgroundCheckpoint = persist(sessionId).finally(() => {
                   backgroundCheckpoint = undefined
@@ -5896,9 +6084,10 @@ const streamReply = async (
         break
       } catch (error) {
         const diagnostic = diagnosticError(error)
+        const cancelled = controller.signal.aborted
         logEvent(
           'chat',
-          'reply.attempt.failed',
+          cancelled ? 'reply.attempt.cancelled' : 'reply.attempt.failed',
           {
             sessionId,
             replyId: initial.id,
@@ -5907,14 +6096,37 @@ const streamReply = async (
             phase,
             requestAttachmentCount,
             preparing: phase === 'attachments',
-            cancelled: controller.signal.aborted,
+            cancelled,
             ...diagnostic,
           },
-          controller.signal.aborted ? 'info' : 'error'
+          cancelled ? 'info' : 'error'
         )
-        if (controller.signal.aborted) {
+        if (cancelled) {
           reply = settleReply(reply, 'stopped', Date.now())
           break
+        }
+        if (
+          network && !reconnectingFrom && phase === 'request' && requestDispatched &&
+          error instanceof ApiError && (error.kind === 'network' || error.kind === 'interrupted') &&
+          !(error instanceof ReplyConnectionLost && error.endingReceived) &&
+          (!reply.stopReason || reply.stopReason === 'tool_use')
+        ) {
+          const bodyDisconnected = error instanceof ReplyConnectionLost
+          const recovered = await network.waitForRecovery(controller.signal, bodyDisconnected)
+          if (controller.signal.aborted) {
+            reply = settleReply(reply, 'stopped', Date.now())
+            break
+          }
+          if (recovered) {
+            reconnectingFrom = settleReply(reply, 'error', Date.now())
+            reply = { ...reconnectingFrom, status: 'streaming', stopReason: undefined, stopDetails: undefined }
+            // The accepted request already passed context preparation. Reuse that summary on reconnect.
+            logEvent('chat', 'reply.network-retry', {
+              sessionId, replyId: reply.id, requestId: lastRequestId, localKey: error.localMessage?.key,
+            })
+            flush()
+            continue
+          }
         }
         if (diagnostic.reason === 'runtime-capability') {
           reply = settleReply(reply, 'error', Date.now(), {
@@ -6093,7 +6305,7 @@ const streamReply = async (
           connection?.kind === 'deepseek' &&
           attempt < FILE_RETRY_LIMIT &&
           !receivedContent &&
-          reuploadInvalidatedFiles(sessionId, scopeRequest(request), error)
+          reuploadInvalidatedFiles(sessionId, preparedContext ?? scopeRequest(request), error)
         ) {
           await waitForRetry(attempt, controller.signal)
           if (controller.signal.aborted) {
@@ -6109,7 +6321,7 @@ const streamReply = async (
           attempt < IMAGE_HEAL_ATTEMPTS &&
           !receivedContent &&
           isUnsupportedImageError(error) &&
-          healUnsupportedImage(sessionId, scopeRequest(request), error, sentMessages, heal)
+          healUnsupportedImage(sessionId, preparedContext ?? scopeRequest(request), error, sentMessages, heal)
         ) {
           await waitForRetry(attempt, controller.signal)
           if (controller.signal.aborted) {
@@ -6145,6 +6357,7 @@ const streamReply = async (
       }
     }
   } finally {
+    network?.dispose()
     const taskStop = agentStopRequests.get(sessionId)
     agentStopRequests.delete(sessionId)
     const run = reply.task?.run

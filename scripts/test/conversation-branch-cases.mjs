@@ -4,6 +4,37 @@ const conversationIcon = (row) =>
   row.locator('[data-sider-swipe-row] svg').first().evaluate((icon) => icon.innerHTML)
 
 export const runConversationBranchCases = async (run) => {
+  await run('streamed reply edits reuse the branch index and preserve selected history', async (page) => {
+    const result = await page.evaluate(() => {
+      const { branches, fixtures: f } = window.__audit
+      const prompt = f.user('branch-index-q', '请说明原因。')
+      const first = f.assistant('branch-index-a1', '第一版。')
+      const second = f.assistant('branch-index-a2', '第二版。')
+      let chat = branches.appendBranch(f.session({ messages: [] }), null, [prompt, first])
+      chat = branches.appendBranch(chat, prompt.id, [second])
+      const versions = branches.buildMessageVersions(chat, new Map())
+      const path = branches.getVisibleMessages(chat)
+      const hiddenEdit = branches.replaceReplyBody(chat, f.assistant(first.id, '旧版继续完成。'))
+      const selectedEdit = branches.replaceReplyBody(hiddenEdit, f.assistant(second.id, '新版继续完成。'))
+      const nextPath = branches.getVisibleMessages(selectedEdit)
+      const switched = branches.getVisibleMessages(branches.selectVersion(selectedEdit, first.id))
+      return {
+        reusedVersions: branches.buildMessageVersions(selectedEdit, new Map()) === versions,
+        sameVisiblePath: branches.getVisibleMessages(hiddenEdit) === path,
+        samePrompt: nextPath[0] === path[0],
+        original: path[1].blocks[0].text,
+        current: nextPath[1].blocks[0].text,
+        other: switched[1].blocks[0].text,
+        ids: versions.get(second.id).ids,
+      }
+    })
+    assert.deepEqual(result, {
+      reusedVersions: true, sameVisiblePath: true, samePrompt: true,
+      original: '第二版。', current: '新版继续完成。', other: '旧版继续完成。',
+      ids: ['branch-index-a1', 'branch-index-a2'],
+    })
+  })
+
   await run(
     'conversation branching follows the selected reply, restores from ZIP, and keeps shared attachments',
     async (page) => {
