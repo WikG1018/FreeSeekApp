@@ -2,31 +2,31 @@
 <resources>
 
     <!-- Base application theme. -->
-    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+    <style name="AppTheme" parent="FreeSeekApplicationBase" />
+    <style name="FreeSeekApplicationBase" parent="Theme.AppCompat.Light.DarkActionBar">
         <!-- Customize your theme here. -->
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
         <item name="android:windowBackground">@color/freeseek_launch_surface</item>
-        <item name="android:windowSplashScreenBackground">@color/freeseek_launch_surface</item>
     </style>
 
-    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <style name="AppTheme.NoActionBar" parent="FreeSeekWindowBase" />
+    <style name="FreeSeekWindowBase" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:windowIsTranslucent">false</item>
         <item name="android:background">@null</item>
         <item name="android:windowBackground">@color/freeseek_launch_surface</item>
-        <item name="android:windowSplashScreenBackground">@color/freeseek_launch_surface</item>
     </style>
 
     <!-- The icon entry has no visible window. Give system-owned launch surfaces the
          matching day/night color even on launchers that ignore windowDisablePreview. -->
-    <style name="AppTheme.IconEntry" parent="@android:style/Theme.NoDisplay">
+    <style name="AppTheme.IconEntry" parent="FreeSeekIconEntryBase" />
+    <style name="FreeSeekIconEntryBase" parent="@android:style/Theme.NoDisplay">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowDisablePreview">true</item>
         <item name="android:windowBackground">@color/freeseek_launch_surface</item>
-        <item name="android:windowSplashScreenBackground">@color/freeseek_launch_surface</item>
     </style>
     <style name="AppTheme.ChatLaunch" parent="AppTheme.NoActionBar">
         <item name="android:windowIsTranslucent">@bool/freeseek_entry_translucent</item>

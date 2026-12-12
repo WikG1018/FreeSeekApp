@@ -3,4 +3,13 @@
     <!-- System launches (including Recents) can ignore windowDisablePreview on Android 12+.
          Only the entry theme is translucent. MainActivity restores an opaque window at creation. -->
     <bool name="freeseek_entry_translucent">true</bool>
+    <style name="AppTheme" parent="FreeSeekApplicationBase">
+        <item name="android:windowSplashScreenBackground">@color/freeseek_launch_surface</item>
+    </style>
+    <style name="AppTheme.NoActionBar" parent="FreeSeekWindowBase">
+        <item name="android:windowSplashScreenBackground">@color/freeseek_launch_surface</item>
+    </style>
+    <style name="AppTheme.IconEntry" parent="FreeSeekIconEntryBase">
+        <item name="android:windowSplashScreenBackground">@color/freeseek_launch_surface</item>
+    </style>
 </resources>
