@@ -3,6 +3,7 @@ package app.freeseek.chat;
 import static org.junit.Assert.*;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -55,9 +56,15 @@ public class AndroidCompatibilityTest {
     }
     @Test public void launcherDoesNotShowItsOwnSplashOnReturn() throws Exception {
         var app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var chat = app.getPackageManager().getActivityInfo(new ComponentName(app, MainActivity.class), 0);
+        assertEquals(ActivityInfo.LAUNCH_SINGLE_TASK, chat.launchMode);
+        assertNotNull(chat.taskAffinity);
         for (Class<?> entry : new Class<?>[]{WhalesLauncher.class, ClassicLauncher.class, MainActivity.class}) {
             var info = app.getPackageManager().getActivityInfo(new ComponentName(app, entry),
                 PackageManager.MATCH_DISABLED_COMPONENTS);
+            assertEquals("A separate icon task creates a second transition on every tap",
+                chat.taskAffinity, info.taskAffinity);
+            assertEquals(0, info.flags & (ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS | ActivityInfo.FLAG_NO_HISTORY));
             var theme = app.getResources().newTheme();
             theme.applyStyle(info.getThemeResource(), true);
             var attr = new TypedValue();
@@ -81,6 +88,16 @@ public class AndroidCompatibilityTest {
             var config = new Configuration(app.getResources().getConfiguration());
             config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | mode;
             var context = app.createConfigurationContext(config);
+            int background = mode == Configuration.UI_MODE_NIGHT_YES ? 0xff151517 : 0xffffffff;
+            for (int id : new int[]{R.style.AppTheme_IconEntry, R.style.AppTheme_ChatLaunch}) {
+                var entry = new ContextThemeWrapper(context, id);
+                assertEquals(background, AppearancePlugin.themeColor(entry, android.R.attr.windowBackground,
+                    android.R.color.transparent));
+                if (Build.VERSION.SDK_INT >= 31) {
+                    assertEquals(background, AppearancePlugin.themeColor(entry, android.R.attr.windowSplashScreenBackground,
+                        android.R.color.transparent));
+                }
+            }
             // A user-selected theme can disagree with Android in either direction.
             checkPalette(context, "classic", true, 0xff151517, 0xffadc4ff);
             checkPalette(context, "classic", false, 0xffffffff, 0xff345dcc);
@@ -194,11 +211,17 @@ public class AndroidCompatibilityTest {
                 assertFalse(first.onPreDraw());
                 var late = callback.getAndSet(null);
                 assertNotNull(late);
-                first.release("cancelled");
+                first.cancel();
                 late.onComplete(0);
                 assertTrue(first.onPreDraw());
                 assertEquals("cancelled", cancelled.optString("resumeFrame"));
-                var second = ReturnFrame.resume(web, false, result);
+                var live = new JSObject();
+                var direct = ReturnFrame.resume(web, false, live);
+                assertTrue("Normal resume must let the very first draw through", direct.onPreDraw());
+                assertNull("Live chat should not wait for the WebView", callback.get());
+                assertEquals("direct", live.optString("resumeFrame"));
+                direct.cancel();
+                var second = ReturnFrame.resume(web, true, result);
                 assertNotNull(second);
                 assertFalse(second.onPreDraw());
                 web.postDelayed(deadlinePassed::countDown, 400);
@@ -218,6 +241,37 @@ public class AndroidCompatibilityTest {
                 }
                 activity.finish();
             });
+        }
+    }
+
+    private void returnFromHome(MainActivity chat) throws Exception {
+        var test = InstrumentationRegistry.getInstrumentation();
+        var context = test.getTargetContext();
+        var lifecycle = ActivityLifecycleMonitorRegistry.getInstance();
+        var stopped = new CountDownLatch(1);
+        var resumed = new CountDownLatch(1);
+        var otherTask = new AtomicReference<Integer>();
+        int taskId = chat.getTaskId();
+        ActivityLifecycleCallback observer = (activity, stage) -> {
+            if (activity == chat && stage == Stage.STOPPED) stopped.countDown();
+            if (activity == chat && stage == Stage.RESUMED) resumed.countDown();
+            if (activity instanceof WhalesLauncher && stage == Stage.CREATED && activity.getTaskId() != taskId) {
+                otherTask.set(activity.getTaskId());
+            }
+        };
+        lifecycle.addLifecycleCallback(observer);
+        try {
+            test.runOnMainSync(() -> assertTrue(chat.moveTaskToBack(true)));
+            assertTrue("Chat did not enter the background", stopped.await(12, TimeUnit.SECONDS));
+            Intent icon = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            assertNotNull(icon);
+            context.startActivity(icon.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+            assertTrue("The original chat must resume", resumed.await(15, TimeUnit.SECONDS));
+            assertNull("A launcher tap started a separate task", otherTask.get());
+            assertEquals(taskId, chat.getTaskId());
+            assertEquals("true", evaluate(chat, "window.__iconPage"));
+        } finally {
+            lifecycle.removeLifecycleCallback(observer);
         }
     }
 
@@ -242,6 +296,7 @@ public class AndroidCompatibilityTest {
             awaitTrue(activity, "document.readyState==='complete' && !!window.Capacitor && !document.documentElement.hasAttribute('data-fs-starting')");
             evaluate(activity, "window.__iconPage=true; Capacitor.addListener('WorkspaceFiles','reminder'," +
                 "function(event){window.__iconSession=event.sessionId});");
+            returnFromHome(activity);
             var pending = TaskNotifications.open(activity, session, "reply");
             int previous = AppIcons.notification(context);
             for (boolean classic : new boolean[]{!before, before}) {
@@ -256,6 +311,7 @@ public class AndroidCompatibilityTest {
                     entries.get(0).activityInfo.name);
                 assertNotEquals(previous, AppIcons.notification(context));
                 previous = AppIcons.notification(context);
+                returnFromHome(activity);
                 if (classic != before) {
                     pending.send();
                     awaitTrue(activity, "window.__iconSession==='" + session + "'");

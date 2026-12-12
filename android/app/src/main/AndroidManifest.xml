@@ -77,12 +77,9 @@
             android:launchMode="singleTask"
             android:exported="true" />
 
-        <!-- Never disable the component owning the WebView when the launcher icon changes. -->
+        <!-- Keep both icon components in the same task as the live chat. -->
         <activity
             android:name=".WhalesLauncher"
-            android:taskAffinity=""
-            android:excludeFromRecents="true"
-            android:noHistory="true"
             android:theme="@style/AppTheme.IconEntry"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round"
@@ -95,9 +92,6 @@
         </activity>
         <activity
             android:name=".ClassicLauncher"
-            android:taskAffinity=""
-            android:excludeFromRecents="true"
-            android:noHistory="true"
             android:theme="@style/AppTheme.IconEntry"
             android:icon="@mipmap/ic_classic"
             android:roundIcon="@mipmap/ic_classic_round"

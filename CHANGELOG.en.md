@@ -1,5 +1,9 @@
 # Release notes
 
+## v3.4.4 — 2026-12-13
+
+- Improved the startup experience.
+
 ## v3.4.3 — 2026-12-12
 
 - Improved the startup experience.

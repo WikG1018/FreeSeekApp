@@ -1,5 +1,6 @@
 package app.freeseek.chat;
 
+import android.content.res.Configuration;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -33,12 +34,19 @@ final class WebViewHealth {
         if (web == null) return;
         long started = SystemClock.elapsedRealtime();
         JSObject evidence = new JSObject().put("phase", first ? "startup" : "resume")
-            .put("backgroundMs", backgroundMs).put("backgroundTrimmed", trimmed)
-            .put("webviewWidth", web.getWidth()).put("webviewHeight", web.getHeight());
-        if (!first && backgroundMs > 0) resumeFrame = ReturnFrame.resume(web, trimmed, evidence);
+            .put("backgroundMs", backgroundMs).put("backgroundTrimmed", trimmed);
+        // A quick return can happen between pause and stop. Observe it too, but never
+        // defer a draw if the window did not actually go into the background.
+        if (!first) resumeFrame = ReturnFrame.resume(web, backgroundMs > 0 && trimmed, evidence);
         current = new Check(main::postDelayed, (check, attempt) -> inspect(web, evidence, check, attempt), reason -> {
             stop();
-            evidence.put("elapsedMs", SystemClock.elapsedRealtime() - started);
+            // Android can still be applying the saved -night override and measuring
+            // the window at onResume. Report the dimensions and palette we inspected.
+            evidence.put("elapsedMs", SystemClock.elapsedRealtime() - started)
+                .put("windowNight", (activity.getResources().getConfiguration().uiMode
+                    & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+                .put("windowColor", StartupSplash.background(activity))
+                .put("webviewWidth", web.getWidth()).put("webviewHeight", web.getHeight());
             if (reason == null) {
                 DiagnosticsLog.record(activity, "app", "webview.foreground-ready", evidence);
             } else {
@@ -94,7 +102,7 @@ final class WebViewHealth {
     }
 
     void stop() {
-        if (resumeFrame != null) resumeFrame.release("cancelled");
+        if (resumeFrame != null) resumeFrame.cancel();
         resumeFrame = null;
         if (current != null) current.cancel();
         current = null;

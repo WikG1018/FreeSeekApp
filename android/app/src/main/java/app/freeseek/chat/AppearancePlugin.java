@@ -1,5 +1,6 @@
 package app.freeseek.chat;
 
+import android.app.UiModeManager;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.drawable.ColorDrawable;
@@ -19,6 +20,7 @@ public class AppearancePlugin extends Plugin {
     private boolean followSystem;
     private String style = "classic";
     private int windowColor;
+    private int appliedMode = -1;
 
     private boolean systemDark(Configuration config) {
         return (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -83,8 +85,31 @@ public class AppearancePlugin extends Plugin {
         }
         return context.getColor(fallback);
     }
+
+    // A window drawn by Android before the WebView is visible cannot read our CSS or
+    // the Activity's runtime theme. Persist only the app's night override on Android 12+.
+    private void syncLaunchMode() {
+        if (Build.VERSION.SDK_INT < 31) return;
+        int mode = followSystem ? UiModeManager.MODE_NIGHT_AUTO
+            : dark ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO;
+        if (mode == appliedMode) return;
+        int previous = appliedMode;
+        try {
+            var manager = getActivity().getSystemService(UiModeManager.class);
+            if (manager == null) return;
+            appliedMode = mode;
+            // AUTO clears an app-local override so subsequent system changes apply.
+            manager.setApplicationNightMode(mode);
+        } catch (RuntimeException unsupported) {
+            appliedMode = previous;
+            DiagnosticsLog.warn(getContext(), "app", "appearance.launch-mode-unavailable",
+                new JSObject().put("exception", unsupported.getClass().getSimpleName()));
+        }
+    }
+
     private void apply() {
         if (getActivity() == null) return;
+        syncLaunchMode();
         // SystemBars 在旋转/改样式时会再次读 windowBackground，主题属性也要同步。
         getActivity().getTheme().applyStyle(windowStyle(style, dark), true);
         int color = themeColor(getActivity(), android.R.attr.windowBackground, R.color.freeseek_launch_surface);

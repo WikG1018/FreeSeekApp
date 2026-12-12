@@ -1,5 +1,6 @@
 package app.freeseek.chat;
 
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -7,18 +8,19 @@ import android.view.ViewTreeObserver;
 import android.webkit.WebView;
 import com.getcapacitor.JSObject;
 
-/** Coordinate the first visible draw with the existing document, without reloading it. */
+/** Observe the first return draw. Only defer it if Android reported a memory trim. */
 final class ReturnFrame implements ViewTreeObserver.OnPreDrawListener {
-    private static final long NORMAL_BUDGET_MS = 80;
     private static final long TRIMMED_BUDGET_MS = 280;
     private final WebView web;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final long started = SystemClock.uptimeMillis();
     private final Runnable deadline = () -> release("deadline");
+    private final Runnable committed = this::onCommit;
     private final JSObject evidence;
     private final boolean trimmed;
     private boolean released;
     private boolean requested;
+    private boolean watchingCommit;
 
     static ReturnFrame resume(WebView web, boolean trimmed, JSObject evidence) {
         if (!web.isAttachedToWindow()) return null;
@@ -38,9 +40,15 @@ final class ReturnFrame implements ViewTreeObserver.OnPreDrawListener {
         if (!requested && !released) {
             requested = true;
             evidence.put("resumeDrawMs", SystemClock.uptimeMillis() - started);
+            // A live chat already has content. Don't cancel a frame of the system's
+            // transition waiting for another round trip through the renderer.
+            if (!trimmed) {
+                release("direct");
+                return true;
+            }
             // Start the fallback only when we defer a draw. Never wait on the UI thread.
-            main.postDelayed(deadline, trimmed ? TRIMMED_BUDGET_MS : NORMAL_BUDGET_MS);
-            awaitFrame(trimmed);
+            main.postDelayed(deadline, TRIMMED_BUDGET_MS);
+            awaitFrame(true);
         }
         return released;
     }
@@ -56,13 +64,36 @@ final class ReturnFrame implements ViewTreeObserver.OnPreDrawListener {
         })) release("unavailable");
     }
 
-    void release(String reason) {
+    private void release(String reason) {
         if (released) return;
         released = true;
         main.removeCallbacks(deadline);
         ViewTreeObserver tree = web.getViewTreeObserver();
         if (tree.isAlive()) tree.removeOnPreDrawListener(this);
-        web.invalidate();
+        if (requested && !"cancelled".equals(reason)) {
+            if (Build.VERSION.SDK_INT >= 29 && tree.isAlive() && web.isHardwareAccelerated()) {
+                watchingCommit = true;
+                tree.registerFrameCommitCallback(committed);
+            }
+            if (trimmed) web.invalidate();
+        }
         evidence.put("resumeFrame", reason).put("resumeWaitMs", SystemClock.uptimeMillis() - started);
+    }
+
+    // This measures submission to Android, independently of the later DOM health check.
+    // No pixels or chat content are captured.
+    private void onCommit() {
+        if (!watchingCommit) return;
+        watchingCommit = false;
+        evidence.put("resumeCommitMs", SystemClock.uptimeMillis() - started);
+    }
+
+    void cancel() {
+        release("cancelled");
+        if (watchingCommit && Build.VERSION.SDK_INT >= 29) {
+            watchingCommit = false;
+            ViewTreeObserver tree = web.getViewTreeObserver();
+            if (tree.isAlive()) tree.unregisterFrameCommitCallback(committed);
+        }
     }
 }
