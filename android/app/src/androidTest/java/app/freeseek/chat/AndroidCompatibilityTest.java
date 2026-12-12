@@ -14,6 +14,9 @@ import android.view.ContextThemeWrapper;
 import android.webkit.WebView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback;
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.Stage;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -126,15 +129,30 @@ public class AndroidCompatibilityTest {
         MainActivity replacement = null;
         try {
             awaitTrue(first, "document.readyState==='complete' && !document.documentElement.hasAttribute('data-fs-starting')");
-            var monitor = test.addMonitor(MainActivity.class.getName(), null, false);
+            // On Android 7 a class-only ActivityMonitor can report the outgoing instance.
+            // Wait for the replacement in the same task to actually resume before accessing its WebView.
+            var lifecycle = ActivityLifecycleMonitorRegistry.getInstance();
+            var next = new AtomicReference<MainActivity>();
+            var resumed = new CountDownLatch(1);
+            int taskId = first.getTaskId();
+            ActivityLifecycleCallback observer = (activity, stage) -> {
+                if (stage == Stage.RESUMED && activity instanceof MainActivity chat
+                        && chat != first && chat.getTaskId() == taskId) {
+                    next.set(chat);
+                    resumed.countDown();
+                }
+            };
+            lifecycle.addLifecycleCallback(observer);
             try {
                 test.runOnMainSync(first::recreate);
-                replacement = (MainActivity) monitor.waitForActivityWithTimeout(15000);
+                assertTrue("The recreated chat did not resume", resumed.await(15, TimeUnit.SECONDS));
+                replacement = next.get();
             } finally {
-                test.removeMonitor(monitor);
+                lifecycle.removeLifecycleCallback(observer);
             }
             assertNotNull(replacement);
             assertNotSame(first, replacement);
+            assertTrue("The previous chat was not destroyed", first.isDestroyed());
             awaitTrue(replacement, "document.readyState==='complete' && !!document.querySelector('[data-fs-app-frame]')"
                 + " && document.getElementById('fs-startup').style.display==='none'");
             assertEquals("A restored task must hide the launch artwork before the handoff",
