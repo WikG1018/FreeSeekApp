@@ -1,4 +1,5 @@
 import { ContextSummaryDialog } from '../components/messages/ContextSummaryDialog.js'
+import { bindAutomaticSync } from '../services/sync/automatic.js'
 import { ImageViewer } from '../components/messages/ImageViewer.js'
 import { useImageViewer } from '../components/messages/imageViewerState.js'
 import { Onboarding } from '../components/onboarding/Onboarding.js'
@@ -221,6 +222,12 @@ export const App = () => {
   // 文件数、存储空间达到上限时，附件上只显示「上传失败」，原因用 toast 说明
   useEffect(() => onUploadNotice(showToast), [])
   useEffect(bindChatPersistence, [])
+  useEffect(() => {
+    if (ready && !historyMissing && !initError && !restoringVault && !onboarding && !intro) {
+      return bindAutomaticSync()
+    }
+    return undefined
+  }, [ready, historyMissing, initError, restoringVault, onboarding, intro])
   useEffect(() => {
     void refreshAssistantLibrary()
   }, [])

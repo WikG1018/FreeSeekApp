@@ -30,6 +30,9 @@ export type SettingsPageId =
   | 'agentEdit'
   | 'appearance'
   | 'data'
+  | 'dataSync'
+  | 'syncCloud'
+  | 'syncLan'
   | 'historyBackup'
   | 'usage'
   | 'usagePricing'
@@ -69,7 +72,10 @@ export const parentSettingsPage = (page: SettingsPageId): SettingsPageId => {
   if (page === 'chatSpeech') {
     return 'chat'
   }
-  if (page === 'historyBackup') {
+  if (page === 'syncCloud' || page === 'syncLan') {
+    return 'dataSync'
+  }
+  if (page === 'historyBackup' || page === 'dataSync') {
     return 'data'
   }
   if (page === 'providerCatalog' || page === 'providerModels' || page === 'providerSearch' || page === 'providerSpeech') {

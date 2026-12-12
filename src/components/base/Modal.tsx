@@ -5,7 +5,8 @@ import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16 } from './icons.js'
 import { hasTransientPanel } from './transientPanel.js'
 import { IconButton } from './IconButton.js'
-import { restoreDialogFocus } from './useDialogFocus.js'
+import { restoreDialogFocus, useRevealDialogInput } from './useDialogFocus.js'
+import { useMobileViewport } from '../../app/viewport.js'
 import styles from './Modal.module.css'
 
 /** 当前打开的弹窗，后打开的在末尾；叠放时 Esc 只关闭最上层，原生返回键同理 */
@@ -144,7 +145,9 @@ export const Modal = ({
 
   /** 打开前的焦点，关闭后还回去；键盘与读屏用户不会丢掉位置 */
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const overlayRef = useMobileViewport(true)
   const contentRef = useRef<HTMLDivElement | null>(null)
+  useRevealDialogInput(overlayRef, contentRef)
 
   useEffect(() => {
     previousFocusRef.current =
@@ -216,6 +219,7 @@ export const Modal = ({
 
   return createPortal(
     <div
+      ref={overlayRef}
       className={clsx(
         styles.overlay,
         centered && styles.overlayCentered,
@@ -228,6 +232,7 @@ export const Modal = ({
       <div
         className={clsx(
           styles.content,
+          !mainClassName && styles.standard,
           centered && styles.centered,
           closing && styles.contentClosing,
           className

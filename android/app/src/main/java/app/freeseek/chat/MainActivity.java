@@ -41,6 +41,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(HistoryVaultPlugin.class);
         registerPlugin(DiagnosticsPlugin.class);
         registerPlugin(CustomHttpPlugin.class);
+        registerPlugin(SyncTransportPlugin.class);
         registerPlugin(PublicWebPlugin.class);
         registerPlugin(AgentGoalsPlugin.class);
         registerPlugin(DeviceRuntimePlugin.class);

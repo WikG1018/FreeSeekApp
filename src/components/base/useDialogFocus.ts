@@ -1,7 +1,31 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 
 const SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** A software keyboard can reduce the visible area after focus has already settled. */
+export const useRevealDialogInput = (ref: RefObject<HTMLElement>, surface?: RefObject<HTMLElement>) => {
+  useLayoutEffect(() => {
+    const root = ref.current
+    if (!root) {
+      return
+    }
+    const resize = new ResizeObserver(() => {
+      const active = document.activeElement
+      const editing = root.contains(active) && active?.matches('input, textarea')
+      if (surface?.current) {
+        // Header and wrapped actions can consume the entire sheet at large text sizes.
+        const scale = Number.parseFloat(getComputedStyle(surface.current).getPropertyValue('zoom')) || 1
+        root.toggleAttribute('data-form-compact', !!editing && root.clientHeight / scale < 320)
+      }
+      if (editing && active) {
+        active.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }
+    })
+    resize.observe(root)
+    return () => resize.disconnect()
+  }, [ref, surface])
+}
 
 /** Restore the previous control only if focus was lost while dismissing the dialog. */
 export const restoreDialogFocus = (previous: HTMLElement | null) => {

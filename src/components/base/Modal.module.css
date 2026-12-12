@@ -1,6 +1,10 @@
 .overlay {
+  --modal-viewport-height: var(--app-viewport-height, var(--fs-viewport-height));
   position: fixed;
-  inset: 0;
+  inset: var(--app-viewport-top, 0px) 0 auto;
+  box-sizing: border-box;
+  height: var(--app-viewport-height, 100%);
+  transition-property: none;
   z-index: 1000;
   display: flex;
   align-items: center;
@@ -33,6 +37,7 @@
   }
 }
 .content {
+  --fs-viewport-height: var(--modal-viewport-height);
   zoom: var(--fs-overlay-scale);
   --surface-travel: 7px;
   display: flex;
@@ -171,4 +176,22 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-top: var(--modal-footer-gap, 20px);
+}
+
+/* In landscape a keyboard can leave less room than the header and footer combined. */
+.overlay[data-form-compact] > .standard {
+  --modal-header-gap: 4px;
+  --modal-footer-gap: 4px;
+  max-height: calc((var(--fs-viewport-height) - var(--fs-safe-top) - var(--fs-safe-bottom) - 8px) / var(--fs-overlay-scale));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
+  padding-block: 6px calc(6px + var(--fs-safe-bottom));
+}
+.overlay[data-form-compact] > .standard > .main {
+  flex-shrink: 0;
+  overflow: visible;
+}
+.overlay[data-form-compact] > .standard textarea {
+  max-height: calc((var(--fs-viewport-height) - var(--fs-safe-top) - var(--fs-safe-bottom) - 24px) / var(--fs-overlay-scale));
 }

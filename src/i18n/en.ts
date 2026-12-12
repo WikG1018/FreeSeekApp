@@ -1,9 +1,11 @@
 import { agentWorkflowEn } from './agentWorkflow.js'
 import { workspacesEn } from './workspaces.js'
 import { assistantEn } from './assistants.js'
+import { syncEn } from './sync.js'
 import type { zh } from './zh.js'
 
 export const en = {
+  ...syncEn,
   ...assistantEn,
   ...agentWorkflowEn,
   ...workspacesEn,

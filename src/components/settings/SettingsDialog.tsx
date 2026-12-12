@@ -76,6 +76,7 @@ import { AppearancePage, ChatPreferencesPage } from './PreferencesPages.js'
 import { SettingsShell } from './SettingsShell.js'
 import { HistoryVaultSettings } from './HistoryVaultSettings.js'
 import { StorageUsage } from './StorageUsage.js'
+import { SyncCloudPage, SyncLanPage, SyncPage } from './SyncSettings.js'
 import { AboutLinks } from './AboutLinks.js'
 import type { Persona } from '../../services/personas.js'
 import { PersonaEditor, PersonaLibrary } from '../personas/PersonaLibrary.js'
@@ -296,8 +297,15 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
                   disabled={!ready || historyBusy}
                   importDisabled={(!ready && !initError) || historyBusy}
                   openBackup={() => open('historyBackup')}
+                  openSync={() => open('dataSync')}
                 />
               )
+            case 'dataSync':
+              return <SyncPage open={open} />
+            case 'syncCloud':
+              return <SyncCloudPage />
+            case 'syncLan':
+              return <SyncLanPage />
             case 'historyBackup':
               return (
                 <HistoryVaultSettings
@@ -382,12 +390,14 @@ const DataPage = ({
   disabled,
   importDisabled,
   openBackup,
+  openSync,
 }: {
   historyImport: ReturnType<typeof useHistoryImport>
   historyDelete: ReturnType<typeof useHistoryDelete>
   disabled: boolean
   importDisabled: boolean
   openBackup: () => void
+  openSync: () => void
 }) => {
   const t = useTranslate()
   const hasHistory = useChatStore((state) => state.sessions.length > 0)
@@ -416,6 +426,16 @@ const DataPage = ({
             />
           </div>
         )}
+      </Section>
+      <Section>
+        <Row
+          icon={<IconRefreshOutline16 />}
+          label={t('syncTitle')}
+          description={t('syncEntry')}
+          onClick={openSync}
+          target="dataSync"
+          disabled={disabled}
+        />
       </Section>
       <SettingsDisclosure
         guide

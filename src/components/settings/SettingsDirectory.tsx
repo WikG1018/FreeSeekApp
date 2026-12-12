@@ -51,6 +51,9 @@ export const pageTitles: Record<SettingsPageId, TranslationKey> = {
   usageModel: 'usageModelTitle',
   screenTime: 'screenTimeTitle',
   data: 'settingsDataManage',
+  dataSync: 'syncTitle',
+  syncCloud: 'syncCloudTitle',
+  syncLan: 'syncLanTitle',
   historyBackup: 'historyVaultTitle',
   about: 'settingsAboutApp',
   aboutInfo: 'settingsPrivacyLicenses',
@@ -128,6 +131,7 @@ export const SettingsDirectory = ({
                 rail &&
                 (active === id ||
                   parentSettingsPage(active) === id ||
+                  (id === 'data' && parentSettingsPage(active) === 'dataSync') ||
                   (id === 'assistantSettings' && active === 'agentEdit') ||
                   (id === 'usage' && active === 'usageModel') ||
                   (id === 'account' && active.startsWith('provider')))

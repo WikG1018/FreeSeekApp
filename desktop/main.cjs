@@ -5,6 +5,7 @@ const { registerWindowsUpdates } = require('./updates.cjs')
 const { registerOutputShare } = require('./share.cjs')
 const { registerOfficePreview } = require('./officePreview.cjs')
 const { registerPublicWeb } = require('./publicWeb.cjs')
+const { registerSyncTransport } = require('./syncTransport.cjs')
 const { createDesktopDiagnostics } = require('./diagnostics.cjs')
 const { createAppMenu } = require('./appMenu.cjs')
 const { restoreWindowState, rememberWindowState, MIN_WIDTH, MIN_HEIGHT } = require('./windowState.cjs')
@@ -235,6 +236,7 @@ if (app.requestSingleInstanceLock()) {
       registerOutputShare(isMainFrame)
       registerOfficePreview(isMainFrame)
       registerPublicWeb(isMainFrame)
+      registerSyncTransport(isMainFrame)
       if (goalSmoke) {
         const { registerAgentHost } = require('./agentHost.cjs')
         agentHost = registerAgentHost(isMainFrame, () => {

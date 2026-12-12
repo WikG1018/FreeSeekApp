@@ -683,6 +683,16 @@ export const retrySaveSessions = (): Promise<boolean> => {
   }))
 }
 
+/** 同步只接收已保存且没有待写操作的会话。 */
+export const conversationBusyForSync = (id: string) => {
+  const state = get()
+  return deletingSessions.has(id) || unsavedSessions.has(id) || pendingFiles.has(id) ||
+    queueAdmissions.has(id) || queueWrites.has(id) || contextWrites.has(id) ||
+    !!state.sendQueues.get(id)?.saved || Object.hasOwn(state.streaming, id) ||
+    Object.hasOwn(state.sessionSaveErrors, id) || Object.hasOwn(state.compressing, id) ||
+    Object.hasOwn(state.manualCompression, id)
+}
+
 export const unsavedChatSnapshot = () => {
   flushChatUpdates()
   const sessions: Session[] = []
@@ -1436,10 +1446,11 @@ export const mergeHistory = (
   choose: (preview: db.HistoryImportPreview) => Promise<ReadonlySet<string> | null>,
   rollback: () => Promise<void>,
   repairs?: ReadonlyMap<string, string | null>,
-  { onlyAfterLoss = false, discardLegacyStaging = false, importedWorkspaces }: {
+  { onlyAfterLoss = false, discardLegacyStaging = false, importedWorkspaces, expected }: {
     onlyAfterLoss?: boolean | 'missing'
     discardLegacyStaging?: boolean
     importedWorkspaces?: () => ReadonlyMap<string, readonly string[]> | undefined
+    expected?: db.ExpectedConversation
   } = {}
 ) =>
   db.withHistoryReplacement(async () => {
@@ -1447,18 +1458,31 @@ export const mergeHistory = (
     if (get().importingHistory) {
       throw new BackupError('backupOtherTabBusy')
     }
-    set({ importingHistory: true })
+    // Background single-chat updates have their own revision check. A global
+    // import flag would cancel dictation, disable send and reset other editors.
+    const quiet = expected?.background
+    if (!quiet) { set({ importingHistory: true }) }
+    const idle = () => {
+      if (quiet && (quiet.aborted || !get().ready || get().historyMissing ||
+        Object.keys(get().streaming).length || unsavedSessions.size ||
+        (expected && conversationBusyForSync(expected.id)))) {
+        throw new BackupError('backupConversationBusy')
+      }
+    }
     try {
+      idle()
       await Promise.all(deletionTasks)
       await Promise.all([...queueWrites.values(), ...queueAdmissions.values()])
       await db.loadSessionSummaries({
         previousSelection: Boolean(readActiveSession()),
         forReplacement: true,
       })
-      flushChatUpdates()
-      const saved = await Promise.all([...unsavedSessions].map((id) => persist(id)))
-      if (saved.some((ok) => !ok)) {
-        throw new BackupError('backupSaveBeforeMerge')
+      if (!quiet) {
+        flushChatUpdates()
+        const saved = await Promise.all([...unsavedSessions].map((id) => persist(id)))
+        if (saved.some((ok) => !ok)) {
+          throw new BackupError('backupSaveBeforeMerge')
+        }
       }
       if (onlyAfterLoss) {
         const proof = await db.vaultCommitProof()
@@ -1491,18 +1515,26 @@ export const mergeHistory = (
             throw new BackupError('backupConversationBusy')
           }
         }
-        result = await db.commitHistoryMerge(preview, useBackup, repairs, importedWorkspaces?.())
+        idle()
+        result = await db.commitHistoryMerge(preview, useBackup, repairs, importedWorkspaces?.(), expected)
       } catch (error) {
         await discard()
         throw error
       }
       if (result.imported.length) {
         const { replaced } = result
-        for (const id of replaced) {
+        const imported = new Set(result.imported.map(row => row.id))
+        const reload = new Set(replaced)
+        const current = quiet && expected && replaced.has(expected.id) && getSession(expected.id)
+          ? await db.loadSession(expected.id).catch(() => undefined)
+          : undefined
+        // Preserve edits that started while the write transaction was finishing.
+        if (quiet && expected && conversationBusyForSync(expected.id)) { reload.delete(expected.id) }
+        for (const id of reload) {
           sessionLoads.delete(id)
         }
         const retained = <T>(records: Record<string, T>) =>
-          Object.fromEntries(Object.entries(records).filter(([id]) => !replaced.has(id)))
+          Object.fromEntries(Object.entries(records).filter(([id]) => !reload.has(id)))
         set((state) => ({
           ready: true,
           initError: false,
@@ -1510,11 +1542,18 @@ export const mergeHistory = (
           historyMissing: false,
           historyRecoveryReason: undefined,
           historyMayStartFresh: false,
-          sessions: sortSessions(result.summaries),
-          sessionCache: retained(state.sessionCache),
+          sessions: sortSessions(quiet
+            ? [...state.sessions.filter(row => !imported.has(row.id) || (replaced.has(row.id) && !reload.has(row.id))),
+              ...result.summaries.filter(row => imported.has(row.id) && (!replaced.has(row.id) || reload.has(row.id)))]
+            : result.summaries),
+          historyBranchRevision: state.historyBranchRevision + 1,
+          sessionCache: current && reload.has(current.id)
+            ? { ...retained(state.sessionCache), [current.id]: current }
+            : retained(state.sessionCache),
           sessionLoadErrors: retained(state.sessionLoadErrors),
-          sendQueues: new Map([...state.sendQueues].filter(([id]) => !replaced.has(id))),
-          targetMessageId: state.activeId && replaced.has(state.activeId) ? null : state.targetMessageId,
+          sessionSaveErrors: retained(state.sessionSaveErrors),
+          sendQueues: new Map([...state.sendQueues].filter(([id]) => !reload.has(id))),
+          targetMessageId: state.activeId && reload.has(state.activeId) ? null : state.targetMessageId,
         }))
         void requestPersistentStorage()
         const bridge = agentGoalBridge()
@@ -1543,9 +1582,11 @@ export const mergeHistory = (
       }
       return result
     } finally {
-      set({ importingHistory: false })
-      void retrySaveSessions()
-      if (historyVaultAvailable() && !repairs) {
+      if (!quiet) {
+        set({ importingHistory: false })
+        void retrySaveSessions()
+      }
+      if (historyVaultAvailable() && !repairs && !quiet) {
         void import('./historyVault.js').then(vault => vault.protectAllHistory(false))
       }
       const { activeId, ready } = get()

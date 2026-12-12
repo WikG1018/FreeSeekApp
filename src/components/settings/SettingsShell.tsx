@@ -17,7 +17,7 @@ import { Button } from '../base/Button.js'
 import { closeTopModal, hasOpenModal } from '../base/Modal.js'
 import { closeTransientPanel, hasTransientPanel } from '../base/transientPanel.js'
 import { registerWebBack } from '../../app/webBack.js'
-import { useDialogFocus } from '../base/useDialogFocus.js'
+import { useDialogFocus, useRevealDialogInput } from '../base/useDialogFocus.js'
 import {
   closeSettings,
   finishCloseSettings,
@@ -74,6 +74,7 @@ export const SettingsShell = ({
     return () => cancelAnimationFrame(frame)
   }, [])
   useDialogFocus(dialog, () => !hasOpenModal() && !hasTransientPanel())
+  useRevealDialogInput(scroll)
 
   const leave = (action: () => void) => {
     if (guard.current) {

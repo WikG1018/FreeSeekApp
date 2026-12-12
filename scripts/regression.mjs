@@ -30,6 +30,9 @@ import { runAssistantCases } from './test/assistant-cases.mjs'
 import { runAgentWorkflowCases } from './test/agent-workflow-cases.mjs'
 import { runTaskModeCases } from './test/task-mode-cases.mjs'
 import { runDocumentLayoutCases } from './test/document-layout-cases.mjs'
+import { runSyncArchiveCases } from './test/sync-archive-cases.mjs'
+import { runSyncUiCases } from './test/sync-ui-cases.mjs'
+import { runSyncTransferCases } from './test/sync-transfer-cases.mjs'
 import { runTaskReaderCases } from './test/task-reader-cases.mjs'
 import { runNativeBrowserCases } from './test/native-browser-cases.mjs'
 import { runHistoryRecoveryCases } from './test/history-recovery-cases.mjs'
@@ -229,6 +232,9 @@ try {
   await runAgentWorkflowCases(run)
   await runTaskModeCases(run)
   await runDocumentLayoutCases(run)
+  await runSyncArchiveCases(run)
+  await runSyncUiCases(run)
+  await runSyncTransferCases(run)
   await runTaskReaderCases(run)
   await runNativeBrowserCases(run)
   await runDesktopCases(run)

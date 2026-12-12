@@ -52,3 +52,15 @@ if (process.argv.includes('--freeseek-goal-smoke')) {
     )
   )
 }
+
+contextBridge.exposeInMainWorld('freeseekSync', Object.fromEntries(
+  ['dav', 'listen', 'accept', 'connect', 'send', 'receive', 'close',
+    'discover', 'nextBeacon', 'beacon',
+    'saveSecret', 'hasSecret', 'readSecret', 'clearSecret'].map((method) => [method, async (options) => {
+    const result = await ipcRenderer.invoke('freeseek:sync:' + method, options)
+    if (result.error) {
+      throw Object.assign(new Error(result.error), { code: result.error })
+    }
+    return result.value
+  }])
+))

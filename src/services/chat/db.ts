@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { Capacitor, registerPlugin } from '@capacitor/core'
+import { committedForSync } from '../sync/signals.js'
 import {
   toSessionSummary,
   type ChatMode,
@@ -1235,6 +1236,48 @@ export const vaultCommitProof = async () => {
 const vaultRevision = (summary: StoredSessionSummary) =>
   summary.vaultRevision ?? summary.revision ?? 'legacy-' + summary.createdAt + '-' + summary.updatedAt
 
+// 附件可在正文不变时重新选取，另一个窗口也可能在同步途中更新原件。
+const syncRevision = async (files: HistoryView['files'], row: StoredSessionSummary) => {
+  const originals = await Promise.all(row.fileIds.map(async (id) => originalRevision(await files.get(id))))
+  return JSON.stringify([row.revision, vaultRevision(row), row.updatedAt, row.pinned, originals])
+}
+
+/** 仅读取已提交的一套会话。避免把损坏的索引当成首次同步的空历史。 */
+export const syncHistoryIndex = async () => {
+  const view = await historyTransaction('readonly')
+  const index = await inspectHistoryIndex(view)
+  if (!index.current || view.selectionConflict || historySelectionUnresolved(view, index)) {
+    throw new BackupError('sessionListLoadFailed')
+  }
+  const rows = await Promise.all(index.stored.map(async (row) => ({
+    id: row.id,
+    title: row.title,
+    updatedAt: row.updatedAt,
+    revision: await syncRevision(view.files, row),
+  })))
+  await view.tx.done
+  if (!rows.length) {
+    await checkEmptyHistory(view, index, {})
+  }
+  return rows
+}
+
+export const syncConversationRevision = async (id: string) => {
+  const { tx, summaries, sessions, files, state, selectionConflict } = await historyTransaction('readonly')
+  const [summary, key, pending] = await Promise.all([
+    summaries.get(id), sessions.getKey(id), state.get(pendingSendKey(id)),
+  ])
+  if (selectionConflict || !!summary !== (key !== undefined)) {
+    throw new BackupError('sessionListLoadFailed')
+  }
+  if (pendingRecord(pending)) {
+    throw new BackupError('backupConversationBusy')
+  }
+  const revision = summary ? await syncRevision(files, summary) : null
+  await tx.done
+  return revision
+}
+
 export const vaultSessionIndex = async (staging = false) => {
   const view = await historyTransaction('readonly')
   if (staging) {
@@ -1467,6 +1510,7 @@ export const saveSession = async (
   }
   editVersions.set(session, committed)
   recordHistoryCheckpoint(true, newSessionCount)
+  committedForSync()
   if (newSessionCount !== undefined) {
     logEvent('storage', 'history.session-created', {
       sessionCount: newSessionCount,
@@ -1630,6 +1674,7 @@ export const renameSession = async (id: string, title: string): Promise<void> =>
     })(),
     tx.done,
   ])
+  committedForSync()
   if (historyVaultAvailable()) {
     await (await import('./historyVault.js')).protectChangedSession(id)
   }
@@ -1726,6 +1771,7 @@ const putFiles = async (staging: boolean, files: ArchivedFile[]) => {
 
 export const saveFiles = async (files: StoredFile[]): Promise<void> => {
   await putFiles(false, files)
+  if (files.length) { committedForSync() }
   if (historyVaultAvailable() && files.length) {
     const view = await historyTransaction('readonly')
     const rows = await Promise.all(files.map(({ id }) => view.summaries.index('fileIds').getAllKeys(id)))
@@ -2009,6 +2055,7 @@ const commitStagedRecords = async (allowEmpty: boolean, receipt?: VaultReceipt):
     throw error
   }
   recordHistoryCheckpoint(imported.length > 0, imported.length, 'replace')
+  if (imported.length) { committedForSync() }
   logEvent('storage', 'history.replacement-committed', {
     previousSessionCount,
     sessionCount: imported.length,
@@ -2025,6 +2072,8 @@ export type HistoryImportPreview = {
   conflicts: { local: SessionSummary; backup: SessionSummary; revision?: string }[]
   usingStagingStores: boolean
 }
+
+export type ExpectedConversation = { id: string; revision: string | null; background?: AbortSignal }
 
 export const prepareHistoryMerge = async (discardLegacyStaging = false) => {
   await reconcileHistoryWorkspaces()
@@ -2102,16 +2151,17 @@ export const commitHistoryMerge = async (
   preview: HistoryImportPreview,
   useBackup: ReadonlySet<string>,
   repairs?: ReadonlyMap<string, string | null>,
-  workspacesBySession?: ReadonlyMap<string, readonly string[]>
+  workspacesBySession?: ReadonlyMap<string, readonly string[]>,
+  expected?: ExpectedConversation
 ) => {
   let result
   if (historyVaultAvailable() && !repairs) {
     const vault = await import('./historyVault.js')
     const keep = new Set(preview.conflicts.filter(({ local }) => !useBackup.has(local.id)).map(({ local }) => local.id))
     result = await vault.protectStagedChange('merge', keep, (receipt) =>
-      commitMergedRecords(preview, useBackup, receipt, repairs, workspacesBySession))
+      commitMergedRecords(preview, useBackup, receipt, repairs, workspacesBySession, expected))
   } else {
-    result = await commitMergedRecords(preview, useBackup, undefined, repairs, workspacesBySession)
+    result = await commitMergedRecords(preview, useBackup, undefined, repairs, workspacesBySession, expected)
   }
   if (workspacesBySession) {
     await reconcileHistoryWorkspaces().catch(reportStorageError('finish imported projects'))
@@ -2123,7 +2173,8 @@ const commitMergedRecords = async (
   useBackup: ReadonlySet<string>,
   receipt?: VaultReceipt,
   repairs?: ReadonlyMap<string, string | null>,
-  workspacesBySession?: ReadonlyMap<string, readonly string[]>
+  workspacesBySession?: ReadonlyMap<string, readonly string[]>,
+  expected?: ExpectedConversation
 ) => {
   const history = await historyTransaction('readwrite', true)
   const { tx, sessions, files, summaries, stagingSessions, stagingFiles, state } = history
@@ -2137,6 +2188,7 @@ const commitMergedRecords = async (
   let repairedOriginals = 0
   let merged: SessionSummary[]
   let keep: string[] | undefined
+  let appliedRevision: string | undefined
   try {
     if (!history.selectionConfirmed || history.useStagingStores !== preview.usingStagingStores) {
       throw new BackupError('backupMergeChanged')
@@ -2168,6 +2220,17 @@ const commitMergedRecords = async (
       const id = cursor.primaryKey
       const current = locals.get(id)
       const choice = choices.get(id)
+      if (expected) {
+        if (expected.background?.aborted) { throw new BackupError('backupConversationBusy') }
+        // 在最终写事务里核对单条同步的前置条件，包括预览之后出现的同 ID 会话及待发送队列。
+        if (id !== expected.id || !!current !== !!choice || !!current !== (await sessions.getKey(id) !== undefined) ||
+          (current ? await syncRevision(files, current) : null) !== expected.revision) {
+          throw new BackupError('backupMergeChanged')
+        }
+        if (pendingRecord(await state.get(pendingSendKey(id)))) {
+          throw new BackupError('backupConversationBusy')
+        }
+      }
       if (current && (!choice || !useBackup.has(id))) {
         kept += 1
         await cursor.delete()
@@ -2182,10 +2245,16 @@ const commitMergedRecords = async (
         current.goalRunIds?.forEach((run) => replacedRuns.add(run))
       }
       const summary = { ...recordSummary(cursor.value), revision: receipt?.revisions.get(id) ?? createId() }
+      if (expected) {
+        // 远端只更新标题等信息时，已核对并保留的本机任务无需清理。
+        summary.goalRunIds?.forEach((run) => replacedRuns.delete(run))
+      }
       summary.fileIds.forEach((file) => importedFiles.add(file))
       locals.set(id, summary)
       imported.push(summary)
-      if (appendMissing) {
+      if (expected) {
+        await sessions.put(cursor.value)
+      } else if (appendMissing) {
         await sessions.add(cursor.value)
       }
     }
@@ -2193,7 +2262,11 @@ const commitMergedRecords = async (
       throw new BackupError('backupIncomplete')
     }
     merged = [...locals.values()].map(toSessionSummary)
-    if (appendMissing && imported.length) {
+    if (expected && imported.length !== 1) {
+      throw new BackupError('backupMergeChanged')
+    }
+    // 单会话同步只改动目标记录，避免为每个新会话拷贝一遍全部历史。
+    if ((appendMissing || expected) && imported.length) {
       const localFiles = new Set(current.flatMap(row => row.fileIds))
       if ([...importedFiles].some(id => localFiles.has(id))) {
         throw new BackupError('backupMergeChanged')
@@ -2204,18 +2277,33 @@ const commitMergedRecords = async (
         listed++
         if (importedFiles.has(cursor.primaryKey)) {
           await files.add(cursor.value)
+        } else if (expected) {
+          throw new BackupError('backupIncomplete')
         }
       }
-      if (listed !== stagedCount || await sessions.count() !== originalCount + imported.length) {
+      if (listed !== stagedCount || (expected && stagedCount !== importedFiles.size) ||
+        await sessions.count() !== originalCount + imported.length - replaced.size) {
         throw new BackupError('backupIncomplete')
       }
       for (const summary of imported) {
-        await summaries.add(summary)
+        if (expected) {
+          appliedRevision = await syncRevision(files, summary)
+          await summaries.put(summary)
+        } else {
+          await summaries.add(summary)
+        }
         await state.delete(compressionKey(summary.id))
         await deletePendingSends(state, summary.id)
       }
+      if (expected && replacedFiles.size && !await state.get(INCOMPLETE_FILE_REFERENCES_KEY)) {
+        for (const id of replacedFiles) {
+          if (await summaries.index('fileIds').count(id) === 0) {
+            await files.delete(id)
+          }
+        }
+      }
       // Concurrent edits can make a staged original unnecessary.
-      if (kept || repairs.size) {
+      if (kept || repairs?.size || replacedFiles.size) {
         keep = await diskKeys(files)
       }
       await Promise.all([state.delete(CONFIRMED_EMPTY_KEY), stagingSessions.clear(), stagingFiles.clear()])
@@ -2300,12 +2388,14 @@ const commitMergedRecords = async (
   }
   if (imported.length) {
     recordHistoryCheckpoint(true, merged.length)
+    if (!expected && imported.length) { committedForSync() }
   }
   if (keep) {
     await pruneDiskOriginals(keep).catch(reportStorageError('clean merged history originals'))
   }
   return {
     summaries: merged,
+    appliedRevision,
     repairedOriginals,
     imported: imported.map(toSessionSummary),
     replaced,

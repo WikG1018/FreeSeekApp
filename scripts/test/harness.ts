@@ -140,6 +140,8 @@ import { readNativeSession } from '../../src/services/chat/history/nativeSchema.
 import * as searchPanel from '../../src/components/search/searchPanelState.js'
 import { openContextSummary } from '../../src/components/messages/ContextSummaryDialog.js'
 import * as mobileSider from '../../src/components/sider/mobileSiderState.js'
+import * as syncArchive from '../../src/services/sync/archive.js'
+import * as sync from '../../src/services/sync/index.js'
 import * as settingsDialog from '../../src/components/settings/settingsDialogState.js'
 import { toSessionFile } from '../../src/services/chat/history/toArchive.js'
 import { toLocalSession } from '../../src/services/chat/history/toLocal.js'
@@ -189,6 +191,8 @@ Object.assign(window, {
     searchPanel,
     openContextSummary,
     mobileSider,
+    syncArchive,
+    sync,
     toSessionFile,
     toLocalSession,
     exportArchive,
