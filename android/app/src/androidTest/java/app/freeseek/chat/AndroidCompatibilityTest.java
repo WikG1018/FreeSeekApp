@@ -17,6 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
+import com.getcapacitor.JSObject;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -66,6 +67,10 @@ public class AndroidCompatibilityTest {
                 assertEquals(R.style.AppTheme_IconEntry, info.getThemeResource());
                 assertTrue(theme.resolveAttribute(android.R.attr.windowIsTranslucent, attr, true));
                 assertNotEquals("The system can ignore windowDisablePreview on a launcher tap", 0, attr.data);
+            } else {
+                assertTrue(theme.resolveAttribute(android.R.attr.windowIsTranslucent, attr, true));
+                assertEquals("Only the Android 12+ starting window should be translucent",
+                    Build.VERSION.SDK_INT >= 31, attr.data != 0);
             }
         }
     }
@@ -153,12 +158,66 @@ public class AndroidCompatibilityTest {
             assertNotNull(replacement);
             assertNotSame(first, replacement);
             assertTrue("The previous chat was not destroyed", first.isDestroyed());
+            var translucent = new TypedValue();
+            assertTrue(replacement.getTheme().resolveAttribute(android.R.attr.windowIsTranslucent, translucent, true));
+            assertEquals("The chat window must be opaque after recreation", 0, translucent.data);
             awaitTrue(replacement, "document.readyState==='complete' && !!document.querySelector('[data-fs-app-frame]')"
                 + " && document.getElementById('fs-startup').style.display==='none'");
             assertEquals("A restored task must hide the launch artwork before the handoff",
                 "true", evaluate(replacement, "document.getElementById('fs-startup-mark').style.display==='none'"));
         } finally {
             test.runOnMainSync(replacement == null ? first::finish : replacement::finish);
+        }
+    }
+
+    @Test public void aMissingOrLateResumeFrameCannotKeepChatHidden() throws Exception {
+        var test = InstrumentationRegistry.getInstrumentation();
+        var intent = new Intent(test.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity activity = (MainActivity) test.startActivitySync(intent);
+        var probe = new AtomicReference<WebView>();
+        var callback = new AtomicReference<WebView.VisualStateCallback>();
+        var result = new JSObject();
+        var deadlinePassed = new CountDownLatch(1);
+        try {
+            test.runOnMainSync(() -> {
+                WebView web = new WebView(activity) {
+                    @Override public void postVisualStateCallback(long id, VisualStateCallback cb) {
+                        callback.set(cb);
+                    }
+                };
+                probe.set(web);
+                activity.addContentView(web, new android.widget.FrameLayout.LayoutParams(1, 1));
+                var cancelled = new JSObject();
+                var first = ReturnFrame.resume(web, true, cancelled);
+                assertNotNull(first);
+                assertNull("Do not query the previous window surface", callback.get());
+                assertFalse(first.onPreDraw());
+                var late = callback.getAndSet(null);
+                assertNotNull(late);
+                first.release("cancelled");
+                late.onComplete(0);
+                assertTrue(first.onPreDraw());
+                assertEquals("cancelled", cancelled.optString("resumeFrame"));
+                var second = ReturnFrame.resume(web, false, result);
+                assertNotNull(second);
+                assertFalse(second.onPreDraw());
+                web.postDelayed(deadlinePassed::countDown, 400);
+            });
+            assertTrue(deadlinePassed.await(5, TimeUnit.SECONDS));
+            test.runOnMainSync(() -> {
+                assertEquals("deadline", result.optString("resumeFrame"));
+                callback.get().onComplete(0);
+                assertEquals("deadline", result.optString("resumeFrame"));
+            });
+        } finally {
+            test.runOnMainSync(() -> {
+                WebView web = probe.get();
+                if (web != null) {
+                    if (web.getParent() instanceof android.view.ViewGroup parent) parent.removeView(web);
+                    web.destroy();
+                }
+                activity.finish();
+            });
         }
     }
 

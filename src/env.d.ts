@@ -41,7 +41,7 @@ interface Window {
   }
   __FreeSeekNativeSplashDone?: boolean
   __FreeSeekStartup?: {
-    restoring: () => void
+    restoring: () => 'zh' | 'en' | undefined
     mounted: () => void
     ready: (handoff?: (reveal: () => boolean) => void) => void
     isLayoutWarning: (event: ErrorEvent) => boolean

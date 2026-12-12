@@ -750,6 +750,48 @@ export const runCompatibilityCases = async (run) => {
     }
   }))
 
+  for (const broken of [false, true]) {
+    await run(
+      'Android restore keeps the native surface until ' + (broken ? 'recovery is visible' : 'chat is visible'),
+      async (page) => {
+        await page.waitForFunction(() => window.__restoreSignals?.length)
+        assert.deepEqual(await page.evaluate(() => window.__restoreSignals), [
+          { chat: !broken, failure: broken, markHidden: true },
+        ])
+        if (broken) await page.locator('#fs-startup-retry').waitFor()
+        else await page.getByTestId('chat-composer').waitFor()
+      },
+      async (context) => {
+        await context.addInitScript(() => {
+          window.__restoreSignals = []
+          window.Capacitor = {
+            nativePromise: async (plugin, method) => {
+              if (plugin === 'StartupHandoff' && method === 'restored') {
+                window.__restoreSignals.push({
+                  chat: !!document.querySelector('[data-fs-app-frame]') &&
+                    document.getElementById('fs-startup').style.display === 'none',
+                  failure: document.getElementById('fs-startup-failure').style.display === 'block',
+                  markHidden: document.getElementById('fs-startup-mark').style.display === 'none',
+                })
+              }
+              return {}
+            },
+          }
+          Object.defineProperty(window, '__FreeSeekStartup', {
+            configurable: true,
+            set(guard) {
+              Object.defineProperty(window, '__FreeSeekStartup', { value: guard, configurable: true })
+              guard.restoring()
+              guard.restoring()
+            },
+          })
+        })
+        if (broken) await context.route('**/static/js/main.*.js', (route) => route.abort())
+      },
+      !broken
+    )
+  }
+
   await run(
     'blocked application script shows recovery controls without loading the application',
     async (page) => {

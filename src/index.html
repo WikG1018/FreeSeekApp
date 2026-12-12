@@ -109,6 +109,14 @@
         function label(chinese,english){return zh?chinese:english;}
         document.getElementById('fs-startup-retry').textContent=label('重新启动','Restart');exportButton.textContent=label('导出启动诊断','Export startup diagnostics');
         function waitingForApp(){return state==='starting'||state==='loading';}
+        function notifyRestored(){
+          var native=window.Capacitor;
+          if(!restoring||!native||typeof native.nativePromise!=='function'){return;}
+          try{
+            var sent=native.nativePromise('StartupHandoff','restored',{});
+            if(sent&&typeof sent.then==='function'){sent.then(function(){},function(){});}
+          }catch(ignore){}
+        }
         function isLayoutWarning(event){
           return !event.error&&(event.message==='ResizeObserver loop completed with undelivered notifications.'||event.message==='ResizeObserver loop limit exceeded');
         }
@@ -117,6 +125,7 @@
           if(slowHint){slowHint.style.display='none';}
           panel.style.display='none';panel.style.removeProperty('visibility');panel.removeAttribute('data-handoff');root.removeAttribute('data-fs-startup-home');root.removeAttribute('data-fs-starting');
           if(typeof Event==='function'){window.dispatchEvent(new Event('freeseek:startup-ended'));}
+          notifyRestored();
           return true;
         }
         // 慢不等于坏：网络差时只是要多等一会儿，先把「还在加载」说出来，不判失败。
@@ -149,6 +158,7 @@
               : label('请先重试；仍无法打开时，导出诊断包反馈问题，并在系统设置或应用商店更新 Android 系统 WebView 或 Chrome。','Try restarting. If this continues, export diagnostics and update Android System WebView or Chrome through system settings or your app store.');
           var meta=document.querySelector('meta[name="application-version"]'),match=/Chrome\/([\d.]+)/.exec(navigator.userAgent);
           document.getElementById('fs-startup-version').textContent='FreeSeek '+(meta?meta.content:'—')+' · WebView '+(match?match[1]:'—')+' · '+report.errorName;
+          notifyRestored();
         }
         window.__FreeSeekStartup={
           step:function(name){
@@ -156,14 +166,17 @@
             step=name;
           },
           restoring:function(){
-            if(!waitingForApp()||restoring){return;}
+            if(restoring){return;}
             restoring=true;
             mark.style.display='none';
+            if(state==='handoff'){revealPage();return;}
+            if(!waitingForApp()){notifyRestored();return;}
             setTimeout(function(){
               if(!waitingForApp()||!slowHint){return;}
               slowHint.textContent=label('正在恢复界面…','Restoring…');
               slowHint.style.display='block';
             },500);
+            return label('zh','en');
           },
           mounted:function(){
             if(state!=='starting'){return;}

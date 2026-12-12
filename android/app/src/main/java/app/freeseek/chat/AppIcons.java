@@ -73,7 +73,11 @@ final class AppIcons {
         int launcher = classic(activity) ? R.mipmap.ic_classic : R.mipmap.ic_launcher;
         String name = activity.getString(R.string.app_name);
         try {
-            if (Build.VERSION.SDK_INT >= 28) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                activity.setTaskDescription(new ActivityManager.TaskDescription.Builder()
+                    .setLabel(name).setIcon(launcher)
+                    .setBackgroundColor(StartupSplash.background(activity)).build());
+            } else if (Build.VERSION.SDK_INT >= 28) {
                 activity.setTaskDescription(new ActivityManager.TaskDescription(name, launcher, 0));
             } else {
                 int png = classic(activity) ? R.mipmap.ic_classic_foreground : R.mipmap.ic_launcher_foreground;

@@ -32,6 +32,14 @@ public class StartupHandoffPlugin extends Plugin {
     private boolean home;
 
     @PluginMethod
+    public void restored(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            if (getActivity() instanceof MainActivity activity) activity.markRestored();
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
     public void firstPaint(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             // After a storage reset the page may still be loading the other icon. Wait

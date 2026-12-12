@@ -1,5 +1,9 @@
 # Release notes
 
+## v3.4.3 — 2026-12-12
+
+- Improved the startup experience.
+
 ## v3.4.2 — 2026-12-12
 
 Return to your chat from the home screen

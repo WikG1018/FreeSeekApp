@@ -2,6 +2,8 @@ package app.freeseek.chat;
 
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.util.TypedValue;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.Plugin;
@@ -16,6 +18,7 @@ public class AppearancePlugin extends Plugin {
     private boolean dark;
     private boolean followSystem;
     private String style = "classic";
+    private int windowColor;
 
     private boolean systemDark(Configuration config) {
         return (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -86,7 +89,11 @@ public class AppearancePlugin extends Plugin {
         getActivity().getTheme().applyStyle(windowStyle(style, dark), true);
         int color = themeColor(getActivity(), android.R.attr.windowBackground, R.color.freeseek_launch_surface);
         var window = getActivity().getWindow();
-        window.getDecorView().setBackgroundColor(color);
+        if (windowColor != color) {
+            windowColor = color;
+            window.setBackgroundDrawable(new ColorDrawable(color));
+            if (Build.VERSION.SDK_INT >= 33) AppIcons.updateRecents(getActivity());
+        }
         if (getBridge().getWebView() != null) getBridge().getWebView().setBackgroundColor(color);
         var controller = WindowCompat.getInsetsController(window, window.getDecorView());
         controller.setAppearanceLightStatusBars(!dark);

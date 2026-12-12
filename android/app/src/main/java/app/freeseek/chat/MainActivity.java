@@ -20,11 +20,22 @@ public class MainActivity extends BridgeActivity {
     private boolean firstForeground = true;
     private boolean rendererLost;
     private long createdAt;
+    private long stoppedAt;
+    private boolean backgroundTrimmed;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         createdAt = SystemClock.elapsedRealtime();
         DiagnosticsLog.installCrashHandler(getApplicationContext());
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            // Prevent a system-colored starting window, but keep the actual chat opaque.
+            setTheme(R.style.AppTheme_NoActionBar);
+            try {
+                setTranslucent(false);
+            } catch (RuntimeException unavailable) {
+                DiagnosticsLog.warn(this, "app", "window.opacity-failed", new JSObject());
+            }
+        }
         DiagnosticsLog.record(this, "app", "activity.created",
             new JSObject().put("recreated", savedInstanceState != null));
         registerPlugin(FontScalePlugin.class);
@@ -50,7 +61,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(WorkspaceFilesPlugin.class);
         // 插件先登记，super 创建 Bridge 后再安装观察器；无 WebView 时保留框架降级页。
         super.onCreate(savedInstanceState);
-        AppIcons.updateRecents(this);
+        // On Android 13+ AppearancePlugin supplies the icon and the saved task background together.
+        if (android.os.Build.VERSION.SDK_INT < 33) AppIcons.updateRecents(this);
         var bridge = getBridge();
         boolean hasWebView = bridge != null && bridge.getWebView() != null;
         JSObject ready = new JSObject().put("bridgeAvailable", bridge != null)
@@ -133,6 +145,10 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    void markRestored() {
+        if (startupSplash != null) startupSplash.restored();
+    }
+
     private void releaseStartupSplash() {
         if (startupSplash == null) return;
         getBridge().removeWebViewListener(startupSplash);
@@ -143,14 +159,17 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        long backgroundMs = stoppedAt == 0 ? 0 : SystemClock.elapsedRealtime() - stoppedAt;
+        stoppedAt = 0;
         TaskNotifications.appVisible = true;
         LiveTaskProgress.refreshNotifications();
         DiagnosticsLog.record(this, "app", "activity.resumed", new JSObject()
-            .put("firstForeground", firstForeground));
+            .put("firstForeground", firstForeground).put("backgroundMs", backgroundMs));
         if (webViewHealth != null && !rendererLost && recovery == null) {
-            webViewHealth.foreground(getBridge().getWebView(), firstForeground);
+            webViewHealth.foreground(getBridge().getWebView(), firstForeground, backgroundMs, backgroundTrimmed);
             firstForeground = false;
         }
+        backgroundTrimmed = false;
     }
 
     @Override
@@ -159,6 +178,11 @@ public class MainActivity extends BridgeActivity {
         DiagnosticsLog.record(this, "app", "activity.paused", new JSObject());
         if (webViewHealth != null) webViewHealth.stop();
         super.onPause();
+    }
+
+    @Override public void onStop() {
+        stoppedAt = SystemClock.elapsedRealtime();
+        super.onStop();
     }
 
     private String local(String zh, String en) {
@@ -247,6 +271,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onTrimMemory(int level) {
+        if (level > TRIM_MEMORY_UI_HIDDEN ||
+            (stoppedAt != 0 && level >= TRIM_MEMORY_RUNNING_LOW && level < TRIM_MEMORY_UI_HIDDEN)) {
+            backgroundTrimmed = true;
+        }
         JSObject details = new JSObject().put("level", level);
         if (level == TRIM_MEMORY_UI_HIDDEN) {
             DiagnosticsLog.record(this, "app", "activity.ui-hidden", details);

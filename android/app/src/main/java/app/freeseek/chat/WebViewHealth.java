@@ -22,17 +22,20 @@ final class WebViewHealth {
     private final MainActivity activity;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Check current;
+    private ReturnFrame resumeFrame;
 
     WebViewHealth(MainActivity activity) {
         this.activity = activity;
     }
 
-    void foreground(WebView web, boolean first) {
+    void foreground(WebView web, boolean first, long backgroundMs, boolean trimmed) {
         stop();
         if (web == null) return;
         long started = SystemClock.elapsedRealtime();
         JSObject evidence = new JSObject().put("phase", first ? "startup" : "resume")
+            .put("backgroundMs", backgroundMs).put("backgroundTrimmed", trimmed)
             .put("webviewWidth", web.getWidth()).put("webviewHeight", web.getHeight());
+        if (!first && backgroundMs > 0) resumeFrame = ReturnFrame.resume(web, trimmed, evidence);
         current = new Check(main::postDelayed, (check, attempt) -> inspect(web, evidence, check, attempt), reason -> {
             stop();
             evidence.put("elapsedMs", SystemClock.elapsedRealtime() - started);
@@ -91,6 +94,8 @@ final class WebViewHealth {
     }
 
     void stop() {
+        if (resumeFrame != null) resumeFrame.release("cancelled");
+        resumeFrame = null;
         if (current != null) current.cancel();
         current = null;
         main.removeCallbacksAndMessages(null);
