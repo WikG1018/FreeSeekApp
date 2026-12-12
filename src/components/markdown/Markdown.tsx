@@ -4,6 +4,7 @@ import { onMotionInterrupted } from '../../utils/uiMotion.js'
 import { toMdAst } from '../../services/markdown/parse.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { MarkdownAstRenderer } from './MarkdownAstRenderer.js'
+import { REPLY_REVEAL_ANIMATION } from './renderRevealedText.js'
 import { REPLY_REVEAL_MS, useReplyReveal } from './useReplyReveal.js'
 import { useStreamingMarkdown } from './useStreamingMarkdown.js'
 import { useThrottleMarkdownRender } from './useThrottleMarkdownRender.js'
@@ -174,23 +175,36 @@ export const Markdown = memo(function Markdown({
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
     // Link destinations and other formatting syntax do not paint glyphs.
     const glyphs = reveal?.length ? body.current?.querySelectorAll<HTMLElement>('[data-reply-reveal]') : undefined
-    const end = glyphs?.length ? Number(glyphs[glyphs.length - 1].dataset.replyReveal) : 0
+    const last = glyphs?.length ? glyphs[glyphs.length - 1] : undefined
+    const end = Number(last?.dataset.replyReveal)
     const lastGlyph = reveal?.find((range) => range.start < end && end <= range.end)
     const remaining = lastGlyph ? lastGlyph.at + REPLY_REVEAL_MS - performance.now() : 0
-    if (remaining <= 0 || motion.matches || document.hidden) {
+    if (!last || !lastGlyph || motion.matches || document.hidden ||
+      (remaining <= 0 && getComputedStyle(last).opacity === '1')) {
       finish()
       return undefined
     }
     onRevealSettling('reveal')
-    const timer = window.setTimeout(finish, remaining)
-      const unlisten = onMotionInterrupted(() => {
-        clearTimeout(timer)
-        finish()
-      })
-    return () => {
-      clearTimeout(timer)
-        unlisten()
+    // The browser can start the final glyph several frames after React schedules it.
+    // Follow its actual animation. Keep a fallback for WebViews that drop events.
+    const timer = window.setTimeout(settle, Math.max(0, remaining) + 250)
+    const unlisten = onMotionInterrupted(settle)
+    const painted = (event: AnimationEvent) => {
+      if (event.animationName === REPLY_REVEAL_ANIMATION) {
+        settle()
+      }
     }
+    const cleanup = () => {
+      clearTimeout(timer)
+      last.removeEventListener('animationend', painted)
+      unlisten()
+    }
+    function settle() {
+      cleanup()
+      finish()
+    }
+    last.addEventListener('animationend', painted)
+    return cleanup
   }, [layoutPending, loading, onRevealSettling, reveal, revealText])
   useLayoutEffect(() => {
     previousAst.current = ast ? { key: cacheKey, ast, content: renderedText } : undefined
