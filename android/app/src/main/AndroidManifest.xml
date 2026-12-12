@@ -73,7 +73,7 @@
             android:name=".MainActivity"
             android:windowSoftInputMode="adjustResize"
             android:label="@string/title_activity_main"
-            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:theme="@style/AppTheme.ChatLaunch"
             android:launchMode="singleTask"
             android:exported="true" />
 

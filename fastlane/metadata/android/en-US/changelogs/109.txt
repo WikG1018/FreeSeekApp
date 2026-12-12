@@ -1,0 +1,3 @@
+Smoother startup on Android
+
+Fixed a brief blue silhouette and white flash before the full-color whales appeared. The classic whales now keep a consistent size as the app opens.

@@ -129,7 +129,7 @@
           var native=window.Capacitor;
           if(!native||typeof native.nativePromise!=='function'){return;}
           try{
-            var sent=native.nativePromise('StartupHandoff','firstPaint',{});
+            var sent=native.nativePromise('StartupHandoff','firstPaint',{classic:mark.getAttribute('src')==='./startup-classic.png'});
             if(sent&&typeof sent.then==='function'){sent.then(function(){},function(){});}
           }catch(ignore){}
         }
@@ -201,8 +201,8 @@
         // 慢网络下首屏要下主包 + 应用块（约 500 KB），7 秒只提示、不判死；60 秒才认定失败。
         slowTimer=setTimeout(noteSlow,7000);
         hardTimer=setTimeout(function(){fail('timeout',{name:'TimeoutError'});},60000);
+        mark.addEventListener('load',markPaintable);
         if(mark.complete&&mark.naturalWidth){markPaintable();}
-        else{mark.addEventListener('load',markPaintable);}
       }());
     </script>
     <div id="root"></div>

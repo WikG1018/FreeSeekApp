@@ -19,6 +19,8 @@ public class WhalesLauncher extends Activity {
             .setAction(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
-        finish();
+        // Before Android 12, finishing now can briefly reveal the launcher wallpaper.
+        // noHistory removes this activity once the chat window has actually covered it.
+        if (android.os.Build.VERSION.SDK_INT >= 31) finish();
     }
 }

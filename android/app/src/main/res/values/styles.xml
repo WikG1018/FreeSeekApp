@@ -23,6 +23,10 @@
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
     <style name="AppTheme.NoActionBarLaunch" parent="AppTheme.LaunchBase" />
+    <!-- The launcher already shows the chosen mark. A second preview can be blank or show the wrong icon. -->
+    <style name="AppTheme.ChatLaunch" parent="AppTheme.NoActionBarLaunch">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
     <style name="AppTheme.ClassicLaunch" parent="AppTheme.NoActionBarLaunch">
         <item name="windowSplashScreenAnimatedIcon">@drawable/freeseek_classic_launch</item>
     </style>

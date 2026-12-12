@@ -1,6 +1,6 @@
 {
   "name": "freeseek",
-  "version": "3.4.0",
+  "version": "3.4.1",
   "description": "FreeSeek 畅聊：自带 API Key 的开源 AI 聊天客户端，支持 Android / Windows / 网页，接入 DeepSeek 或自定义模型，本地保存、ZIP 备份迁移",
   "license": "MIT",
   "private": true,

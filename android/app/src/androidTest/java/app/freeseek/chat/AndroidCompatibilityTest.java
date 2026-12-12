@@ -1,8 +1,15 @@
 package app.freeseek.chat;
 
 import static org.junit.Assert.*;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.os.Build;
+import android.util.TypedValue;
 import android.webkit.WebView;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -42,6 +49,50 @@ public class AndroidCompatibilityTest {
             return reader.lines().collect(Collectors.joining("\n"));
         }
     }
+    @Test public void splashKeepsWhaleColorsInBothDayAndNightThemes() throws Exception {
+        var app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        for (int mode : new int[]{Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES}) {
+            var config = new Configuration(app.getResources().getConfiguration());
+            config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | mode;
+            var context = app.createConfigurationContext(config);
+            for (Class<?> entry : new Class<?>[]{WhalesLauncher.class, MainActivity.class, ClassicLauncher.class}) {
+                var info = app.getPackageManager().getActivityInfo(new ComponentName(app, entry),
+                    PackageManager.MATCH_DISABLED_COMPONENTS);
+                var theme = context.getResources().newTheme();
+                theme.applyStyle(info.getThemeResource(), true);
+                var attr = new TypedValue();
+                assertTrue(theme.resolveAttribute(androidx.core.splashscreen.R.attr.windowSplashScreenAnimatedIcon, attr, true));
+                boolean classic = entry == ClassicLauncher.class;
+                assertEquals(classic ? R.drawable.freeseek_classic_launch : R.drawable.freeseek_launch_mark, attr.resourceId);
+                // Render the selected resource: a version-specific drawable can tint the right bitmap.
+                var art = context.getResources().getDrawable(attr.resourceId, theme);
+                int iconDp = Build.VERSION.SDK_INT >= 26 ? 144 : 288;
+                int side = Math.round(iconDp * context.getResources().getDisplayMetrics().density);
+                var bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+                art.setBounds(0, 0, side, side);
+                art.draw(new Canvas(bitmap));
+                int highlights = 0, blue = 0, left = side, right = 0;
+                int step = Math.max(1, side / 144);
+                for (int y = 0; y < side; y += step) {
+                    for (int x = 0; x < side; x += step) {
+                        int pixel = bitmap.getPixel(x, y);
+                        if (Color.alpha(pixel) < 235) continue;
+                        left = Math.min(left, x);
+                        right = Math.max(right, x);
+                        if (Color.red(pixel) > Color.blue(pixel) + 30) highlights++;
+                        if (Color.blue(pixel) > Color.red(pixel) + 40) blue++;
+                    }
+                }
+                bitmap.recycle();
+                assertTrue("Missing blue whales", blue > 100);
+                float width = (float) (right - left) / side;
+                assertTrue(entry.getSimpleName() + " unexpected width " + width, width > 0.28f && width < 0.45f);
+                if (classic) assertEquals("Classic splash should stay monochrome", 0, highlights);
+                else assertTrue(entry.getSimpleName() + " lost its warm colors, night mode " + mode, highlights > 20);
+            }
+        }
+    }
+
     @Test public void changingLauncherKeepsChatAndPendingNotificationsAlive() throws Exception {
         var test = InstrumentationRegistry.getInstrumentation();
         var context = test.getTargetContext();

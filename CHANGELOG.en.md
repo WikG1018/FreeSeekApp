@@ -1,5 +1,12 @@
 # Release notes
 
+## v3.4.1 — 2026-12-12
+
+Smoother startup on Android
+
+- Fixed a brief blue silhouette and white flash before the full-color whales appeared.
+- The classic whales now keep a consistent size as the app opens.
+
 ## v3.4.0 — 2026-12-12
 
 ### Most of my time on this release went into making chat feel smoother.

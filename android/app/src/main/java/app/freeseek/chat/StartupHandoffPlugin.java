@@ -34,7 +34,12 @@ public class StartupHandoffPlugin extends Plugin {
     @PluginMethod
     public void firstPaint(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            if (getActivity() instanceof MainActivity activity) activity.markStartupPaintable();
+            // After a storage reset the page may still be loading the other icon. Wait
+            // for its corrected image load or the existing first-frame deadline.
+            if (getActivity() instanceof MainActivity activity
+                && AppIcons.classic(activity) == call.getBoolean("classic", false)) {
+                activity.markStartupPaintable();
+            }
             call.resolve();
         });
     }

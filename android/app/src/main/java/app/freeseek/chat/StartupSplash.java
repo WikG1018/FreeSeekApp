@@ -4,8 +4,11 @@ import android.animation.ValueAnimator;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.splashscreen.SplashScreenViewProvider;
 import com.getcapacitor.JSObject;
@@ -21,6 +24,7 @@ final class StartupSplash extends WebViewListener {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final WebView webView;
     private SplashScreenViewProvider provider;
+    private View firstPaintMark;
     private boolean frameReady;
     private boolean requested;
     private boolean exiting;
@@ -34,6 +38,21 @@ final class StartupSplash extends WebViewListener {
     StartupSplash(SplashScreen splash, WebView webView, MainActivity activity) {
         this.webView = webView;
         this.activity = activity;
+        // The launcher and the chat own separate windows. Keep the same artwork visible
+        // while the WebView draws its first frame without blocking its pre-draw.
+        if (Build.VERSION.SDK_INT >= 31) {
+            FrameLayout cover = new FrameLayout(activity);
+            cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            cover.setBackgroundColor(activity.getColor(R.color.freeseek_launch_surface));
+            View mark = new View(activity);
+            mark.setBackgroundResource(AppIcons.classic(activity)
+                ? R.drawable.freeseek_classic_launch : R.drawable.freeseek_launch_mark);
+            int side = Math.round(288 * activity.getResources().getDisplayMetrics().density);
+            cover.addView(mark, new FrameLayout.LayoutParams(side, side, Gravity.CENTER));
+            activity.addContentView(cover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            firstPaintMark = cover;
+        }
         // Keeping the Activity's pre-draw blocked can delay WebView's first composited frame.
         splash.setOnExitAnimationListener(view -> {
             // 硬超时之后迟到的退出视图：此时 entering/exiting 状态已收尾，
@@ -59,6 +78,7 @@ final class StartupSplash extends WebViewListener {
     private void forceRelease() {
         // 已正常释放过就不再重复通知页面（重复 dispatch 虽无害但属于多余工作）
         if (removed) return;
+        removeFirstPaintMark();
         exiting = true;
         frameReady = true;
         if (provider != null) {
@@ -109,9 +129,25 @@ final class StartupSplash extends WebViewListener {
         }
     }
 
+    private void removeFirstPaintMark() {
+        if (firstPaintMark != null && firstPaintMark.getParent() instanceof ViewGroup parent) {
+            parent.removeView(firstPaintMark);
+        }
+        firstPaintMark = null;
+    }
+
     private void allowExit() {
         if (removed) return;
+        main.removeCallbacks(allowExitTask);
+        removeFirstPaintMark();
         frameReady = true;
+        if (provider == null && Build.VERSION.SDK_INT >= 31) {
+            // No system exit callback is expected when the chat skipped its second preview.
+            removed = true;
+            main.removeCallbacks(releaseTask);
+            notifyPage();
+            return;
+        }
         exitWhenReady();
     }
 
@@ -135,6 +171,7 @@ final class StartupSplash extends WebViewListener {
     }
 
     void destroy() {
+        removeFirstPaintMark();
         // 只清自己的回调，避免影响 Activity 其他延迟任务
         main.removeCallbacks(releaseTask);
         main.removeCallbacks(allowExitTask);
