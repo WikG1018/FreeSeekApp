@@ -2,5 +2,4 @@
 <resources>
     <color name="freeseek_launch_surface">#151517</color>
     <color name="freeseek_launch_ink">@color/freeseek_whale_dark</color>
-    <bool name="freeseek_launch_light_bars">false</bool>
 </resources>

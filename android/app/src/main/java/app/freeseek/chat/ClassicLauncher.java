@@ -1,4 +1,4 @@
 package app.freeseek.chat;
 
-/** Separate launcher component with the original splash theme and icon. */
+/** Separate launcher component for the original icon. */
 public final class ClassicLauncher extends WhalesLauncher {}

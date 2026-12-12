@@ -102,6 +102,7 @@
         var root=document.documentElement,panel=document.getElementById('fs-startup'),state='starting',timer,slowTimer,hardTimer,step='shell',report={phase:'bootstrap',errorName:'Error'};
         var title=document.getElementById('fs-startup-title'),description=document.getElementById('fs-startup-description'),failure=document.getElementById('fs-startup-failure'),mark=document.getElementById('fs-startup-mark'),feedback=document.getElementById('fs-startup-feedback'),exportButton=document.getElementById('fs-startup-export'),slowHint=document.getElementById('fs-startup-hint');
         if(root.getAttribute('data-fs-icon')==='classic')mark.src='./startup-classic.png';
+        var restoring=false;
         var ios=/iPhone|iPad|iPod/.test(navigator.userAgent||'');
         var zh=(navigator.language||'zh').toLowerCase().indexOf('zh')===0;
         try{var saved=localStorage.getItem('freeseek:locale');if(saved){zh=saved==='zh-CN';}}catch(ignore){}
@@ -154,6 +155,16 @@
             if(state==='failed'||typeof name!=='string'||name.length>40){return;}
             step=name;
           },
+          restoring:function(){
+            if(!waitingForApp()||restoring){return;}
+            restoring=true;
+            mark.style.display='none';
+            setTimeout(function(){
+              if(!waitingForApp()||!slowHint){return;}
+              slowHint.textContent=label('正在恢复界面…','Restoring…');
+              slowHint.style.display='block';
+            },500);
+          },
           mounted:function(){
             if(state!=='starting'){return;}
             clearTimeout(timer);clearTimeout(slowTimer);clearTimeout(hardTimer);state='loading';step='mounted';
@@ -161,7 +172,7 @@
           },
           ready:function(handoff){
             if(state==='ready'||state==='handoff'){return;}
-            var canAnimate=state!=='failed'&&typeof handoff==='function';
+            var canAnimate=!restoring&&state!=='failed'&&typeof handoff==='function';
             clearTimeout(timer);clearTimeout(slowTimer);clearTimeout(hardTimer);state='handoff';step='handoff';
             if(canAnimate){
               timer=setTimeout(revealPage,2600);

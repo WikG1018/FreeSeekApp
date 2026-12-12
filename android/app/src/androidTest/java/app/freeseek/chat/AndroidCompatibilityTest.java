@@ -10,8 +10,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.os.Build;
 import android.util.TypedValue;
+import android.view.ContextThemeWrapper;
 import android.webkit.WebView;
-import androidx.core.splashscreen.SplashScreen;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.json.JSONObject;
@@ -49,23 +49,42 @@ public class AndroidCompatibilityTest {
             return reader.lines().collect(Collectors.joining("\n"));
         }
     }
-    @Test public void splashKeepsWhaleColorsInBothDayAndNightThemes() throws Exception {
+    @Test public void launcherDoesNotShowItsOwnSplashOnReturn() throws Exception {
+        var app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        for (Class<?> entry : new Class<?>[]{WhalesLauncher.class, ClassicLauncher.class, MainActivity.class}) {
+            var info = app.getPackageManager().getActivityInfo(new ComponentName(app, entry),
+                PackageManager.MATCH_DISABLED_COMPONENTS);
+            var theme = app.getResources().newTheme();
+            theme.applyStyle(info.getThemeResource(), true);
+            var attr = new TypedValue();
+            assertTrue(theme.resolveAttribute(android.R.attr.windowDisablePreview, attr, true));
+            assertNotEquals(entry.getSimpleName() + " should suppress the starting preview", 0, attr.data);
+            if (entry != MainActivity.class) {
+                assertEquals(R.style.AppTheme_IconEntry, info.getThemeResource());
+                assertTrue(theme.resolveAttribute(android.R.attr.windowIsTranslucent, attr, true));
+                assertNotEquals("The system can ignore windowDisablePreview on a launcher tap", 0, attr.data);
+            }
+        }
+    }
+
+    @Test public void splashKeepsWhaleColorsInBothDayAndNightThemes() {
         var app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         for (int mode : new int[]{Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES}) {
             var config = new Configuration(app.getResources().getConfiguration());
             config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | mode;
             var context = app.createConfigurationContext(config);
-            for (Class<?> entry : new Class<?>[]{WhalesLauncher.class, MainActivity.class, ClassicLauncher.class}) {
-                var info = app.getPackageManager().getActivityInfo(new ComponentName(app, entry),
-                    PackageManager.MATCH_DISABLED_COMPONENTS);
-                var theme = context.getResources().newTheme();
-                theme.applyStyle(info.getThemeResource(), true);
-                var attr = new TypedValue();
-                assertTrue(theme.resolveAttribute(androidx.core.splashscreen.R.attr.windowSplashScreenAnimatedIcon, attr, true));
-                boolean classic = entry == ClassicLauncher.class;
-                assertEquals(classic ? R.drawable.freeseek_classic_launch : R.drawable.freeseek_launch_mark, attr.resourceId);
+            // A user-selected theme can disagree with Android in either direction.
+            checkPalette(context, "classic", true, 0xff151517, 0xffadc4ff);
+            checkPalette(context, "classic", false, 0xffffffff, 0xff345dcc);
+            checkPalette(context, "dawn", false, 0xfff6f1ea, 0xffc8613a);
+            checkPalette(context, "dawn", true, 0xff1f1b18, 0xffd9744a);
+            checkPalette(context, "dusk", true, 0xff2a2226, 0xffe88a5a);
+            checkPalette(context, "firefly", true, 0xff131a17, 0xffd9d36a);
+            for (boolean classic : new boolean[]{true, false}) {
+                int artwork = StartupSplash.artwork(classic);
+                assertEquals(classic ? R.drawable.freeseek_classic_launch : R.drawable.freeseek_launch_mark, artwork);
                 // Render the selected resource: a version-specific drawable can tint the right bitmap.
-                var art = context.getResources().getDrawable(attr.resourceId, theme);
+                var art = context.getDrawable(artwork);
                 int iconDp = Build.VERSION.SDK_INT >= 26 ? 144 : 288;
                 int side = Math.round(iconDp * context.getResources().getDisplayMetrics().density);
                 var bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
@@ -86,10 +105,42 @@ public class AndroidCompatibilityTest {
                 bitmap.recycle();
                 assertTrue("Missing blue whales", blue > 100);
                 float width = (float) (right - left) / side;
-                assertTrue(entry.getSimpleName() + " unexpected width " + width, width > 0.28f && width < 0.45f);
+                assertTrue("Unexpected whale width " + width, width > 0.28f && width < 0.45f);
                 if (classic) assertEquals("Classic splash should stay monochrome", 0, highlights);
-                else assertTrue(entry.getSimpleName() + " lost its warm colors, night mode " + mode, highlights > 20);
+                else assertTrue("Lost whale highlights, night mode " + mode, highlights > 20);
             }
+        }
+    }
+
+    private void checkPalette(android.content.Context system, String style, boolean dark, int surface, int ink) {
+        var app = new ContextThemeWrapper(system, AppearancePlugin.windowStyle(style, dark));
+        assertEquals(style, surface, StartupSplash.background(app));
+        assertEquals(style, ink, AppearancePlugin.themeColor(app, R.attr.freeseekLaunchInk, R.color.freeseek_launch_ink));
+    }
+
+    @Test public void recreatingChatRestoresContentWithoutRepeatingTheHomeAnimation() throws Exception {
+        var test = InstrumentationRegistry.getInstrumentation();
+        var context = test.getTargetContext();
+        var intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        MainActivity first = (MainActivity) test.startActivitySync(intent);
+        MainActivity replacement = null;
+        try {
+            awaitTrue(first, "document.readyState==='complete' && !document.documentElement.hasAttribute('data-fs-starting')");
+            var monitor = test.addMonitor(MainActivity.class.getName(), null, false);
+            try {
+                test.runOnMainSync(first::recreate);
+                replacement = (MainActivity) monitor.waitForActivityWithTimeout(15000);
+            } finally {
+                test.removeMonitor(monitor);
+            }
+            assertNotNull(replacement);
+            assertNotSame(first, replacement);
+            awaitTrue(replacement, "document.readyState==='complete' && !!document.querySelector('[data-fs-app-frame]')"
+                + " && document.getElementById('fs-startup').style.display==='none'");
+            assertEquals("A restored task must hide the launch artwork before the handoff",
+                "true", evaluate(replacement, "document.getElementById('fs-startup-mark').style.display==='none'"));
+        } finally {
+            test.runOnMainSync(replacement == null ? first::finish : replacement::finish);
         }
     }
 
@@ -244,7 +295,7 @@ public class AndroidCompatibilityTest {
                         throw new IllegalStateException("The test WebView is closed");
                     }
                 };
-                StartupSplash splash = new StartupSplash(SplashScreen.installSplashScreen(activity), web, activity);
+                StartupSplash splash = new StartupSplash(web, activity, false);
                 splash.destroy();
                 web.destroy();
                 splash.markPaintable();

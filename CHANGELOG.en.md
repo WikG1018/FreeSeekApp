@@ -1,5 +1,13 @@
 # Release notes
 
+## v3.4.2 — 2026-12-12
+
+Return to your chat from the home screen
+
+- On Android, tapping the app icon now takes you back to your previous screen without replaying the whale animation.
+- FreeSeek uses your selected theme from the start. Opening the app in dark mode no longer flashes white when your phone uses light mode.
+- If Android stops the app in the background, FreeSeek skips the animation when it can restore the previous screen. Longer restores show a brief “Restoring…” message.
+
 ## v3.4.1 — 2026-12-12
 
 Smoother startup on Android

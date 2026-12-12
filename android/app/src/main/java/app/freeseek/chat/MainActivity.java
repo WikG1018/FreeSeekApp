@@ -6,7 +6,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Toast;
 import androidx.appcompat.app.AlertDialog;
-import androidx.core.splashscreen.SplashScreen;
 import java.io.File;
 
 import com.getcapacitor.BridgeActivity;
@@ -25,8 +24,6 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         createdAt = SystemClock.elapsedRealtime();
-        if (AppIcons.classic(this)) setTheme(R.style.AppTheme_ClassicLaunch);
-        SplashScreen splash = SplashScreen.installSplashScreen(this);
         DiagnosticsLog.installCrashHandler(getApplicationContext());
         DiagnosticsLog.record(this, "app", "activity.created",
             new JSObject().put("recreated", savedInstanceState != null));
@@ -66,7 +63,7 @@ public class MainActivity extends BridgeActivity {
             DiagnosticsLog.record(this, "app", "bridge.ready", ready);
             webViewHealth = new WebViewHealth(this);
             new WindowEdges(getWindow(), bridge).install();
-            startupSplash = new StartupSplash(splash, bridge.getWebView(), this);
+            startupSplash = new StartupSplash(bridge.getWebView(), this, savedInstanceState != null);
             bridge.addWebViewListener(startupSplash);
         } else {
             DiagnosticsLog.warn(this, "app", "bridge.unavailable", ready);
@@ -125,9 +122,12 @@ public class MainActivity extends BridgeActivity {
         }); }
     }
 
+    void refreshStartupColors() {
+        if (startupSplash != null) startupSplash.applyColors();
+    }
+
     void markStartupPaintable() {
-        if (startupSplash != null) {
-            startupSplash.markPaintable();
+        if (startupSplash != null && startupSplash.markPaintable()) {
             DiagnosticsLog.record(this, "app", "webview.paintable", new JSObject()
                 .put("elapsedMs", SystemClock.elapsedRealtime() - createdAt));
         }
@@ -145,7 +145,8 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         TaskNotifications.appVisible = true;
         LiveTaskProgress.refreshNotifications();
-        DiagnosticsLog.record(this, "app", "activity.resumed", new JSObject());
+        DiagnosticsLog.record(this, "app", "activity.resumed", new JSObject()
+            .put("firstForeground", firstForeground));
         if (webViewHealth != null && !rendererLost && recovery == null) {
             webViewHealth.foreground(getBridge().getWebView(), firstForeground);
             firstForeground = false;

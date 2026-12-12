@@ -1,7 +1,7 @@
 package app.freeseek.chat;
 
+import android.content.Context;
 import android.content.res.Configuration;
-import android.graphics.Color;
 import android.util.TypedValue;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.Plugin;
@@ -66,22 +66,31 @@ public class AppearancePlugin extends Plugin {
         if (followSystem) dark = systemDark(configuration);
         apply();
     }
+    static int windowStyle(String style, boolean dark) {
+        if ("dawn".equals(style)) return dark ? R.style.FreeSeekWindowDawnDark : R.style.FreeSeekWindowDawn;
+        if ("dusk".equals(style)) return R.style.FreeSeekWindowDusk;
+        if ("firefly".equals(style)) return R.style.FreeSeekWindowFirefly;
+        return dark ? R.style.FreeSeekWindowDark : R.style.FreeSeekWindowLight;
+    }
+    static int themeColor(Context context, int attr, int fallback) {
+        TypedValue value = new TypedValue();
+        if (context.getTheme().resolveAttribute(attr, value, true)
+            && value.type >= TypedValue.TYPE_FIRST_COLOR_INT && value.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+            return value.data;
+        }
+        return context.getColor(fallback);
+    }
     private void apply() {
         if (getActivity() == null) return;
         // SystemBars 在旋转/改样式时会再次读 windowBackground，主题属性也要同步。
-        int windowStyle = dark ? R.style.FreeSeekWindowDark : R.style.FreeSeekWindowLight;
-        if ("dawn".equals(style)) windowStyle = dark ? R.style.FreeSeekWindowDawnDark : R.style.FreeSeekWindowDawn;
-        if ("dusk".equals(style)) windowStyle = R.style.FreeSeekWindowDusk;
-        if ("firefly".equals(style)) windowStyle = R.style.FreeSeekWindowFirefly;
-        getActivity().getTheme().applyStyle(windowStyle, true);
-        TypedValue background = new TypedValue();
-        int color = getActivity().getTheme().resolveAttribute(android.R.attr.windowBackground, background, true)
-            ? background.data : (dark ? Color.rgb(21, 21, 23) : Color.WHITE);
+        getActivity().getTheme().applyStyle(windowStyle(style, dark), true);
+        int color = themeColor(getActivity(), android.R.attr.windowBackground, R.color.freeseek_launch_surface);
         var window = getActivity().getWindow();
         window.getDecorView().setBackgroundColor(color);
         if (getBridge().getWebView() != null) getBridge().getWebView().setBackgroundColor(color);
         var controller = WindowCompat.getInsetsController(window, window.getDecorView());
         controller.setAppearanceLightStatusBars(!dark);
         controller.setAppearanceLightNavigationBars(!dark);
+        if (getActivity() instanceof MainActivity activity) activity.refreshStartupColors();
     }
 }

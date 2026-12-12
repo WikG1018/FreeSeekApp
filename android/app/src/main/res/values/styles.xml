@@ -16,19 +16,14 @@
         <item name="android:windowBackground">@color/freeseek_launch_surface</item>
     </style>
 
-    <style name="AppTheme.LaunchBase" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@color/freeseek_launch_surface</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/freeseek_launch_mark</item>
-        <item name="android:windowLightStatusBar">@bool/freeseek_launch_light_bars</item>
-        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
-    </style>
-    <style name="AppTheme.NoActionBarLaunch" parent="AppTheme.LaunchBase" />
-    <!-- The launcher already shows the chosen mark. A second preview can be blank or show the wrong icon. -->
-    <style name="AppTheme.ChatLaunch" parent="AppTheme.NoActionBarLaunch">
+    <!-- A launcher is created for every icon tap, even when the chat is already running.
+         Give it no window or starting preview. Only a new chat window draws the launch mark. -->
+    <style name="AppTheme.IconEntry" parent="@android:style/Theme.NoDisplay">
+        <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowDisablePreview">true</item>
     </style>
-    <style name="AppTheme.ClassicLaunch" parent="AppTheme.NoActionBarLaunch">
-        <item name="windowSplashScreenAnimatedIcon">@drawable/freeseek_classic_launch</item>
+    <style name="AppTheme.ChatLaunch" parent="AppTheme.NoActionBar">
+        <item name="android:windowDisablePreview">true</item>
     </style>
     <style name="AppTheme.WebPreview" parent="AppTheme.NoActionBar">
         <item name="android:windowDisablePreview">true</item>
@@ -36,16 +31,30 @@
     <color name="freeseek_launch_surface">#FFFFFF</color>
     <color name="freeseek_launch_ink">#345DCC</color>
     <color name="freeseek_whale_dark">#ADC4FF</color>
-    <bool name="freeseek_launch_light_bars">true</bool>
+    <attr name="freeseekLaunchInk" format="color" />
 
     <style name="FreeSeekWindowDark">
         <item name="android:windowBackground">#151517</item>
+        <item name="freeseekLaunchInk">@color/freeseek_whale_dark</item>
     </style>
     <style name="FreeSeekWindowLight">
         <item name="android:windowBackground">#FFFFFF</item>
+        <item name="freeseekLaunchInk">#345DCC</item>
     </style>
-    <style name="FreeSeekWindowDawn"><item name="android:windowBackground">#F6F1EA</item></style>
-    <style name="FreeSeekWindowDawnDark"><item name="android:windowBackground">#1F1B18</item></style>
-    <style name="FreeSeekWindowDusk"><item name="android:windowBackground">#2A2226</item></style>
-    <style name="FreeSeekWindowFirefly"><item name="android:windowBackground">#131A17</item></style>
+    <style name="FreeSeekWindowDawn">
+        <item name="android:windowBackground">#F6F1EA</item>
+        <item name="freeseekLaunchInk">#C8613A</item>
+    </style>
+    <style name="FreeSeekWindowDawnDark">
+        <item name="android:windowBackground">#1F1B18</item>
+        <item name="freeseekLaunchInk">#D9744A</item>
+    </style>
+    <style name="FreeSeekWindowDusk">
+        <item name="android:windowBackground">#2A2226</item>
+        <item name="freeseekLaunchInk">#E88A5A</item>
+    </style>
+    <style name="FreeSeekWindowFirefly">
+        <item name="android:windowBackground">#131A17</item>
+        <item name="freeseekLaunchInk">#D9D36A</item>
+    </style>
 </resources>
