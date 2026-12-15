@@ -84,6 +84,11 @@ export const createConfig = ({
       { test: /\.module\.css$/, type: 'css/module', use: [cssLoader] },
       { test: /\.css$/, exclude: /\.module\.css$/, type: 'css', use: [cssLoader] },
       {
+        test: /[\\/]@jitl[\\/]quickjs-wasmfile-release-sync[\\/]dist[\\/]emscripten-module\.browser\.mjs$/,
+        enforce: 'pre',
+        loader: path.resolve(root, 'scripts/quickjs-browser-base.cjs'),
+      },
+      {
         test: /\.[cm]?[jt]sx?$/,
         // 依赖包也可能含可选链等新语法；仅排除本身按 ES5 发布的 core-js。
         exclude: /[\\/]core-js[\\/]/,

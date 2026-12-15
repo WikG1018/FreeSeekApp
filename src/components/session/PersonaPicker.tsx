@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import {
@@ -36,7 +36,8 @@ export const PersonaPicker = ({ session, onManage }: Scope) => {
     : session?.persona?.name ?? (active ? localizePersona(active, locale).name : t('personaDefaultName')))
   const mark = task || profile ? 'agent' : session ? active?.id ?? '' : undefined
   const [search, setSearch] = useState('')
-  const filter = useDeferredValue(search.trim().toLowerCase())
+  // The next arrow key must target the current query, even after an empty result.
+  const filter = search.trim().toLowerCase()
   const [error, setError] = useState<TranslationKey>()
   const [onlyOnce, setOnlyOnce] = useState<boolean>()
   const temporary = onlyOnce ?? (!!draftId && active?.id === draftId)
@@ -52,7 +53,10 @@ export const PersonaPicker = ({ session, onManage }: Scope) => {
   const pool = useMemo(() => task ? [] : personas.filter(usablePersona).map((p) => localizePersona(p, locale)),
     [personas, locale, task])
   const searchable = pool.length + agents.length > 8
-  const choices = panel.open ? pool.filter((p) => personaMatches(p, filter, t)) : []
+  const choices = useMemo(
+    () => panel.open ? pool.filter((p) => personaMatches(p, filter, t)) : [],
+    [panel.open, pool, filter, t]
+  )
   const agentsShown = agents.filter((p) => !filter || p.name.toLowerCase().includes(filter))
   const triggerLabel = session ? title : task ? t('assistantTaskMode')
     : withAgents ? t('assistantPick') : t('personaRowLabel')

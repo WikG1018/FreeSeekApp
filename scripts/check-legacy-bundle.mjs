@@ -17,8 +17,12 @@ async function inspect(directory) {
       parse(await readFile(path, 'utf8'), { ecmaVersion: 'latest', sourceType: 'module' })
       modern++
     } else if (file.name.endsWith('.js')) {
+      const source = await readFile(path, 'utf8')
+      if (/file:\/\/\/[^"'\s]*\/node_modules\//i.test(source)) {
+        throw new Error('Build-time dependency URL found in ' + file.name)
+      }
       try {
-        parse(await readFile(path, 'utf8'), { ecmaVersion: 2019, sourceType: 'script' })
+        parse(source, { ecmaVersion: 2019, sourceType: 'script' })
       } catch (error) {
         throw new Error(`Legacy JavaScript parse failed: ${path}`, { cause: error })
       }
