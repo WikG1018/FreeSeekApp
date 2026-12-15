@@ -12,6 +12,17 @@ import android.widget.TextView;
 
 /** Small local test target, with a delayed result page and an intentionally sensitive screen. */
 public final class PhoneFixtureActivity extends Activity {
+    private EditText searchField() {
+        EditText field = new EditText(this);
+        // Before API 26 accessibility exposes a hint as editable text. Use an
+        // explicit accessible label there so the empty input is unambiguous.
+        if (android.os.Build.VERSION.SDK_INT < 26) field.setContentDescription("搜索图书");
+        else field.setHint("搜索图书");
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT);
+        return field;
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -43,10 +54,7 @@ public final class PhoneFixtureActivity extends Activity {
             return;
         }
         if (getIntent().getBooleanExtra("imeSearch", false)) {
-            EditText field = new EditText(this);
-            field.setHint("搜索图书");
-            field.setSingleLine(true);
-            field.setInputType(InputType.TYPE_CLASS_TEXT);
+            EditText field = searchField();
             boolean send = "send".equals(scenario) || "genericSend".equals(scenario);
             field.setImeOptions(send ? EditorInfo.IME_ACTION_SEND : EditorInfo.IME_ACTION_SEARCH);
             if ("send".equals(scenario)) field.setImeActionLabel("发送", EditorInfo.IME_ACTION_SEND);
@@ -118,9 +126,7 @@ public final class PhoneFixtureActivity extends Activity {
         layout.addView(login);
         open.setOnClickListener(v -> {
             layout.removeAllViews();
-            EditText field = new EditText(this);
-            field.setHint("搜索图书");
-            field.setSingleLine(true);
+            EditText field = searchField();
             layout.addView(field);
             Button search = new Button(this);
             search.setText("搜索");

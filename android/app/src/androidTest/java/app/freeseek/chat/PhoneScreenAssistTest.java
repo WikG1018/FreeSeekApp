@@ -28,7 +28,9 @@ public class PhoneScreenAssistTest {
             .putExtra("scenario", scenario)
             .putExtra("sensitive", scenario.equals("sensitive"))
             .putExtra("imeSearch", !scenario.equals("home"));
-        inst.getContext().startActivity(intent);
+        // The component is in the test APK, but instrumentation runs under the
+        // target app's UID. Launch as the actual caller, including on Android 11.
+        inst.getTargetContext().startActivity(intent);
     }
 
     // The fixture has its own process. Wait for its window and expected controls,
@@ -152,14 +154,39 @@ public class PhoneScreenAssistTest {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private AccessibilityNodeInfo awaitFocusedInput() throws Exception {
+        long deadline = android.os.SystemClock.uptimeMillis() + 6000;
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
+            var root = inst.getUiAutomation().getRootInActiveWindow();
+            if (root != null) {
+                try {
+                    if (!root.findAccessibilityNodeInfosByText(fixtureId).isEmpty()) {
+                        var input = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                        if (input != null) return input;
+                    }
+                } finally {
+                    root.recycle();
+                }
+            }
+            Thread.sleep(60);
+        }
+        throw new AssertionError("The current fixture did not expose an input focus");
+    }
+
+    @SuppressWarnings("deprecation")
     @Test public void recheckQueryAtThePointOfSubmission() throws Exception {
         try (PhoneScreen page = filled("explicit", new PhoneAssistService.SearchAttempt())) {
-            AccessibilityNodeInfo input = inst.getUiAutomation().findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            assertEquals(inst.getContext().getPackageName(), String.valueOf(input.getPackageName()));
-            assertEquals("科幻", input.getText().toString());
-            var updated = new android.os.Bundle();
-            updated.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "历史");
-            assertTrue(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, updated));
+            AccessibilityNodeInfo input = awaitFocusedInput();
+            try {
+                assertEquals(inst.getContext().getPackageName(), String.valueOf(input.getPackageName()));
+                assertEquals("科幻", input.getText().toString());
+                var updated = new android.os.Bundle();
+                updated.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "历史");
+                assertTrue(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, updated));
+            } finally {
+                input.recycle();
+            }
             try (PhoneScreen fresh = awaitPage(p -> p.occupied)) { assertFalse(fresh.entered); }
             assertFalse("Never submit text typed after inspection", page.imeSearch(searchFlow()));
         }

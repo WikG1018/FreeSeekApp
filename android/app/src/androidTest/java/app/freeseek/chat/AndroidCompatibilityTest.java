@@ -282,14 +282,26 @@ public class AndroidCompatibilityTest {
         var manager = context.getPackageManager();
         Intent entry = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             .setPackage(context.getPackageName());
-        var monitor = test.addMonitor(MainActivity.class.getName(), null, false);
-        MainActivity activity;
+        // A class-only monitor can return an activity before its WebView resumes.
+        // Wait for the actual chat, not the launcher trampoline or a finishing instance.
+        var lifecycle = ActivityLifecycleMonitorRegistry.getInstance();
+        var launched = new AtomicReference<MainActivity>();
+        var resumed = new CountDownLatch(1);
+        ActivityLifecycleCallback observer = (candidate, stage) -> {
+            if (stage == Stage.RESUMED && candidate instanceof MainActivity chat
+                    && !chat.isFinishing() && !chat.isDestroyed()) {
+                launched.set(chat);
+                resumed.countDown();
+            }
+        };
+        lifecycle.addLifecycleCallback(observer);
         try {
             context.startActivity(manager.getLaunchIntentForPackage(context.getPackageName()));
-            activity = (MainActivity) monitor.waitForActivityWithTimeout(15000);
+            assertTrue("Launcher did not resume chat", resumed.await(15, TimeUnit.SECONDS));
         } finally {
-            test.removeMonitor(monitor);
+            lifecycle.removeLifecycleCallback(observer);
         }
+        MainActivity activity = launched.get();
         assertNotNull("Launcher must enter the real chat", activity);
         String session = "icon-test-" + java.util.UUID.randomUUID();
         try {
