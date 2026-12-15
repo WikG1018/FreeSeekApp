@@ -27,7 +27,7 @@ import { BackupError, fail } from './errors.js'
 import { id, list, number, readNativeSession, record, string } from './nativeSchema.js'
 import { MANIFEST_PATH } from './paths.js'
 import type { ArchiveEntry } from './zipReader.js'
-import { stageArchiveFile } from './stageArchiveFile.js'
+import { createArchiveStaging, stageArchiveFile } from './stageArchiveFile.js'
 import { writeArchive } from './zipWriter.js'
 import { jsonBlob } from './jsonBlob.js'
 import {
@@ -549,6 +549,7 @@ export const importNativeEntries = async (
     file?: (entry: ArchiveEntry, id: string, mimeType: string) => Promise<void>
   }
 ): Promise<NativeBackupSettings> => {
+  const staging = createArchiveStaging()
   const sessions = new Map(manifest.sessions.map((id) => [sessionPath(id), id]))
   const splits = new Map((manifest.splitSessions ?? []).map(({ id, parts }) => [id, parts]))
   const files = new Map(manifest.files.map((file) => [filePath(file.id), file]))
@@ -557,12 +558,21 @@ export const importNativeEntries = async (
   const restored = new Map<string, string>()
   const workspacesBySession = new Map<string, string[]>()
   let processed = 1
-  onProgress?.(processed, total)
-  const onRead = (bytes: number, size: number) =>
-    onProgress?.(processed, total, { bytes, total: size })
+  const report = (reading?: { bytes: number; total: number }) =>
+    onProgress?.(processed, total, reading, {
+      processed: manifest.sessions.length - sessions.size,
+      total: manifest.sessions.length,
+    })
+  const advance = () => {
+    if (++processed < total) {
+      report()
+    }
+  }
+  report()
+  const onRead = (bytes: number, size: number) => report({ bytes, total: size })
   const read = async (entry: ArchiveEntry) => {
     const value = await readJsonEntry(entry, onRead, 'session')
-    onProgress?.(++processed, total)
+    advance()
     return value
   }
   let workspaceImport: string | undefined
@@ -578,7 +588,7 @@ export const importNativeEntries = async (
           ? await importWorkspaceArchive(entry.stream, entry.size, signal, workspaceId, workspaceImport)
           : await importWorkspaceSnapshot(await read(entry), signal, workspaceId, workspaceImport)
         if (streamed.has(workspaceId)) {
-          onProgress?.(++processed, total)
+          advance()
         }
         restored.set(workspaceId, workspace.id)
         workspaces.delete(entry.path)
@@ -587,6 +597,9 @@ export const importNativeEntries = async (
           fail('backupIncomplete')
         }
         const parts = splits.get(sessionId)
+        // 分片会话单独提交，不把它的头部大小当作整段会话大小。
+        const sessionBytes = parts ? MAX_SESSION_JSON_BYTES : entry.size
+        await staging.sessions.reserve(sessionBytes)
         const raw = parts
           ? await restoreSplitSession(entry, sessionId, parts, entries, read)
           : await read(entry)
@@ -629,7 +642,11 @@ export const importNativeEntries = async (
             ),
           ])
         }
-        await (destination?.session ?? db.addStagingSession)(imported)
+        if (destination) {
+          await destination.session(imported)
+        } else {
+          await staging.sessions.add(imported, sessionBytes)
+        }
         sessions.delete(entry.path)
       } else if (file) {
         if (entry.size !== file.size) {
@@ -638,10 +655,10 @@ export const importNativeEntries = async (
         if (destination?.file) {
           await destination.file(entry, mapFileId(file.id), file.type)
         } else {
-          await stageArchiveFile(entry, mapFileId(file.id), file.type, onRead, useDisk)
+          await stageArchiveFile(entry, mapFileId(file.id), file.type, onRead, useDisk, staging.files)
         }
         files.delete(entry.path)
-        onProgress?.(++processed, total)
+        advance()
       } else {
         fail('backupIncomplete')
       }
@@ -649,6 +666,8 @@ export const importNativeEntries = async (
     if (sessions.size || files.size || workspaces.size) {
       fail('backupIncomplete')
     }
+    await staging.flush()
+    report()
     return {
       configuration: manifest.configuration,
       ...(restored.size && { workspacesBySession }),

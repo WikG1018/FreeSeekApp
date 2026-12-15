@@ -54,10 +54,12 @@ type NativeUpdate = {
       fileName: string
       stopIfSlow?: boolean
       allowRestart?: boolean
+      automatic?: boolean
     }
   ) => Promise<
     | { path: string; size: number; cached?: boolean }
     | { restartRequired: true }
+    | { storageDeferred: true }
     | { slow: true; bytesPerSecond: number }
   >
   cancel: () => Promise<void>
@@ -824,13 +826,18 @@ export const downloadUpdate = async (
   let failure: unknown
   let attempts = 0
   let directRate = 0
+  const deferredForSpace = new Error('Insufficient headroom for automatic download')
   const restartSources = new Set<string>()
   const attempt = async (url: string, stopIfSlow: boolean, allowRestart = false) => {
     attempts += 1
     const source = new URL(url).host
     try {
       const resumedBytes = receivedBytes
-      const result = await updater.download({ url, ...check, stopIfSlow, allowRestart })
+      const result = await updater.download({
+        url, ...check, stopIfSlow, allowRestart,
+        ...(trigger === 'automatic' && Capacitor.getPlatform() === 'android' && { automatic: true }),
+      })
+      if ('storageDeferred' in result) { throw deferredForSpace }
       if ('path' in result) {
         return ready(result.path, source, { cached: result.cached, resumedBytes })
       }
@@ -847,6 +854,7 @@ export const downloadUpdate = async (
         )
       }
     } catch (error) {
+      if (error === deferredForSpace) { throw error }
       logEvent(
         'update',
         'download.source-failed',
@@ -947,13 +955,20 @@ export const downloadUpdate = async (
     }
   } catch (error) {
     failure = error
-    logEvent('update', 'download.failed', diagnosticError(error), 'error')
+    if (error !== deferredForSpace) {
+      logEvent('update', 'download.failed', diagnosticError(error), 'error')
+    }
   } finally {
     await listener?.remove().catch(() => {})
     if (useUpdate.getState().status === 'downloading') {
       const remaining = await updater.hasFile(check).catch(() => null)
       if (remaining?.exists) {
         ready(remaining.path, 'cache', { cached: true })
+      } else if (failure === deferredForSpace) {
+        // Retry on foreground or a new update check, never by cycling through mirrors.
+        updateProgress(remaining?.partialBytes ?? receivedBytes)
+        finish('cancelled', { reason: 'storage', attempts, receivedBytes })
+        useUpdate.setState({ status: 'available', error: '', filePath: '' })
       } else {
         if (remaining) {
           updateProgress(remaining.partialBytes ?? 0)

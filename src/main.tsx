@@ -9,6 +9,7 @@ import { initUpdateChecker } from './services/update.js'
 import { initDiagnostics } from './services/diagnostics/log.js'
 import { diagnosticError, logEvent } from './services/diagnostics/log.js'
 import { markStartupMounted, markStartupReady, reportRenderFailure } from './services/startup.js'
+import { useHistoryMigration } from './services/chat/historyMigration.js'
 import { initAppIcon, useAppMark } from './services/appIcon.js'
 import { useChatStore } from './services/chat/store.js'
 import { useSettings } from './services/settings.js'
@@ -44,6 +45,7 @@ class RenderBoundary extends Component<{ children: ReactNode }, { failed: boolea
   }
 }
 const Ready = () => {
+  const migrating = useHistoryMigration(state => state.phase === 'copying')
   const settled = useChatStore(
     ({ ready, initError, activeId, sessionCache, sessionLoadErrors }) =>
       initError ||
@@ -54,10 +56,10 @@ const Ready = () => {
   )
   useLayoutEffect(markStartupMounted, [])
   useLayoutEffect(() => {
-    if (settled) {
+    if (settled || migrating) {
       markStartupReady()
     }
-  }, [settled])
+  }, [settled, migrating])
   return null
 }
 const WindowCaption = () => {

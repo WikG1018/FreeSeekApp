@@ -20,7 +20,7 @@ import {
   IconStopFill16,
 } from '../base/icons.js'
 import { useSettings } from '../../services/settings.js'
-import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
+import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import { WorkspacePicker } from '../session/WorkspacePicker.js'
 import { ToolApproval } from './ToolApproval.js'
 import { useIsMobile } from '../../app/viewport.js'
@@ -50,7 +50,7 @@ import { useOptionPanel } from '../base/OptionPanel.js'
 import optionStyles from '../base/OptionPanel.module.css'
 import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'
-import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
+import { ensureApiKey, openSettings, useSettingsDialog } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
@@ -112,7 +112,7 @@ const AgentPlanDock = ({
       ? tail
       : undefined
   })
-  return reply?.task && !isWindowsDesktop() ? (
+  return reply?.task && !isAgentDesktop() ? (
     <div className={styles.progressRow}>
       <AgentExecutionPlan
         key={reply.id}
@@ -140,7 +140,7 @@ const Input = ({
   const mode = useChatMode(sessionId)
   const decisionReply = useChatStore((state) => {
     const session = sessionId !== null ? state.sessionCache[sessionId] : undefined
-    const tail = !isWindowsDesktop() && session?.mode === 'agent' ? getVisibleMessages(session).at(-1) : undefined
+    const tail = !isAgentDesktop() && session?.mode === 'agent' ? getVisibleMessages(session).at(-1) : undefined
     return tail?.role === 'assistant' && tail.task?.run?.status === 'awaiting-input' &&
       tail.task.run.pendingQuestion ? tail : undefined
   })
@@ -150,7 +150,7 @@ const Input = ({
   const planReview = useChatStore((state) => {
     const session = sessionId !== null ? state.sessionCache[sessionId] : undefined
     const tail = session?.mode === 'agent' ? getVisibleMessages(session).at(-1) : undefined
-    return !isWindowsDesktop() &&
+    return !isAgentDesktop() &&
       tail?.role === 'assistant' &&
       tail.stopReason !== 'refusal' &&
       isPlanWaitingForUser(tail.task?.run)
@@ -158,7 +158,7 @@ const Input = ({
       : undefined
   })
   const planStatus = planReview?.task?.run?.status
-  const askMode = useSettings((state) => state.askChatMode)
+  const askMode = useSettings((state) => !isAgentDesktop() && state.askChatMode)
   const queueing = useChatStore((state) => sessionId !== null && canQueueSend(state, sessionId))
   const queue = useChatStore((state) => sessionId === null ? undefined : state.sendQueues.get(sessionId))
   const deferUpload = Boolean(
@@ -169,7 +169,7 @@ const Input = ({
   )
   const selection = useProviders((state) => agent?.model ?? state.selection)
   const route = deferUpload ? { selection, deferUpload } : undefined
-  const invalidAgent = !isWindowsDesktop() && Boolean(selectedAgent && !agent)
+  const invalidAgent = !isAgentDesktop() && Boolean(selectedAgent && !agent)
   const assistantReady = useAssistantLibrary((state) => state.ready)
   const attachmentToolOff = useSettings((state) => mode === 'agent' && !state.agentTools.attachment)
   const filesDisabled = agent?.attachments === false || invalidAgent || attachmentToolOff
@@ -183,6 +183,7 @@ const Input = ({
   const streaming = busy && !manualCompression
   const replyStop = streaming && !queueing
   const importingHistory = useChatStore((state) => state.importingHistory)
+  const importMinimized = useSettingsDialog((state) => state.importMinimized)
   const isMobile = useIsMobile()
   const enterSends = useSettings((state) => state.composerEnter) === 'send'
   const custom = selection.providerId !== 'deepseek'
@@ -207,6 +208,40 @@ const Input = ({
     disabled: importingHistory || filesDisabled,
   })
   const attachOpen = attachmentPanel.open
+  const pendingPicker = useRef<(() => void) | undefined>()
+  useEffect(() => () => pendingPicker.current?.(), [sessionId])
+
+  const chooseAttachment = (picker: HTMLInputElement | null) => {
+    if (!picker) {
+      return
+    }
+    pendingPicker.current?.()
+    const editor = textareaRef.current
+    if (editor && document.activeElement === editor) {
+      const { selectionStart, selectionEnd, selectionDirection, value } = editor
+      const clear = () => {
+        picker.removeEventListener('cancel', finish)
+        picker.removeEventListener('change', finish)
+        pendingPicker.current = undefined
+      }
+      const finish = () => {
+        clear()
+        // Some pickers report an empty change on cancellation. Never reclaim
+        // focus from another input, a different draft or a newly opened dialog.
+        if (editor !== textareaRef.current || !editor.isConnected || editor.disabled ||
+            editor.value !== value || useChatStore.getState().importingHistory ||
+            (document.activeElement !== document.body && document.activeElement !== picker)) {
+          return
+        }
+        editor.focus({ preventScroll: true })
+        editor.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
+      }
+      pendingPicker.current = clear
+      picker.addEventListener('cancel', finish)
+      picker.addEventListener('change', finish)
+    }
+    picker.click()
+  }
 
   const checkAttachmentAccess = useCallback(() => {
     const state = useChatStore.getState()
@@ -256,7 +291,7 @@ const Input = ({
     }
     if (!isAndroidCamera()) {
       logEvent('upload', 'picker.camera.started')
-      cameraInputRef.current?.click()
+      chooseAttachment(cameraInputRef.current)
       return
     }
     if (cameraBusy.current) {
@@ -497,14 +532,25 @@ const Input = ({
             onSubmit={submitAgentAnswer}
           />
         )}
-        <ComposerToolbar
-          editorRef={textareaRef}
-          sessionId={sessionId}
-          draftImage={attachments.some((item) => item.isImage)}
-          disabled={importingHistory}
-          modelLocked={replyStop || voice.active}
-          planLocked={!!planStatus}
-        />
+        {importMinimized ? (
+          <div className={styles.progressRow}>
+            <Button variant="outlined" size="s" onClick={() => {
+              openSettings('data')
+              useSettingsDialog.setState({ importMinimized: false })
+            }}>
+              {t('historyImportBusyTitle')} · {t('historyImportExpand')}
+            </Button>
+          </div>
+        ) : (
+          <ComposerToolbar
+            editorRef={textareaRef}
+            sessionId={sessionId}
+            draftImage={attachments.some((item) => item.isImage)}
+            disabled={importingHistory}
+            modelLocked={replyStop || voice.active}
+            planLocked={!!planStatus}
+          />
+        )}
       </div>
       <div
         ref={composerEditor.slotRef}
@@ -520,7 +566,14 @@ const Input = ({
           tabIndex={composerEditor.open ? -1 : undefined}
           aria-label={composerEditor.open ? t('composerExpandedLabel') : undefined}
         >
-          <div className={styles.surfaceDetails}>
+          <div className={styles.surfaceDetails} onPointerDown={(event) => {
+            // Removing a file must not transfer focus to a button that is
+            // about to disappear. Keep keyboard navigation and click intact.
+            if (event.button === 0 && document.activeElement === textareaRef.current &&
+                (event.target as Element).closest('[data-draft-remove]')) {
+              event.preventDefault()
+            }
+          }}>
             <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
             {(voice.error || voice.status === 'failed') && (
               <div className={styles.voiceFeedback}>
@@ -779,7 +832,7 @@ const Input = ({
               attachmentPanel.close(true)
               if (checkAttachmentAccess()) {
                 logEvent('upload', 'picker.gallery.started')
-                imageInputRef.current?.click()
+                chooseAttachment(imageInputRef.current)
               }
             }}
           >
@@ -794,7 +847,7 @@ const Input = ({
               attachmentPanel.close(true)
               if (checkAttachmentAccess()) {
                 logEvent('upload', 'picker.files.started')
-                fileInputRef.current?.click()
+                chooseAttachment(fileInputRef.current)
               }
             }}
           >
@@ -809,7 +862,7 @@ const Input = ({
           onGallery={() => {
             if (checkAttachmentAccess()) {
               logEvent('upload', 'picker.gallery.started')
-              imageInputRef.current?.click()
+              chooseAttachment(imageInputRef.current)
             }
           }}
           onPhoto={(photo) => {

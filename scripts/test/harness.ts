@@ -10,6 +10,10 @@ import { toIndexEntry } from '../../src/services/chat/history/toArchive.js'
 import * as personas from '../../src/services/personas.js'
 import * as assistantLibrary from '../../src/services/assistants/library.js'
 import * as assistantMemory from '../../src/services/assistants/memory.js'
+import * as goalKernel from '../../src/services/tasks/goalKernel.js'
+import { createTaskTools } from '../../src/services/tasks/tools.js'
+import { streamWithTaskTools } from '../../src/services/api/searchTool.js'
+import { compactTaskResults } from '../../src/services/api/toolProtocols.js'
 import * as taskArtifacts from '../../src/services/tasks/artifacts.js'
 import * as agentExtensions from '../../src/services/tasks/extensions.js'
 import * as deviceRuntime from '../../src/services/tasks/deviceRuntime.js'
@@ -209,6 +213,9 @@ Object.assign(window, {
     historyVault,
     assistantMemory,
     taskArtifacts,
+    goalKernel, createTaskTools, streamWithTaskTools, compactTaskResults,
+    animation: () => import('../../src/services/tasks/animation.js'),
+    model3d: () => import('../../src/services/tasks/model3d.js'),
     agentExtensions,
     deviceRuntime,
     workspaces,

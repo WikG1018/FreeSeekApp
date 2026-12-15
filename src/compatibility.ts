@@ -96,7 +96,8 @@ if (typeof Blob.prototype.stream !== 'function') {
     },
   })
 }
-if (typeof AbortSignal.prototype.throwIfAborted !== 'function') {
+// 没有 AbortSignal 的旧内核由 bootstrap 随后加载完整补丁。不能在此处提前访问原型。
+if (typeof AbortSignal === 'function' && typeof AbortSignal.prototype.throwIfAborted !== 'function') {
   Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', {
     configurable: true,
     writable: true,

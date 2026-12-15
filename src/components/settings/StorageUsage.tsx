@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { formatSize } from '../../services/attachments.js'
 import { NativeDiagnostics } from '../../services/diagnostics/native.js'
+import { refreshStorageHeadroom, useStorageHeadroom } from '../../services/storageHeadroom.js'
 import { Button } from '../base/Button.js'
 import { IconDataOutline16, IconRefreshOutline16 } from '../base/icons.js'
 import { SettingsDisclosure } from './SettingsDisclosure.js'
@@ -35,8 +36,10 @@ export const StorageUsage = () => {
   const t = useTranslate()
   const [usage, setUsage] = useState<Usage | null>()
   const [revision, setRevision] = useState(0)
+  const space = useStorageHeadroom(state => state.sample)
   useEffect(() => {
     let active = true
+    void refreshStorageHeadroom()
     void readUsage()
       .catch(() => null)
       .then((result) => {
@@ -87,6 +90,8 @@ export const StorageUsage = () => {
           ) : (
             usage && <p>{t('settingsStorageEstimateScope')}</p>
           )}
+          {space && <p>{t('settingsStorageAvailable', { size: formatSize(space.storageFreeBytes) })}</p>}
+          {space && space.storageFreeBytes < space.reserveBytes && <p>{t('historyLowStorage')}</p>}
           <Button
             size="s"
             variant="outlined"

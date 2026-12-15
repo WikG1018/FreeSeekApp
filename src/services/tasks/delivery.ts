@@ -28,11 +28,12 @@ const formats: Record<string, Format> = {
   txt: 'txt',
   zip: 'zip',
   压缩包: 'zip',
+  webm: 'webm',
   glb: 'glb',
   stl: 'stl',
 }
 const formatWords =
-  /\b(?:html5?|htm|web ?page|markdown|md|word|docx|excel|xlsx|powerpoint|pptx?|pdf|csv|json|txt|zip|glb|stl)\b|web页面|网页|电子表格|压缩包/gi
+  /\b(?:html5?|htm|web ?page|markdown|md|word|docx|excel|xlsx|powerpoint|pptx?|pdf|csv|json|txt|zip|glb|stl|webm)\b|web页面|网页|电子表格|压缩包/gi
 const deliveryVerb =
   /生成|制作|做(?:出|成|一)|创建|编写|写(?:一|个|成|出)|导出|输出为|交付|保存|提供|给我|发(?:给)?我|打包|下载版|转换?(?:为|成)|\b(?:create|generate|make|build|write|deliver|provide|produce|attach|export|save|give me|send me|convert\b.{0,70}?\bto)\b/i
 const explanation =
@@ -70,7 +71,7 @@ export const requestedFiles = (request: string): FileRequest => {
   }
   // Preserve comma-separated format lists; split independent instructions, especially negative ones.
   const clauses = visibleText(request).replace(
-    /[,，]\s*(?=(?:\.?\b(?:html5?|word|docx|excel|xlsx|pptx?|pdf|csv|json|txt|zip|md|markdown|glb|stl)\b|网页|电子表格)(?=\s*(?:[,，、。.!；;]|$|和|及|或|\band\b|\bor\b)))/gi,
+    /[,，]\s*(?=(?:\.?\b(?:html5?|word|docx|excel|xlsx|pptx?|pdf|csv|json|txt|zip|md|markdown|glb|stl|webm)\b|网页|电子表格)(?=\s*(?:[,，、。.!；;]|$|和|及|或|\band\b|\bor\b)))/gi,
     '、'
   )
   for (let clause of clauses.split(/[。；;！？!?\n，,]|(?:并且|然后|and then)\s*/i)) {
@@ -119,6 +120,9 @@ export const requestedFiles = (request: string): FileRequest => {
     }
     if (group.length) {
       result.push(group)
+    } else if (/(?:动画视频|视频文件|短视频|一段视频|\b(?:a |short )?video\b)/i.test(clause) &&
+               !/(?:教程|方案|分析|文案|脚本|分镜|说明|storyboard|script|tutorial|mp4)/i.test(clause)) {
+      result.push(['webm'])
     } else if (/(?:3\s*d|三维).{0,18}(?:模型|model)|\b3d model\b/i.test(clause)) {
       result.push(['glb', 'stl'])
     } else if (genericFile.test(clause) && !explanation.test(clause)) {
@@ -220,6 +224,7 @@ export const deliveryGap = (expected: ExpectedDelivery, files: TaskArtifact[]) =
 }
 
 const writers: Record<Format, string[]> = {
+  webm: ['export_animation'],
   html: ['export_project'],
   zip: ['export_project'],
   stl: ['create_3d_model'],

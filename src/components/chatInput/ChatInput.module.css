@@ -820,9 +820,13 @@ button:disabled .modelReason {
   height: 24px;
 }
 
+.attachments[data-multiple] {
+  --draft-card-width: clamp(156px, calc(100% - 74px), 240px);
+}
+
 .attachments {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 10px;
   padding: 12px 12px 0;
   overflow-x: auto;
@@ -852,7 +856,28 @@ button:disabled .modelReason {
   }
 }
 
+.previewImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.previewImage[data-image-viewer-source] {
+  visibility: hidden;
+}
+
+.previewImage:focus-visible {
+  outline: 2px solid var(--fs-accent-fill);
+  outline-offset: -3px;
+  border-radius: inherit;
+}
+
 .uploading {
+  pointer-events: none;
   position: absolute;
   inset: 0;
   background-color: rgba(0, 0, 0, 0.3);

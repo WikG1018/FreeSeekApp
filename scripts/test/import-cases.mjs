@@ -155,6 +155,147 @@ const branchBackup = (sessions, images = {}) => {
 
 export const runImportCases = async ({ run }) => {
   await runPortableSummaryCases(run)
+  await run('history import batches small chats and originals and resolves late shared images', async (page) => {
+    const images = {}
+    const sessions = Array.from({ length: 96 }, (_, i) => {
+      const chat = branchSession('batch-' + i, [branchMessage(1, null, 'USER', '正文' + i)], 1)
+      if (i < 32 || i === 95) {
+        const id = i === 95 ? 'photo-0' : 'photo-' + i
+        const path = 'chat_sessions/' + chat.id + '_files/' + id + '_test.png'
+        chat.messages[0].fragments.push({ type: 'FILE', files: [{
+          id, file_name: 'test.png', file_size: 9, token_usage: null, inserted_at: branchTime,
+          export_path: path, is_image: true, width: 1, height: 1,
+        }] })
+        // The first chat references a missing original found later in another chat.
+        if (i) images[path] = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, i)
+      }
+      return chat
+    })
+    const result = await page.evaluate(async (bytes) => {
+      const a = window.__audit
+      const writes = { sessionsStaging: new Set(), filesStaging: new Set() }
+      const methods = ['add', 'put'].map((op) => {
+        const original = IDBObjectStore.prototype[op]
+        IDBObjectStore.prototype[op] = function (...args) {
+          writes[this.name]?.add(this.transaction)
+          return original.apply(this, args)
+        }
+        return () => { IDBObjectStore.prototype[op] = original }
+      })
+      let counts
+      try {
+        const file = new File([Uint8Array.from(bytes)], 'batched.zip')
+        await a.importArchive(file, id => id, (_i, _n, _read, progress) => { counts = progress })
+      } finally {
+        methods.forEach(restore => restore())
+      }
+      const db = [...writes.sessionsStaging][0].db
+      const tx = db.transaction(['sessionsStaging', 'filesStaging'])
+      const all = name => new Promise((resolve, reject) => {
+        const request = tx.objectStore(name).getAll()
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const [chats, files] = await Promise.all([all('sessionsStaging'), all('filesStaging')])
+      const types = chats.flatMap(s => s.messages[0].files.map(f => f.mimeType))
+      return {
+        valid: chats.filter(s => s.messages[0].content === '正文' + s.id.slice(6)).length,
+        images: types.filter(type => type === 'image/png').length,
+        files: files.length,
+        firstByte: new Uint8Array(await files.find(f => f.id === 'photo-0').blob.arrayBuffer())[8],
+        counts,
+        sessionWrites: writes.sessionsStaging.size, fileWrites: writes.filesStaging.size,
+      }
+    }, Array.from(branchBackup(sessions, images)))
+    assert.deepEqual(result, {
+      valid: 96, images: 33, files: 32, firstByte: 95,
+      counts: { processed: 96, total: 96 }, sessionWrites: 4, fileWrites: 2,
+    })
+  })
+
+  await run('history import rolls back a partially queued batch and can retry the same ZIP', async page => {
+    const bytes = branchBackup(Array.from({ length: 36 }, (_, i) =>
+      branchSession('quota-' + i, [branchMessage(1, null, 'USER', '备份内容' + i)], 1)))
+    const result = await page.evaluate(async bytes => {
+      const a = window.__audit
+      const file = new File([Uint8Array.from(bytes)], 'test.zip')
+      await a.seed([a.fixtures.session({ id: 'keep', messages: [a.fixtures.user('old', '本机记录')] })])
+      const add = IDBObjectStore.prototype.add
+      let count = 0
+      let failure
+      const rejected = []
+      window.addEventListener('unhandledrejection', e => rejected.push(e.reason?.name))
+      try {
+        IDBObjectStore.prototype.add = function (...args) {
+          if (this.name === 'sessionsStaging' && ++count === 34) {
+            throw new DOMException('No space', 'QuotaExceededError')
+          }
+          return add.apply(this, args)
+        }
+        await a.backup.importHistory(file)
+      } catch (error) {
+        failure = error.key
+      } finally {
+        IDBObjectStore.prototype.add = add
+      }
+      const existing = (await a.db.loadSession('keep')).messages[0].content
+      const leaked = Boolean(await a.db.loadSession('quota-0') || await a.db.loadSession('quota-32'))
+      const retried = await a.backup.importHistory(file)
+      return { existing, leaked, failure, rejected, added: retried.added }
+    }, Array.from(bytes))
+    assert.deepEqual(result, {
+      existing: '本机记录', leaked: false, failure: 'backupStorageFull', rejected: [], added: 36,
+    })
+  })
+
+  await run('history import survives hiding progress and reopening settings before a duplicate choice', async (page) => {
+    const bytes = branchBackup(['duplicate', 'fresh'].map(id =>
+      branchSession(id, [branchMessage(1, null, 'USER', '来自备份')], 1)))
+    await page.evaluate(async () => {
+      const a = window.__audit
+      await a.seed([a.fixtures.session({ id: 'duplicate', messages: [a.fixtures.user('u', '原记录')] })])
+      a.settingsDialog.openSettings('data')
+      const slice = File.prototype.slice
+      const barrier = new Promise(resolve => { window.resumeImport = resolve })
+      File.prototype.slice = function (...args) {
+        const part = slice.apply(this, args)
+        if (this.name === 'wait.zip') {
+          const read = part.arrayBuffer.bind(part)
+          part.arrayBuffer = async () => { await barrier; return read() }
+        }
+        return part
+      }
+    })
+    await page.locator('input[accept*="application/zip"]').setInputFiles({
+      name: 'wait.zip', mimeType: 'application/zip', buffer: bytes,
+    })
+    await page.getByRole('button', { name: '开始导入' }).click()
+    const busy = page.getByRole('dialog', { name: '正在导入' })
+    await busy.getByRole('button', { name: '收起', exact: true }).click()
+    await page.getByText('查看进度', { exact: true }).waitFor()
+    await page.evaluate(() => window.__audit.settingsDialog.closeSettings())
+    await page.waitForFunction(() => !window.__audit.settingsDialog.useSettingsDialog.getState().open)
+    await page.getByTestId('chat-composer').getByRole('button', { name: /正在导入.*查看进度/ }).click()
+    await busy.getByRole('button', { name: '收起', exact: true }).click()
+    await page.getByText('查看进度', { exact: true }).waitFor()
+    await page.evaluate(() => window.__audit.settingsDialog.closeSettings())
+    await page.waitForFunction(() => !window.__audit.settingsDialog.useSettingsDialog.getState().open)
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('data'))
+    await page.getByText('查看进度', { exact: true }).waitFor()
+    await page.getByText('导入历史对话', { exact: true }).click()
+    await busy.getByRole('progressbar').waitFor()
+    await page.evaluate(() => window.resumeImport())
+    const keep = page.getByRole('radio', { name: /保留本机/ })
+    await keep.waitFor()
+    assert.equal(await keep.isChecked(), true)
+    await page.getByRole('button', { name: '合并导入', exact: true }).click()
+    await page.getByRole('dialog', { name: '导入完成', exact: true }).waitFor()
+    assert.deepEqual(await page.evaluate(async () => {
+      const a = window.__audit
+      return Promise.all(['duplicate', 'fresh'].map(async id => (await a.db.loadSession(id)).messages[0].content))
+    }), ['原记录', '来自备份'])
+  })
+
   await run('history import reopens the picker when a selected backup becomes unreadable', async (page) => {
     const path = resolve('tmp/regression', `selected-history-${process.pid}.zip`)
     const bytes = branchBackup([branchSession('from-backup', [

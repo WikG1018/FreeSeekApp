@@ -212,7 +212,9 @@ export const ReplyArea = memo(function ReplyArea({
     const working = active
       ? task?.steps.findLast((step) => step.status === 'working' && step.kind !== 'clarification')
       : undefined
-    const failed = unfinished.at(-1)
+    const batch = active ? task?.readBatch : undefined
+    const readings = batch ? task?.steps.filter(step => batch.ids.includes(step.id)) : undefined
+    const failed = unfinished.filter(step => !batch?.ids.includes(step.id)).at(-1)
     const history: Step[] = []
     for (const step of visibleSteps) {
       if (step === activeThought || step === note) {
@@ -223,7 +225,7 @@ export const ReplyArea = memo(function ReplyArea({
         continue
       }
       const steps = step.steps.filter(
-        (item) => item.kind !== 'clarification' && item.id !== working?.id && item.id !== failed?.id
+        (item) => item.kind !== 'clarification' && item.id !== working?.id && item.id !== failed?.id && !batch?.ids.includes(item.id)
       )
       if (steps.length) {
         history.push({ ...step, steps })
@@ -236,8 +238,13 @@ export const ReplyArea = memo(function ReplyArea({
     const thinkingSeconds = showBody && history.filter((step) => step.type === 'thinking').length > 1
       ? getTotalThinkingSeconds(history)
       : null
+    const durations = new Map<string, number>()
+    for (const item of measured) {
+      const group = item.parallelGroup ?? item.id
+      durations.set(group, Math.max(durations.get(group) ?? 0, item.elapsedMs ?? 0))
+    }
     const toolDuration = measured.length
-      ? agentToolDuration(measured.reduce((time, step) => time + (step.elapsedMs ?? 0), 0), t)
+      ? agentToolDuration([...durations.values()].reduce((sum, ms) => sum + ms, 0), t)
       : null
     const details =
       task && (run || task.warning || task.artifactSyncPending) ? (
@@ -294,7 +301,7 @@ export const ReplyArea = memo(function ReplyArea({
         <AgentThinking step={activeThought} message={message} current />
         <ProgressSlot handoff={hasResponse}>
           {showAction ? (
-            <AgentProcessAction step={working} phase={phase}>
+            <AgentProcessAction step={working} phase={phase} batch={batch} readings={readings}>
               {!showTrace && details}
             </AgentProcessAction>
           ) : null}
@@ -676,20 +683,24 @@ const ToolRow = ({
 
 const PageLink = ({ page, failedTip }: { page: PageItem; failedTip?: string }) => (
   <span
-    className={clsx(styles.page, page.status === 'failed' ? styles.pageFailed : styles.pageDone)}
+    className={clsx(styles.page, page.status === 'failed' || !page.url ? styles.pageFailed : styles.pageDone)}
   >
     {page.status === 'failed' ? (
       <Tooltip content={failedTip}>
         <span className={styles.pageText}>{page.title}</span>
       </Tooltip>
+    ) : !page.url ? (
+      <span className={styles.pageText}>{page.title}</span>
     ) : (
       <a className={styles.pageText} href={httpLink(page.url)} target="_blank" rel="noopener noreferrer">
         {page.title}
       </a>
     )}
-    <span className={styles.pageIcon}>
-      <IconRightUpOutline14 />
-    </span>
+    {page.url && page.status !== 'failed' && (
+      <span className={styles.pageIcon}>
+        <IconRightUpOutline14 />
+      </span>
+    )}
   </span>
 )
 

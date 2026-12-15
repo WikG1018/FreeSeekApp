@@ -22,13 +22,47 @@
 .clickable {
   cursor: pointer;
 
+  & > button:not(.remove) {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    align-self: stretch;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  & > button:not(.remove):focus-visible {
+    outline: none;
+  }
+  & > button:not(.remove):focus-visible::before {
+    outline: 2px solid var(--fs-accent-fill);
+    outline-offset: -1px;
+  }
+
+  & > button:not(.remove)::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 15px;
+  }
+
   &:hover {
     background-color: var(--dsw-alias-interactive-bg-hover);
   }
 }
 
 .editable {
+  width: var(--draft-card-width, 240px);
   padding-right: 24px;
+  .content {
+    padding-block: 0;
+  }
   .remove {
     opacity: 1;
   }
@@ -80,6 +114,11 @@
   min-width: 0;
   padding: 10px 0;
   user-select: none;
+}
+
+.caption,
+.subCaption {
+  display: block;
 }
 
 .caption {

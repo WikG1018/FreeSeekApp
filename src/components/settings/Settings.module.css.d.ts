@@ -68,6 +68,7 @@ declare const styles: {
   readonly pageBody: string
   readonly pageClosing: string
   readonly paragraph: string
+  readonly privacyServices: string
   readonly quietAction: string
   readonly rail: string
   readonly railTitle: string

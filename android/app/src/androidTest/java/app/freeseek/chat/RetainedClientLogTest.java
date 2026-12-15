@@ -3,6 +3,7 @@ package app.freeseek.chat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Method;
 import org.json.JSONObject;
@@ -26,6 +27,37 @@ public class RetainedClientLogTest {
         JSONObject reopened = (JSONObject) sanitize.invoke(null, new JSONObject(saved.toString()), now);
         assertNotNull(reopened);
         return reopened.getJSONObject("details");
+    }
+
+    @Test
+    public void retainsUpgradeDecisionWithoutSourceContent() throws Exception {
+        JSONObject details = retained("storage", "history.sqlite-migration-failed", new JSONObject()
+            .put("stage", "verify-activation").put("lowSpace", true).put("fallback", false)
+            .put("title", "private").put("key", "private").put("processed", 16));
+        assertEquals("verify-activation", details.getString("stage"));
+        assertTrue(details.getBoolean("lowSpace"));
+        assertFalse(details.getBoolean("fallback"));
+        assertEquals(16, details.getInt("processed"));
+        assertFalse(details.toString().contains("private"));
+        assertEquals(0, retained("storage", "history.sqlite-migration-retry", new JSONObject()
+            .put("stage", "private").put("lowSpace", "private").put("fallback", "private")).length());
+    }
+
+    @Test
+    public void retainsOnlyApprovedRecoveryStagesAndNoPrivateText() throws Exception {
+        JSONObject details = retained("storage", "history.vault-failed", new JSONObject()
+            .put("stage", "restore-automatic").put("restoreStage", "originals").put("processed", 513)
+            .put("reason", "unconfirmed").put("localKey", "backupUnresolvedHistory")
+            .put("title", "private").put("fileName", "private"));
+        assertEquals("originals", details.getString("restoreStage"));
+        assertEquals("restore-automatic", details.getString("stage"));
+        assertEquals("unconfirmed", details.getString("reason"));
+        assertEquals(513, details.getInt("processed"));
+        assertEquals("backupUnresolvedHistory", details.getString("localKey"));
+        assertFalse(details.toString().contains("private"));
+        JSONObject unknown = retained("storage", "history.vault-failed", new JSONObject()
+            .put("restoreStage", "private").put("localKey", "private").put("reason", "private"));
+        assertEquals(0, unknown.length());
     }
 
     @Test

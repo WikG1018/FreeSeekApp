@@ -84,10 +84,14 @@ const collectAnthropicSearchTurn = (argumentLimit: number) => {
           { role: 'assistant', content: assembled },
           {
             role: 'user',
-            content: outputs.map(({ text, isError }, i) => ({
+            content: outputs.map(({ text, isError, references, images }, i) => ({
               type: 'tool_result',
               tool_use_id: calls[i].id,
-              content: text,
+              content: references?.length || images?.length ? [
+                { type: 'text', text },
+                ...(references ?? []).map(tool_name => ({ type: 'tool_reference', tool_name })),
+                ...(images ?? []).map(data => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } })),
+              ] : text,
               ...(isError && { is_error: true }),
             })),
           },
@@ -120,7 +124,8 @@ export const announceClientTools = (
   if (protocol === 'anthropic') {
     return {
       ...body,
-      tools: tools.map(({ name, description, parameters }) => ({
+      tools: tools.map(({ name, description, parameters, deferred }) => ({
+        ...(deferred && { defer_loading: true }),
         name,
         description,
         input_schema: parameters,
@@ -205,6 +210,7 @@ const collectChatCompletions = (body: Json, argumentLimit: number) => {
       })
     },
     message,
+    replay: () => ({ choices: [{ message: message() }] }),
     invalid: () => invalid,
     finish(): ProviderToolTurn | undefined {
       const items = orderedCalls()
@@ -238,6 +244,7 @@ const collectChatCompletions = (body: Json, argumentLimit: number) => {
 const collectResponses = (body: Json) => {
   let output: unknown[] = []
   return {
+    replay: () => ({ output }),
     read(data: Json) {
       if (data.type === 'response.completed' || (!data.type && data.status === 'completed')) {
         output = list(object(data.response ?? data).output)
@@ -286,6 +293,7 @@ const collectGemini = (body: Json) => {
       }
     },
     parts: () => parts,
+    replay: () => ({ candidates: [{ content: { parts } }] }),
     finish(): ProviderToolTurn | undefined {
       const calls = parts
         .map(object)
@@ -338,6 +346,7 @@ export const collectProviderSearchTurn = (
   const turn = collectAnthropicSearchTurn(argumentLimit)
   return {
     read: turn.read,
+    replay: () => ({ content: turn.content() }),
     finish(): ProviderToolTurn | undefined {
       const result = turn.finish()
       return (
@@ -360,19 +369,24 @@ export const continueGoalConversation = (
   protocol: ProviderProfile['protocol'],
   answer: string,
   prompt: string,
-  output?: unknown[]
+  response: Json = {}
 ): Json => {
+  // A request to fix an incomplete delivery is still part of the tool run.
+  // Keep the provider's signed blocks or reasoning fields for that request only.
   if (protocol === 'gemini') {
+    const parts = list(object(object(list(response.candidates)[0]).content).parts)
+      .filter(part => !object(part).functionCall)
     return {
       ...body,
       contents: [
         ...list(body.contents),
-        ...(answer ? [{ role: 'model', parts: [{ text: answer }] }] : []),
+        ...(parts.length || answer ? [{ role: 'model', parts: parts.length ? parts : [{ text: answer }] }] : []),
         { role: 'user', parts: [{ text: prompt }] },
       ],
     }
   }
   if (protocol === 'responses') {
+    const output = list(response.output).filter(item => object(item).type !== 'function_call')
     return {
       ...body,
       input: [
@@ -382,11 +396,23 @@ export const continueGoalConversation = (
       ],
     }
   }
+  const blocks = protocol === 'anthropic'
+    ? list(response.content).filter(item => ['thinking','redacted_thinking','text'].includes(str(object(item).type)))
+    : []
+  const message = object(object(list(response.choices)[0]).message)
+  const assistant = {
+    role: 'assistant', content: blocks.length ? blocks : answer,
+    ...(protocol === 'openai' && {
+      ...(typeof message.reasoning_content === 'string' && { reasoning_content: message.reasoning_content }),
+      ...(typeof message.reasoning === 'string' && { reasoning: message.reasoning }),
+      ...(Array.isArray(message.reasoning_details) && { reasoning_details: message.reasoning_details }),
+    }),
+  }
   return {
     ...body,
     messages: [
       ...list(body.messages),
-      ...(answer ? [{ role: 'assistant', content: answer }] : []),
+      ...(answer || blocks.length ? [assistant] : []),
       { role: 'user', content: prompt },
     ],
   }
@@ -509,23 +535,33 @@ export const collectNativeModelStream = (protocol: ProviderProfile['protocol']) 
   }
 }
 
-export const compactTaskResults = (body: Json, protocol: ProviderProfile['protocol']): Json => {
-  const clip = (value: unknown) =>
-    typeof value === 'string' && value.length > 2_000
-      ? value.slice(0, 1_000) +
-        '\n[Earlier tool excerpt shortened. Its read reference is saved locally.]\n' +
-        value.slice(-700)
-      : value
+export const compactTaskResults = (body: Json, protocol: ProviderProfile['protocol'], budget?: number): Json => {
   const field = protocol === 'responses' ? 'input' : protocol === 'gemini' ? 'contents' : 'messages'
   const entries = list(body[field])
-  let retained = 0
-  const compacted = [...entries]
-    .reverse()
-    .map((entry) => {
+  // A model may request many results at once. Never shorten any member of
+  // the batch before the model has had a turn in which to read it.
+  let fresh = entries.length
+  while (fresh > 0) {
+    const last = object(entries[fresh - 1])
+    if (last.role !== 'tool' && last.type !== 'function_call_output') { break }
+    fresh--
+  }
+  if (fresh === entries.length && fresh > 0) { fresh-- }
+  let remaining = Math.min(192_000, Math.floor((budget ?? 64_000) * 0.75))
+  const clip = (value: unknown, recent: boolean) => {
+    if (typeof value !== 'string') { return value }
+    const keep = recent || value.length <= remaining
+    remaining -= value.length
+    if (keep || value.length <= 2000) { return value }
+    return value.slice(0, 1_000) + '\n[Earlier result shortened. Read the referenced source again for omitted details.]\n' + value.slice(-700)
+  }
+  const compacted = entries.slice().reverse()
+    .map((entry, reverseIndex) => {
+      const recent = entries.length - 1 - reverseIndex >= fresh
       const item = object(entry)
       if (item.role === 'tool' || item.type === 'function_call_output') {
         const key = item.role === 'tool' ? 'content' : 'output'
-        return retained++ < 6 ? entry : { ...item, [key]: clip(item[key]) }
+        return { ...item, [key]: clip(item[key], recent) }
       }
       if (item.role !== 'user') {
         return entry
@@ -546,20 +582,20 @@ export const compactTaskResults = (body: Json, protocol: ProviderProfile['protoc
           .map((block) => {
             const part = object(block)
             if (part.type === 'tool_result') {
-              return retained++ < 6 ? block : { ...part, content: clip(part.content) }
+              const content = !recent && Array.isArray(part.content)
+                ? part.content.filter(item => object(item).type !== 'image') : part.content
+              return { ...part, content: clip(content, recent) }
             }
             if (part.functionResponse) {
               const response = object(part.functionResponse)
               const result = object(response.response)
-              return retained++ < 6
-                ? block
-                : {
-                    ...part,
-                    functionResponse: {
-                      ...response,
-                      response: { ...result, text: clip(result.text) },
-                    },
-                  }
+              return {
+                ...part,
+                functionResponse: {
+                  ...response,
+                  response: { ...result, text: clip(result.text, recent) },
+                },
+              }
             }
             return block
           })

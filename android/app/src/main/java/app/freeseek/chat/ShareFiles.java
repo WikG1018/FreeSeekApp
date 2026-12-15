@@ -80,7 +80,7 @@ final class ShareFiles {
         return send;
     }
     static boolean isDocumentName(String name) {
-        return name != null && name.matches("(?i)[^\\p{Cntrl}/\\\\<>:\"|?*]{1,81}\\.(xlsx|docx|pptx|pdf|md|csv|json|txt|html|zip|glb|stl|patch|png)");
+        return name != null && name.matches("(?i)[^\\p{Cntrl}/\\\\<>:\"|?*]{1,81}\\.(xlsx|docx|pptx|pdf|md|csv|json|txt|html|zip|glb|stl|webm|patch|png)");
     }
     static String typeOf(String filename) {
         String name = filename.toLowerCase(java.util.Locale.ROOT);
@@ -94,6 +94,7 @@ final class ShareFiles {
         if (name.endsWith(".txt")) return "text/plain";
         if (name.endsWith(".html")) return "text/html";
         if (name.endsWith(".glb")) return "model/gltf-binary";
+        if (name.endsWith(".webm")) return "video/webm";
         if (name.endsWith(".stl")) return "model/stl";
         if (name.endsWith(".patch")) return "text/x-diff";
         if (name.endsWith(".png")) return "image/png";

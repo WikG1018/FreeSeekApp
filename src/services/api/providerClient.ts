@@ -104,6 +104,7 @@ export const providerEndpoint = (
   return url.toString()
 }
 type RequestContext = {
+  operation?: 'speech'
   requestId?: string
   sessionId?: string
   operationId?: string
@@ -271,7 +272,7 @@ export const fetchProviderResponse = async (
   signal: AbortSignal,
   {
     requestId = createId(), sessionId, operationId, requestLocalNetwork = true,
-    waitForJson = false, extendedStreamIdle = false,
+    waitForJson = false, extendedStreamIdle = false, operation,
   }: RequestContext = {}
 ) => {
   const started = performance.now()
@@ -302,7 +303,7 @@ export const fetchProviderResponse = async (
     requestId,
     operationId,
     protocol: profile.protocol,
-    operation: body === undefined ? 'models' : 'chat',
+    operation: operation ?? (body === undefined ? 'models' : 'chat'),
     bodyBytes,
     headersTimeoutMs,
   })

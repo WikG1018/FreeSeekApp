@@ -4,6 +4,7 @@ import { fetchProviderResponse, providerEndpoint, readApiJson } from './provider
 import { readServerSentEvents, StreamIdleTimeoutError, StreamReadError } from './sse.js'
 import type { ProviderProfile } from '../providers.js'
 import type { MiMoPresetVoice } from '../speech/roleMarkers.js'
+import type { GeminiVoices } from '../speech/geminiVoices.js'
 import { beginDiagnosticOperation, diagnosticError } from '../diagnostics/log.js'
 
 /**
@@ -83,13 +84,14 @@ export const MIMO_TTS_MODEL = 'mimo-v2.5-tts'
 export const MIMO_TTS_DESIGN_MODEL = 'mimo-v2.5-tts-voicedesign'
 const MIMO_TTS_CLONE_MODEL = 'mimo-v2.5-tts-voiceclone'
 const MAX_MIMO_AUDIO_PAYLOAD = 8 * 1024 * 1024
-export type MiMoSpeechProfile = ProviderProfile & {
+export type SpeechProfile = ProviderProfile & {
   speechModel?: string
   speechDesignModel?: string
+  geminiSpeech?: GeminiVoices
 }
 
 export type MiMoSpeechRequest = {
-  profile: MiMoSpeechProfile
+  profile: SpeechProfile
   text: string
   /** 预置音色；和 description 二选一 */
   preset?: MiMoPresetVoice
@@ -101,7 +103,7 @@ export type MiMoSpeechRequest = {
   signal: AbortSignal
 }
 
-const base64ToBytes = (base64: string): Uint8Array => {
+export const base64ToBytes = (base64: string): Uint8Array => {
   let binary: string
   try {
     binary = atob(base64)
@@ -196,6 +198,9 @@ export const synthesizeMiMo = async ({
   style,
   signal,
 }: MiMoSpeechRequest): Promise<ReadableStream<Uint8Array>> => {
+  if (profile.geminiSpeech || profile.protocol === 'gemini') {
+    throw new ApiError('protocol', { key: 'ttsUnavailable' })
+  }
   const described = description?.trim()
   const useDesign = !sample && !preset && Boolean(described)
   const selected = profile.speechModel?.trim()
@@ -229,7 +234,7 @@ export const synthesizeMiMo = async ({
   const finish = beginDiagnosticOperation('speech', 'mimo.synthesis', {
     characters: text.length, voiceMode: sample ? 'sample' : useDesign ? 'described' : 'preset',
   })
-  const { response, dispose } = await fetchProviderResponse(connection, url, body, signal).catch((error: unknown) => {
+  const { response, dispose } = await fetchProviderResponse(connection, url, body, signal, { operation: 'speech' }).catch((error: unknown) => {
     finish(signal.aborted ? 'cancelled' : 'failed', { stage: 'request', ...diagnosticError(error) })
     throw error
   })

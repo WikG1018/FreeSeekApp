@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { runPersonaCases } from './persona-cases.mjs'
 
 const dialog = (page) => page.getByRole('dialog').last()
 const back = (page) => dialog(page).getByRole('button', { name: '返回', exact: true }).click()
@@ -44,6 +45,7 @@ const mockMilestoneForeground = (context) =>
   })
 
 export const runInterfaceCases = async ({ run }) => {
+  await runPersonaCases(run)
   for (const protocol of ['deepseek', 'openai']) {
     await run('follow-up sends the original question after a timeout (' + protocol + ')', async (page) => {
       await page.evaluate(async (protocol) => {
@@ -973,7 +975,13 @@ export const runInterfaceCases = async ({ run }) => {
       await button('隐私与开源许可').click()
       const privacy = page.locator('[data-settings-page="aboutInfo"]')
       await privacy.getByRole('heading', { name: '哪些内容会发给外部服务' }).waitFor()
-      assert.match(await privacy.innerText(), /你选定的 API 服务/)
+      const services = privacy.locator('dl')
+      assert.deepEqual(await services.locator('dt').allTextContents(), [
+        '聊天、模型测试和附件', '联网搜索', '语音转写和朗读', '多设备同步', '检查更新',
+      ])
+      assert.match(await services.innerText(), /你选定的 API 服务/)
+      assert.match(await services.innerText(), /加密的聊天和附件/)
+      assert.equal(await services.locator('dd').count(), 5)
       await back(page)
       await button('使用指南').click()
       await page.getByRole('button', { name: /^把以前的聊天搬过来/ }).click()
@@ -1772,7 +1780,7 @@ export const runInterfaceCases = async ({ run }) => {
         await page.getByTestId('model-usage-overview').textContent(),
         /3\.5k.*1.*暂无单价/
       )
-      assert.match(await page.getByTestId('model-usage-trend-value').textContent(), /3,500 Tokens/)
+      assert.match(await page.getByTestId('model-usage-trend-value').textContent(), /3,500 Token ·/)
       await page.getByRole('button', { name: '返回', exact: true }).click()
       assert.equal(
         await page.getByRole('button', { name: '今天', exact: true }).getAttribute('aria-pressed'),
@@ -2664,19 +2672,20 @@ export const runInterfaceCases = async ({ run }) => {
     'Android background notifications use the same title weight and can toggle live progress',
     async (page) => {
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('chat'))
-      const progress = page.getByRole('switch', { name: '在状态栏显示实时进度', exact: true })
+      const progress = page.getByRole('switch', { name: '显示实时进度', exact: true })
       const completion = page.getByRole('button', { name: '回复与任务完成通知', exact: true })
       await progress.waitFor()
+      await page.getByText(/通知栏.*部分手机也会在状态栏显示/).waitFor()
       const weight = (row, title) =>
         row.getByText(title, { exact: true }).evaluate((node) => getComputedStyle(node).fontWeight)
       assert.equal(
-        await weight(progress, '在状态栏显示实时进度'),
+        await weight(progress, '显示实时进度'),
         await weight(completion, '回复与任务完成通知')
       )
       assert.equal(await progress.getAttribute('aria-checked'), 'true')
       await progress.click()
       await page.waitForFunction(() =>
-        document.querySelector('[aria-label="在状态栏显示实时进度"]')?.getAttribute('aria-checked') === 'false'
+        document.querySelector('[aria-label="显示实时进度"]')?.getAttribute('aria-checked') === 'false'
       )
     },
     async (context) => {

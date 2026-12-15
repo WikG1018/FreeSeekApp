@@ -185,9 +185,20 @@ export const runCompatibilityCases = async (run) => {
       await page.getByRole('button', { name: '开始导入', exact: true }).click()
       const working = page.getByRole('dialog', { name: '正在导入', exact: true })
       await working.waitFor()
-      await page.keyboard.press('Escape')
-      await page.mouse.click(4, 4)
-      await page.waitForTimeout(280)
+      // Dismissing the progress sheet minimizes it without cancelling the import.
+      const progress = page.locator('[data-settings-target="import-progress"]')
+      for (const minimize of [
+        () => page.keyboard.press('Escape'),
+        () => page.mouse.click(4, 4),
+        () => working.getByRole('button', { name: '收起', exact: true }).click(),
+      ]) {
+        await minimize()
+        await working.waitFor({ state: 'hidden' })
+        await progress.getByText('查看进度', { exact: true }).waitFor()
+        assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().sessions[0].title), 'Original UI')
+        await progress.click()
+        await working.waitFor()
+      }
       assert.ok(
         await working.evaluate((el) => {
           const box = el.getBoundingClientRect()

@@ -152,7 +152,7 @@ public final class AgentGoalService extends Service {
         final AtomicReference<String> stop = new AtomicReference<>();
         final CompletableFuture<Boolean> settled = new CompletableFuture<>();
         volatile Call providerCall;
-        volatile PublicWebPlugin.Transfer publicCall;
+        final java.util.Set<PublicWebPlugin.Transfer> publicCalls = java.util.concurrent.ConcurrentHashMap.newKeySet();
         AgentGoalKernel kernel;
         String protocol;
         volatile ModelActivity activity;
@@ -162,7 +162,7 @@ public final class AgentGoalService extends Service {
         volatile PowerManager.WakeLock wakeLock;
         private long wakeRenewedAt;
         int publicAttempts;
-        long githubRetryAt;
+        volatile long githubRetryAt;
 
         Ticket(String id, Wire wire, String session, boolean chinese) {
             this.id = id;
@@ -175,8 +175,7 @@ public final class AgentGoalService extends Service {
             if (!stop.compareAndSet(null, reason)) return false;
             Call provider = providerCall;
             if (provider != null) provider.cancel();
-            PublicWebPlugin.Transfer read = publicCall;
-            if (read != null) read.cancel();
+            for (PublicWebPlugin.Transfer read : publicCalls) read.cancel();
             return true;
         }
 
@@ -811,10 +810,31 @@ public final class AgentGoalService extends Service {
             return new Observation(requestModel(ticket, effect.getJSONObject("body")), null);
         }
         if ("public".equals(kind)) {
-            return new Observation(requestPublic(
-                ticket, effect.optString("url"), effect.optBoolean("raw"),
-                PUBLIC_TIMEOUT_MS
-            ), null);
+            JSONArray more = effect.optJSONArray("more");
+            if (more == null || more.length() == 0 || more.length() > 2) {
+                return new Observation(requestPublic(ticket, effect.optString("url"), effect.optBoolean("raw"), PUBLIC_TIMEOUT_MS), null);
+            }
+            // Each fetch still uses the same public-only transport, transfer budget and cancellation.
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(more.length());
+            try {
+                java.util.List<java.util.concurrent.Future<JSONObject>> reads = new java.util.ArrayList<>();
+                for (int i = 0; i < more.length(); i++) {
+                    JSONObject item = more.getJSONObject(i);
+                    reads.add(pool.submit(() -> requestPublic(ticket, item.optString("url"), item.optBoolean("raw"), PUBLIC_TIMEOUT_MS)));
+                }
+                JSONObject result = requestPublic(ticket, effect.optString("url"), effect.optBoolean("raw"), PUBLIC_TIMEOUT_MS);
+                JSONArray results = new JSONArray();
+                for (java.util.concurrent.Future<JSONObject> read : reads) {
+                    try {
+                        results.put(read.get());
+                    } catch (java.util.concurrent.ExecutionException failure) {
+                        results.put(new JSONObject().put("error", "network"));
+                    }
+                }
+                return new Observation(result.put("more", results), null);
+            } finally {
+                pool.shutdownNow();
+            }
         }
         if ("save".equals(kind)) {
             String name = effect.optString("name");
@@ -993,12 +1013,14 @@ public final class AgentGoalService extends Service {
         if (github && ticket.githubRetryAt > System.currentTimeMillis()) {
             return new JSONObject().put("error", "rate-limit").put("retryAt", ticket.githubRetryAt);
         }
-        if (ticket.publicAttempts >= PUBLIC_ATTEMPTS) {
-            return new JSONObject().put("error", "read-budget");
+        synchronized (ticket) {
+            if (ticket.publicAttempts >= PUBLIC_ATTEMPTS) {
+                return new JSONObject().put("error", "read-budget");
+            }
+            ticket.publicAttempts++;
         }
-        ticket.publicAttempts++;
         PublicWebPlugin.Transfer transfer = new PublicWebPlugin.Transfer();
-        ticket.publicCall = transfer;
+        ticket.publicCalls.add(transfer);
         if (ticket.stop.get() != null) transfer.cancel();
         try {
             JSObject fetched = PublicWebPlugin.fetch(
@@ -1013,7 +1035,9 @@ public final class AgentGoalService extends Service {
                     ("0".equals(headers.optString("rateRemaining")) || headers.has("retryAfter")));
                 if (limited) {
                     long until = retryAt(headers);
-                    if (github) ticket.githubRetryAt = until;
+                    if (github) synchronized (ticket) {
+                        ticket.githubRetryAt = Math.max(ticket.githubRetryAt, until);
+                    }
                     return result.put("error", "rate-limit").put("retryAt", until);
                 }
                 return result.put("error", "public-http");
@@ -1056,7 +1080,7 @@ public final class AgentGoalService extends Service {
         } catch (IOException | IllegalArgumentException failure) {
             return new JSONObject().put("error", PublicWebPlugin.fetchError(transfer, failure));
         } finally {
-            ticket.publicCall = null;
+            ticket.publicCalls.remove(transfer);
         }
     }
 }

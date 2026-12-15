@@ -382,7 +382,7 @@ export const SyncCloudPage = () => {
               </label>
               <PasswordField
                 label={t('syncAppPassword')}
-                hint={t('syncAppPasswordHelp')}
+                hint={t(custom ? 'syncCustomPasswordHelp' : 'syncAppPasswordHelp')}
                 tutorial={!custom}
                 disabled={disabled}
                 value={config.password}

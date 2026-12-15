@@ -69,11 +69,19 @@ export const exportProject = {
 export const createModel = {
   name: 'create_3d_model',
   description:
-    'Build a downloadable model in the user’s requested format. Set format to stl for STL or 3D printing and glb for GLB, colors or assemblies; if both formats are requested, deliver both. STL uses millimetres and carries triangles only. Coordinates use the supplied units with Y up; mesh parts have vertices and zero-based triangles.',
+    'Build a downloadable model in the user’s requested format. Set format to stl for STL or 3D printing and glb for GLB, colors or assemblies; if both formats are requested, deliver both. STL uses millimetres and carries triangles only. Use descriptive part names. Dimensions are local XYZ extents (torus hole along Z, cone/capsule axis Y). For refinements keep the script and patch only affected parts. Coordinates use the supplied units with Y up; mesh parts have vertices and zero-based triangles.',
   parameters: recordSchema(
     {
       file_name: string,
       format: { type: 'string', enum: ['glb', 'stl'] },
+      source_glb: { ...string, description: 'Exact name of a prior generated GLB. Supply edits and a different file_name instead of recreating parts.' },
+      edits: {
+        type: 'array', minItems: 1, maxItems: 40,
+        items: recordSchema({
+          part: { ...integer, description: '1-based part number in the measured export.' },
+          size_mm: vector, move_mm: vector, color: string,
+        }, ['part']),
+      },
       from_script: {
         ...string,
         description:
@@ -86,7 +94,7 @@ export const createModel = {
         maxItems: 40,
         items: recordSchema(
           {
-            shape: { type: 'string', enum: ['box', 'cylinder', 'sphere', 'mesh'] },
+            shape: { type: 'string', enum: ['box', 'cylinder', 'cone', 'capsule', 'torus', 'sphere', 'mesh'] },
             name: string,
             dimensions: vector,
             center: vector,
@@ -128,8 +136,29 @@ export const callMcpTool = {
   description: 'Invoke an external MCP tool chosen by the user. Send only the arguments needed.',
   parameters: recordSchema({ name: string, arguments: { type: 'object' } }, ['name', 'arguments']),
 }
+export const inspectVisual = {
+  name: 'inspect_visual',
+  description: 'Inspect an offline copy of a public page (approved url) or your generated HTML (file_name). Returns phone screenshots. Each call starts from the original page and replays up to 6 actions. Coordinates are pixels on the returned 360x640 image, or 640x360 with landscape. Type only public test data. There is no network, login, form submission or cross-site navigation. For links use browser_follow_link.',
+  parameters: recordSchema({
+    file_name: string, url: string, landscape: { type: 'boolean' },
+    actions: { type: 'array', maxItems: 6, items: recordSchema({
+      kind: { type: 'string', enum: ['tap','type','scroll'] }, x: {type:'integer'}, y: {type:'integer'},
+      dy: {type:'integer'}, value: { type:'string', maxLength:160 },
+    }, ['kind']) },
+  }, []),
+}
+
+export const exportAnimation = {
+  name: 'export_animation',
+  description: 'Record a saved standalone HTML animation created in THIS run as a silent WebM video (15 fps, 1 to 8 seconds). Use self-contained SVG, CSS or canvas with automatic playback. Does not convert existing video or include sound.',
+  parameters: recordSchema({
+    source: string, file_name: string, seconds: { type: 'integer', minimum: 1, maximum: 8 },
+    landscape: {type:'boolean'},
+  }, ['source','file_name','seconds']),
+}
+
 export const foregroundTools = new Set(
-  [...projectTools, createModel, runTaskReview, callMcpTool]
+  [...projectTools, createModel, runTaskReview, callMcpTool, inspectVisual, exportAnimation]
     .map(({ name }) => name)
-    .concat('create_office_report')
+    .concat('create_office_report', 'phone_action', 'assist_phone')
 )

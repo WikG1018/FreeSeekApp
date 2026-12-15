@@ -7,6 +7,8 @@ import {
   useHistoryVault,
 } from '../../services/chat/historyVault.js'
 import { BackupError } from '../../services/chat/history/errors.js'
+import { useHistoryMigration } from '../../services/chat/historyMigration.js'
+import { useAppMark } from '../../services/appIcon.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { Button } from '../base/Button.js'
 import { IconChevronDownOutline14, IconDataOutline16 } from '../base/icons.js'
@@ -15,12 +17,64 @@ import styles from './HistoryVault.module.css'
 
 export type HistoryVaultResult = NonNullable<Awaited<ReturnType<typeof restoreHistoryVault>>>
 
+const DatabaseProgress = ({ title, description, label, percent, count }: {
+  title: string
+  description: string
+  label: string
+  percent?: number
+  count?: string
+}) => {
+  const t = useTranslate()
+  const logo = useAppMark()
+  return (
+    <section className={styles.upgrade} aria-labelledby="database-title">
+      <div className={styles.meter} role="progressbar" aria-label={label} aria-valuenow={percent}
+        aria-valuetext={count && percent !== undefined ? `${percent}% · ${count}` : undefined}>
+        <svg viewBox="0 0 160 160" aria-hidden="true" className={percent === undefined ? styles.checking : undefined}>
+          <circle cx="80" cy="80" r="76" className={styles.track} />
+          <circle cx="80" cy="80" r="76" pathLength="100" strokeDasharray="100 100"
+            strokeDashoffset={100 - (percent ?? 23)} strokeLinecap="round" transform="rotate(-90 80 80)" />
+        </svg>
+        <div className={styles.dial} aria-hidden="true">
+          <img data-startup-target="" className="fs-whale-image" src={logo} alt="" width={52} height={52} />
+          {percent !== undefined && <span>{percent}<small>%</small></span>}
+        </div>
+      </div>
+      <div data-startup-greeting="">
+        <h2 id="database-title">{title}</h2>
+        <p className={styles.explanation}>{description}</p>
+        <div className={styles.stage}>
+          <span role="status">{label}</span>
+          {count && <span className={styles.count}>{count}</span>}
+        </div>
+        <p className={styles.deviceHint}>{t('historyMigrationLocal')}</p>
+      </div>
+    </section>
+  )
+}
+
+// The final transaction and readback must finish before the data is ready.
+const progressPercent = (processed: number, total: number) =>
+  total > 0 ? Math.min(99, Math.floor(100 * processed / total)) : undefined
+
+export const HistoryMigrationProgress = () => {
+  const t = useTranslate()
+  const { total, processed, resumed, rechecking, verified } = useHistoryMigration()
+  const label = verified ? 'historyMigrationDone'
+    : rechecking ? 'historyMigrationRechecking'
+    : total && processed === total ? 'historyMigrationChecking'
+    : resumed ? 'historyMigrationResuming' : 'historyMigrationCopying'
+  return <DatabaseProgress title={t('historyMigrating')} description={t('historyMigrationHint')}
+    label={t(label)} percent={verified ? 100 : progressPercent(processed, total)} />
+}
+
 const issueMessages = {
   space: 'historyVaultSpace',
   unreadable: 'historyVaultUnreadable',
   write: 'historyVaultWrite',
   changed: 'historyVaultChanged',
   busy: 'historyVaultBusy',
+  unconfirmed: 'historyVaultUnconfirmed',
 } as const
 
 export const historyVaultIssueMessage = (issue?: keyof typeof issueMessages) =>
@@ -55,7 +109,7 @@ export const useHistoryVaultRestore = (onResult: (result: HistoryVaultResult) =>
   return { working, failed, restore, clearFailure: () => setFailed(false) }
 }
 
-export const HistoryRestoreProgress = ({ compact = false }: { compact?: boolean }) => {
+export const HistoryRestoreProgress = ({ compact = false, startup = false }: { compact?: boolean; startup?: boolean }) => {
   const t = useTranslate()
   const vault = useHistoryVault()
   const stage = vault.phase === 'restoring' ? vault.restoreStage : undefined
@@ -65,6 +119,18 @@ export const HistoryRestoreProgress = ({ compact = false }: { compact?: boolean 
   const countKnown = (stage === 'sessions' || isFile) && stageTotal !== null && stageTotal > 0
   const stageLabel = t(stage === 'commit' ? 'historyRestoreCommit' : isFile ? 'historyRestoreFiles' :
     stage === 'sessions' ? 'historyRestoreChats' : 'historyVaultChecking')
+  if (startup) {
+    // Re-verify saved data on resume, but don't wind the overall dial back to zero.
+    const saved = vault.resumeAt
+    const previous = (isFile ? saved?.originals : saved?.sessions) ?? 0
+    const rechecking = countKnown && previous > stageCount
+    const processed = Math.max(vault.processed, saved ? saved.sessions + saved.originals : 0)
+    return <DatabaseProgress title={t('historyRestoreTitle')}
+      description={t(stage ? 'historyRestoreIntro' : 'historyRestoreChecking')}
+      label={rechecking ? t(isFile ? 'historyRestoreCheckFiles' : 'historyRestoreCheckChats') : stageLabel}
+      percent={stage ? progressPercent(processed, vault.total) : undefined}
+      count={countKnown ? `${Math.min(stageCount, stageTotal)} / ${rechecking ? previous : stageTotal}` : undefined} />
+  }
   return (
     <div className={styles.progress}>
       <div className={styles.progressLabel}>
@@ -107,18 +173,19 @@ export const HistoryStartupState = ({
   const running = native && (working || vault.phase === 'restoring')
   const offer = native && offerRestore && hasHistoryVaultCopy(vault)
   const checking = native && offerRestore && vault.phase === 'checking'
+  if (running) {
+    return <HistoryRestoreProgress startup />
+  }
   return (
     <section className={styles.startup} aria-labelledby="history-startup-title">
       <span className={styles.mark} aria-hidden="true"><IconDataOutline16 /></span>
-      <h2 id="history-startup-title">{t(running ? 'historyRestoreTitle' : 'historyUnavailableTitle')}</h2>
+      <h2 id="history-startup-title">{t('historyUnavailableTitle')}</h2>
       <p className={styles.description}>
-        {running ? t('historyRestoreIntro') : offer && vault.protectedSessions !== null
+        {offer && vault.protectedSessions !== null
           ? t(vault.protectedSessions === 1 ? 'historyVaultCanRestoreOne' : 'historyVaultCanRestore', { count: vault.protectedSessions })
           : t(message)}
       </p>
-      {running ? (
-        <HistoryRestoreProgress />
-      ) : checking ? <p role="status">{t('historyVaultChecking')}</p> : (
+      {checking ? <p role="status">{t('historyVaultChecking')}</p> : (
         <>
           {(failed || (offer && vault.phase === 'error')) &&
             <p className={styles.error} role="alert">{t('historyVaultRestoreFailed')} {t(historyVaultIssueMessage(vault.issue))}</p>}
@@ -195,7 +262,7 @@ export const HistoryVaultOutcome = ({
     ? 'historyVaultRestoreNeedsAttention'
     : !restored
       ? 'historyVaultKept'
-      : result.missing > 0 ? 'historyVaultRestoredPartial' : 'historyVaultRestored'
+      : result.deferred ? 'historyVaultRestoredPartial' : 'historyVaultRestored'
   return (
     <Modal
       centered
@@ -207,7 +274,8 @@ export const HistoryVaultOutcome = ({
         {result.sessions > 0 && <p>{t('historyVaultRestoredSessions', { count: result.sessions })}</p>}
         {result.originals > 0 && <p>{t('historyVaultRestoredOriginals', { count: result.originals })}</p>}
         {result.kept > 0 && <p>{t('historyVaultKeptSessions', { count: result.kept })}</p>}
-        {result.missing > 0 && <p>{t('historyVaultRestoreMissing', { count: result.missing })}</p>}
+        {result.deferred && <p>{t(result.lowSpace ? 'historyVaultLowSpaceFiles' : 'historyVaultUnreadableFiles',
+          { count: result.deferred })}</p>}
         {result.skipped && <p>{t('historyVaultRestoreSkipped', { count: result.skipped })}</p>}
       </div>
     </Modal>

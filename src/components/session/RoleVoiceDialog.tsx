@@ -1,122 +1,184 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { watchUiMotion } from '../../utils/uiMotion.js'
 import { useTranslate } from '../../i18n/index.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
-import { IconCloseOutline16, IconPlayMediaOutline16, IconStopOutline16 } from '../base/icons.js'
+import { IconCloseOutline16, IconEditOutline16, IconRefreshOutline16, IconStopFill16 } from '../base/icons.js'
 import { Select } from '../base/Select.js'
 import { SettingsDisclosure } from '../settings/SettingsDisclosure.js'
 import {
-  DEFAULT_NARRATOR_VOICE,
-  MAX_ROLE_ALIASES,
-  MAX_ROLE_NAME,
-  MAX_ROLE_TEXT,
-  MIMO_PRESET_VOICES,
-  presetForGender,
-  presetVoiceGender,
-  roleNameKey,
-  voiceGenderFromDescription,
-  type MiMoPresetVoice,
-  type RoleImportance,
-  type VoiceGender,
-  type VoiceRole,
+  DEFAULT_NARRATOR_VOICE, MAX_ROLE_ALIASES, MAX_ROLE_NAME, MAX_ROLE_TEXT, MIMO_PRESET_VOICES,
+  presetForGender, presetVoiceGender, roleNameKey, splitAliases, voiceGenderFromDescription,
+  type MiMoPresetVoice, type RoleImportance, type VoiceGender, type VoiceRole,
 } from '../../services/speech/roleMarkers.js'
 import { ApiError } from '../../services/api/errorTypes.js'
 import { regenerateVoiceDescription } from '../../services/speech/roleVoiceGenerate.js'
-import {
-  describeReadAloudError, prepareSpeechOutput, previewRoleVoiceSample, stopReadAloud, useReadAloud,
-} from '../../services/speech/readAloud.js'
 import { useSettings } from '../../services/settings.js'
-import { createId } from '../../utils/id.js'
-import type { MiMoSpeechProfile } from '../../services/api/speech.js'
-import { generateRoleVoiceSample } from '../../services/speech/voiceSample.js'
-import { styleInstruction } from '../../services/speech/roleTable.js'
-import styles from './RoleVoice.module.css'
+import type { SpeechProfile } from '../../services/api/speech.js'
+import { geminiCast, geminiVoiceOptions, matchesGeminiGender } from '../../services/speech/geminiVoices.js'
+import { isMiMoHost } from '../../services/providerPresets.js'
+import geminiIcon from '../../assets/providers/gemini.png'
+import mimoIcon from '../../assets/providers/xiaomimimo.png'
+import { useRoleAudition } from './useRoleAudition.js'
+import { RoleVoiceAudition } from './RoleVoiceAudition.js'
+import styles from './RoleVoiceDialog.module.css'
 
 export type RoleVoiceSaveResult = 'saved' | 'conflict' | 'failed'
 
-export const RoleVoiceDialog = ({
-  role,
-  profile,
-  extraVoice,
-  extrasShareVoice,
-  onSave,
-  onPreview,
-  onClose,
-}: {
+type EditorProps = {
   role: VoiceRole
-  profile: MiMoSpeechProfile | null
+  roles: ReadonlyArray<VoiceRole>
+  profile: SpeechProfile | null
   extraVoice: MiMoPresetVoice
   extrasShareVoice: boolean
   onSave: (next: VoiceRole, sample?: Blob) => Promise<RoleVoiceSaveResult>
-  onPreview?: (role: VoiceRole, context?: AudioContext) => void
   onClose: () => void
-}) => {
+}
+
+const SpeechService = ({ profile }: Pick<EditorProps, 'profile'>) => {
   const t = useTranslate()
-  const english = useSettings((state) => state.locale === 'en-US')
+  if (!profile) {
+    return <span className={styles.service}>{t('roleVoiceNoService')}</span>
+  }
+  const google = !!profile.geminiSpeech
+  let mimo = false
+  try {
+    mimo = isMiMoHost(new URL(profile.url).hostname)
+  } catch {
+    // A legacy connection can be edited even if its address is no longer usable.
+  }
+  return (
+    <span className={styles.service}>
+      {(google || mimo) && <img src={google ? geminiIcon : mimoIcon} data-mimo={mimo || undefined} alt="" />}
+      {google ? 'Gemini' : mimo ? 'MiMo' : t('roleVoiceCustomService')}
+    </span>
+  )
+}
+
+// Animate only the changing voice controls. Leave keyboard resize, scrolling and the footer alone.
+const useVoiceLayout = (layout: string) => {
+  const element = useRef<HTMLDivElement>(null)
+  const previous = useRef<{ width: number; height: number }>()
+  useLayoutEffect(() => {
+    const panel = element.current
+    if (!panel) {
+      return
+    }
+    const before = previous.current
+    const width = panel.offsetWidth
+    const height = panel.offsetHeight
+    previous.current = { width, height }
+    if (!before || before.width !== width || before.height === height || document.hidden ||
+      !panel.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return
+    }
+    return watchUiMotion(panel.animate([
+      { height: before.height + 'px', overflow: 'hidden' },
+      { height: height + 'px', overflow: 'hidden' },
+    ], { duration: 175, easing: 'cubic-bezier(.2,.72,.25,1)' }))
+  }, [layout])
+  return element
+}
+
+export const RoleVoiceDialog = ({ role, roles, profile, extraVoice, extrasShareVoice, onSave, onClose }: EditorProps) => {
+  const t = useTranslate()
   const id = useId()
+  const english = useSettings((s) => s.locale === 'en-US')
+  const settings = useSettings((s) => s.roleVoice)
+  const gemini = settings.source === 'gemini' ? settings.gemini : null
   const [name, setName] = useState(role.name)
   const [aliases, setAliases] = useState(role.aliases)
   const [aliasDraft, setAliasDraft] = useState('')
-  const [importance, setImportance] = useState<RoleImportance>(role.importance)
-  const [voiceGender, setVoiceGender] = useState<VoiceGender | undefined>(role.voiceGender)
+  const [nature, setNature] = useState(role.nature)
+  const [importance, setImportance] = useState(role.importance)
+  const [voiceGender, setVoiceGender] = useState(role.voiceGender)
   const [mode, setMode] = useState<'preset' | 'description'>(
     role.description && !role.preset ? 'description' : 'preset'
   )
   const [preset, setPreset] = useState<MiMoPresetVoice>(() =>
-    presetForGender(role.preset ?? DEFAULT_NARRATOR_VOICE, role.voiceGender)
+    role.source === 'model' && roleNameKey(role.name) === '旁白'
+      ? settings.narratorVoice : presetForGender(role.preset ?? DEFAULT_NARRATOR_VOICE, role.voiceGender)
   )
+  const [googleVoice, setGoogleVoice] = useState(role.geminiVoice &&
+    matchesGeminiGender(role.geminiVoice, role.voiceGender) ? role.geminiVoice : undefined)
   const [description, setDescription] = useState(role.description ?? '')
-  const [nature, setNature] = useState(role.nature)
-  const [error, setError] = useState('')
-  const [rewriteError, setRewriteError] = useState('')
+  const [beforeRewrite, setBeforeRewrite] = useState<string>()
   const [rewriting, setRewriting] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [candidate, setCandidate] = useState<{
-    id: string
-    blob: Blob
-    description: string
-    gender?: VoiceGender
-  }>()
-  const [sampling, setSampling] = useState(false)
-  const [sampleError, setSampleError] = useState('')
-  const mounted = useRef(true)
+  const [error, setError] = useState('')
+  const [descriptionError, setDescriptionError] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const alive = useRef(true)
   const rewriteController = useRef<AbortController>()
-  const sampleOutput = useRef<AudioContext>()
-  const sampleController = useRef<AbortController>()
-  const auditionId = 'audition-' + role.id
-  const previewId = 'preview-' + role.id
-  const auditioning = useReadAloud((state) => state.messageId === auditionId || state.messageId === previewId)
+  const nameInput = useRef<HTMLInputElement>(null)
+  const descriptionInput = useRef<HTMLTextAreaElement>(null)
+  const form = useRef<HTMLDivElement>(null)
+  const details = useRef<HTMLDivElement>(null)
+  const revealingDetails = useRef(false)
   const narrator = roleNameKey(name) === '旁白'
-  const presetOnly = importance === 'extra' || narrator
-  const useDescription = !presetOnly && mode === 'description'
-  const candidateVoice = useDescription && candidate?.description === description.trim() &&
-    candidate.gender === voiceGender ? candidate : undefined
-  const savedReference = useDescription && description.trim() === role.description &&
-    voiceGender === role.voiceGender ? role.voiceSample : undefined
-  const shared = importance === 'extra' && extrasShareVoice && role.source === 'model' && !narrator
-  const sharedVoice = presetForGender(extraVoice, voiceGender ?? presetVoiceGender(preset))
-  const catalog =
-    preset === 'mimo_default'
-      ? [...MIMO_PRESET_VOICES, { id: 'mimo_default' as const, label: '', enLabel: '' }]
-      : MIMO_PRESET_VOICES
+  const shared = !gemini && !narrator && importance === 'extra' && extrasShareVoice && role.source === 'model'
+  const presetOnly = narrator || importance === 'extra'
+  const described = !gemini && !presetOnly && mode === 'description'
+  const gender = narrator ? undefined : voiceGender
+  const renamed = !!name.trim() && roleNameKey(name) !== roleNameKey(role.name)
+
+  // The exact draft used for preview is also committed. Keep a Gemini override separate from MiMo samples.
+  const draft: VoiceRole = {
+    ...role, name: name.trim() || role.name, nature: nature.trim(), importance, voiceGender: gender, source: 'user',
+    ...(gemini ? { geminiVoice: googleVoice } : {
+      preset: described ? undefined : presetForGender(preset, gender),
+      description: described ? description.trim() : undefined,
+      voiceSample: undefined,
+    }),
+  }
+  const automatic = gemini ? geminiCast(gemini, roles.map((item) =>
+    item.id === role.id ? { ...draft, geminiVoice: undefined } : item
+  ), extrasShareVoice).get(role.id) ?? gemini.narrator : undefined
+  const audio = useRoleAudition(role,
+    gemini ? { ...draft, geminiVoice: googleVoice ?? automatic } : draft,
+    profile, described, extraVoice)
+  const busy = !!audio.pending || saving
+  const canRestore = !gemini && !narrator && role.voiceSample && (!audio.saved || audio.candidate)
+  const voiceLayout = useVoiceLayout([narrator, presetOnly, described, !!canRestore, !!audio.candidate].join('-'))
+
+  useLayoutEffect(() => {
+    // The details disclosure can still be expanding when the keyboard settles.
+    const fields = form.current
+    const scroller = fields?.closest('[data-scroll-edge]')
+    if (!fields || !scroller) {
+      return
+    }
+    const resize = new ResizeObserver(() => {
+      const focus = document.activeElement
+      if (focus?.matches('input, textarea') && fields.contains(focus)) {
+        revealingDetails.current = false
+        focus.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      } else if (revealingDetails.current && details.current) {
+        // Follow only the user's expansion. Never keep snapping back while they scroll or add aliases.
+        const section = details.current.closest('section')
+        const shelf = details.current.closest<HTMLElement>('[aria-hidden]')
+        section?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        if (!shelf || shelf.offsetHeight >= shelf.scrollHeight) {
+          revealingDetails.current = false
+        }
+      }
+    })
+    resize.observe(fields)
+    resize.observe(scroller)
+    return () => resize.disconnect()
+  }, [])
 
   useEffect(() => {
-    mounted.current = true
+    alive.current = true
     return () => {
-      mounted.current = false
+      alive.current = false
       rewriteController.current?.abort()
-      sampleController.current?.abort()
-      void sampleOutput.current?.close().catch(() => {})
-      const audio = useReadAloud.getState().messageId
-      if (audio === auditionId || audio === previewId) {
-        stopReadAloud()
-      }
     }
-  }, [auditionId, previewId])
+  }, [])
 
   const collectAliases = () => {
     const seen = new Set([roleNameKey(name)])
-    return [...aliases, aliasDraft]
+    return [...aliases, ...splitAliases(aliasDraft, name, MAX_ROLE_ALIASES + 1)]
       .map((alias) => alias.trim())
       .filter((alias) => {
         const key = roleNameKey(alias)
@@ -126,10 +188,17 @@ export const RoleVoiceDialog = ({
         seen.add(key)
         return true
       })
-      .slice(0, MAX_ROLE_ALIASES)
   }
   const addAlias = () => {
-    setAliases(collectAliases())
+    if (!aliasDraft.trim()) {
+      return
+    }
+    const next = collectAliases()
+    if (next.length > MAX_ROLE_ALIASES) {
+      setError(t('roleVoiceAliasLimit', { count: MAX_ROLE_ALIASES }))
+      return
+    }
+    setAliases(next)
     setAliasDraft('')
   }
 
@@ -137,438 +206,331 @@ export const RoleVoiceDialog = ({
     rewriteController.current?.abort()
     rewriteController.current = undefined
     setRewriting(false)
-    setRewriteError('')
   }
-
+  const resetFeedback = () => {
+    stopRewrite()
+    audio.stop()
+    setDescriptionError('')
+    setError('')
+  }
   const rewrite = async () => {
     if (rewriteController.current) {
+      stopRewrite()
       return
     }
-    const controller = new AbortController()
-    rewriteController.current = controller
+    resetFeedback()
+    const request = new AbortController()
+    rewriteController.current = request
     setRewriting(true)
-    setRewriteError('')
     try {
-      const result = await regenerateVoiceDescription(
-        { name: name.trim() || role.name, nature, aliases: collectAliases(), importance, voiceGender, description },
-        controller.signal
-      )
-      if (!controller.signal.aborted) {
-        setDescription(result)
+      const value = await regenerateVoiceDescription({
+        name: draft.name, nature, importance, aliases: collectAliases(), voiceGender, description,
+      }, request.signal)
+      if (!request.signal.aborted) {
+        setBeforeRewrite(description)
+        setDescription(value)
       }
     } catch (reason) {
-      if (!controller.signal.aborted) {
-        const message = reason instanceof ApiError && reason.status !== undefined && reason.status >= 500
-          ? { key: 'roleVoiceRewriteServiceUnavailable' as const, params: { status: reason.status } }
-          : reason instanceof ApiError ? reason.localMessage : undefined
-        setRewriteError(message ? t(message.key, message.params) : t('roleVoiceRewriteFailed'))
+      if (request.signal.aborted) {
+        return
       }
+      const message = reason instanceof ApiError && reason.status !== undefined && reason.status >= 500
+        ? { key: 'roleVoiceRewriteServiceUnavailable' as const, params: { status: reason.status } }
+        : reason instanceof ApiError ? reason.localMessage : undefined
+      setDescriptionError(message ? t(message.key, message.params) : t('roleVoiceRewriteFailed'))
     } finally {
-      if (rewriteController.current === controller) {
+      if (rewriteController.current === request) {
         rewriteController.current = undefined
         setRewriting(false)
       }
     }
   }
 
-  const reportSampleError = (reason: unknown) => {
-    const message = describeReadAloudError(reason)
-    setSampleError(t(message.key, message.params))
-  }
-
-  const generateSample = async () => {
-    const value = description.trim()
-    if (!profile || sampleController.current || !value) {
-      return
-    }
-    const gender = voiceGenderFromDescription(value)
-    if (voiceGender && gender && voiceGender !== gender) {
-      setSampleError(t('roleVoiceDescriptionGenderMismatch'))
-      return
-    }
-    const controller = new AbortController()
-    sampleController.current = controller
-    setSampling(true)
-    setSampleError('')
-    try {
-      sampleOutput.current = prepareSpeechOutput()
-    } catch {
-      // Users can replay a generated sample from a fresh playback gesture.
-    }
-    try {
-      const blob = await generateRoleVoiceSample(
-        profile, t('roleVoiceSampleText'), value,
-        styleInstruction({ ...role, nature, description: value, voiceGender, preset: undefined }, ''),
-        controller.signal
-      )
-      controller.signal.throwIfAborted()
-      setCandidate({ id: createId(), blob, description: value, gender: voiceGender })
-      const context = sampleOutput.current
-      sampleOutput.current = undefined
-      if (context) {
-        previewRoleVoiceSample(auditionId, name.trim() || role.name, blob, context, reportSampleError)
-      }
-    } catch (reason) {
-      if (!controller.signal.aborted) {
-        reportSampleError(reason)
-      }
-    } finally {
-      void sampleOutput.current?.close().catch(() => {})
-      sampleOutput.current = undefined
-      sampleController.current = undefined
-      if (mounted.current) {
-        setSampling(false)
+  const validateVoice = () => {
+    if (described) {
+      const expected = voiceGenderFromDescription(description)
+      if (!description.trim() || (gender && expected && gender !== expected)) {
+        setDescriptionError(t(!description.trim() ? 'roleVoiceDescriptionRequired' : 'roleVoiceDescriptionGenderMismatch'))
+        descriptionInput.current?.focus()
+        return false
       }
     }
+    return true
   }
-
-  const stopAudition = () => {
-    if (auditioning) {
-      stopReadAloud()
-    }
-  }
-  const previewPreset = () => {
-    if (auditioning) {
-      stopAudition()
+  const save = async (close: () => void) => {
+    if (busy || rewriting) {
       return
     }
-    onPreview?.({
-      ...role,
-      name: name.trim() || role.name,
-      nature: nature.trim(),
-      importance,
-      voiceGender: narrator ? undefined : voiceGender,
-      preset: presetForGender(preset, narrator ? undefined : voiceGender),
-      description: undefined,
-      voiceSample: undefined,
-      source: 'user',
-    })
-  }
-  const replaySample = () => {
-    if (auditioning) {
-      stopAudition()
-    } else if (candidateVoice) {
-      previewRoleVoiceSample(auditionId, name.trim() || role.name, candidateVoice.blob, undefined, reportSampleError)
-    } else {
-      onPreview?.(role)
-    }
-  }
-
-  const save = async () => {
     if (!name.trim()) {
       setError(t('roleVoiceNameRequired'))
+      nameInput.current?.focus()
       return
     }
-    if (useDescription && !description.trim()) {
-      setError(t('roleVoiceDescriptionRequired'))
-      return
-    }
-    const describedGender = voiceGenderFromDescription(description)
-    if (useDescription && voiceGender && describedGender && voiceGender !== describedGender) {
-      setRewriteError(t('roleVoiceDescriptionGenderMismatch'))
+    if (!validateVoice()) {
       return
     }
     const editedAliases = collectAliases()
-    const originalName = roleNameKey(role.name)
-    if (
-      originalName !== roleNameKey(name) &&
-      !editedAliases.some((alias) => roleNameKey(alias) === originalName)
-    ) {
-      // Keep the name from when the editor opened, including on a retry after a failed write.
+    // Keep old lines playable after renaming, without dropping another alias silently.
+    if (renamed && !editedAliases.some((alias) => roleNameKey(alias) === roleNameKey(role.name))) {
       editedAliases.unshift(role.name)
     }
-    const next: VoiceRole = {
-      ...role,
-      name: name.trim(),
-      aliases: editedAliases.slice(0, MAX_ROLE_ALIASES),
-      voiceGender: narrator ? undefined : voiceGender,
-      nature: nature.trim(),
-      importance,
-      source: 'user',
-      voiceSample: candidateVoice
-        ? { id: candidateVoice.id, size: candidateVoice.blob.size }
-        : savedReference,
-      ...(useDescription
-        ? { description: description.trim(), preset: undefined }
-        : {
-            preset: presetForGender(preset, narrator ? undefined : voiceGender),
-            description: undefined,
-          }),
+    if (editedAliases.length > MAX_ROLE_ALIASES) {
+      setExpanded(true)
+      setError(t('roleVoiceAliasLimit', { count: MAX_ROLE_ALIASES }))
+      return
     }
+    const next = { ...draft, aliases: editedAliases, voiceSample: gemini ? role.voiceSample : audio.reference }
     setSaving(true)
     setError('')
-    stopRewrite()
-    const result = await onSave(next, candidateVoice?.blob).catch(() => 'failed')
-    if (!mounted.current) {
+    audio.stop()
+    const result = await onSave(next, audio.candidate?.blob).catch(() => 'failed')
+    if (!alive.current) {
       return
     }
-    if (result !== 'saved') {
+    if (result === 'saved') {
+      close()
+    } else {
       setSaving(false)
+      if (result === 'conflict') {
+        setExpanded(true)
+      }
       setError(t(result === 'conflict' ? 'roleVoiceNameConflict' : 'roleVoiceEditSaveFailed'))
-      return
     }
-    onClose()
   }
 
-  const busy = sampling || saving
-  const presetOptions = catalog
-    .filter((item) => narrator || !voiceGender || presetVoiceGender(item.id) === voiceGender)
+  const catalog = preset === 'mimo_default'
+    ? [...MIMO_PRESET_VOICES, { id: 'mimo_default' as const, label: '', enLabel: '' }]
+    : MIMO_PRESET_VOICES
+  const presets = catalog
+    .filter((item) => !gender || presetVoiceGender(item.id) === gender)
     .map((item) => ({
       value: item.id,
       label: item.id === 'mimo_default' ? t('roleVoiceDefaultPreset') : item.id,
       detail: english ? item.enLabel : item.label,
     }))
-  const genderOptions = (['auto', 'female', 'male'] as const).map((value) => ({
-    value, label: t(`roleVoiceGender_${value}`),
-  }))
-  const importanceOptions = (['lead', 'supporting', 'extra'] as const).map((value) => ({
-    value, label: t(`roleVoiceImportance_${value}`),
-  }))
+  const googleOptions = gemini ? geminiVoiceOptions(english, gender) : []
+  const selectGender = (next?: VoiceGender) => {
+    resetFeedback()
+    setVoiceGender(next)
+    if (googleVoice && !matchesGeminiGender(googleVoice, next)) {
+      setGoogleVoice(undefined)
+    }
+    setPreset((current) => presetForGender(current, next))
+  }
+  const selectPreset = (next: MiMoPresetVoice) => {
+    resetFeedback()
+    setPreset(next)
+  }
+  const selectGoogle = (next: typeof googleVoice | '') => {
+    resetFeedback()
+    setGoogleVoice(next || undefined)
+  }
+  const stepVoice = (step: number) => {
+    if (gemini) {
+      const index = googleOptions.findIndex((item) => item.value === (googleVoice ?? automatic))
+      selectGoogle(googleOptions[(index + step + googleOptions.length) % googleOptions.length].value)
+    } else {
+      const index = presets.findIndex((item) => item.value === preset)
+      selectPreset(presets[(index + step + presets.length) % presets.length].value)
+    }
+  }
+  const voiceLabel = gemini ? googleVoice ?? automatic ?? gemini.narrator
+    : presets.find((item) => item.value === preset)?.label ?? preset
+  const restoreSample = () => {
+    resetFeedback()
+    audio.discard()
+    setDescription(role.description ?? '')
+    setBeforeRewrite(undefined)
+    setVoiceGender(role.voiceGender)
+    setMode('description')
+    if (importance === 'extra') {
+      setImportance(role.importance)
+    }
+  }
 
   return (
     <Modal
       title={
-        <h2 className={styles.editorHeading} tabIndex={-1} data-modal-initial-focus>
-          {t('roleVoiceEditTitle')}
-        </h2>
+        <div className={styles.heading}>
+          <h2 tabIndex={-1} data-modal-initial-focus>{t('roleVoiceEditTitle')}</h2>
+          <SpeechService profile={profile} />
+        </div>
       }
+      titleClassName={styles.title}
+      ariaLabel={t('roleVoiceEditTitle')}
       className={styles.editor}
       scrollEdgeFeedback
       dismissible={!saving}
+      onDismissStart={() => {
+        stopRewrite()
+        audio.stop()
+      }}
       onClose={onClose}
-      footer={
-        <div className={styles.editorFooter}>
+      footer={(close) => (
+        <div className={styles.footer}>
           {error && <p className={styles.error} role="alert">{error}</p>}
-          <div className={styles.editorActions}>
-            <Button className={styles.editorAction} size="m" variant="outlined" disabled={saving} onClick={onClose}>
+          <div className={styles.actions}>
+            <Button variant="outlined" size="m" disabled={saving} onClick={close}>
               {t('cancel')}
             </Button>
-            <Button className={styles.editorAction} size="m" disabled={busy} onClick={() => void save()}>
-              {t(saving ? 'roleVoiceSaving' : candidateVoice ? 'roleVoiceSampleSave' : 'roleVoiceSave')}
+            <Button size="m" disabled={busy || rewriting} onClick={() => void save(close)}>
+              {t(saving ? 'roleVoiceSaving' : audio.candidate ? 'roleVoiceSampleSave' : 'roleVoiceSave')}
             </Button>
           </div>
         </div>
-      }
+      )}
     >
-      <div className={styles.form}>
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor={id + '-name'}>{t('roleVoiceName')}</label>
-          <input
-            id={id + '-name'}
-            className={styles.input}
-            maxLength={MAX_ROLE_NAME}
-            value={name}
-            disabled={busy}
-            onChange={(event) => {
-              stopRewrite()
-              setError('')
-              setName(event.target.value)
-            }}
-          />
+      <div ref={form} className={styles.form} data-role-editor="">
+        <div className={styles.identity}>
+          <label className={styles.name}>
+            <input ref={nameInput} aria-label={t('roleVoiceName')} placeholder={t('roleVoiceName')}
+              maxLength={MAX_ROLE_NAME} value={name} disabled={busy}
+              autoComplete="off" enterKeyHint="done"
+              onChange={(event) => {
+                resetFeedback()
+                setName(event.target.value)
+              }} />
+            <IconEditOutline16 />
+          </label>
+          {!narrator && (
+            <Select
+              ariaLabel={t('roleVoiceImportance')}
+              compactMenu
+              pill
+              value={importance}
+              options={(['lead', 'supporting', 'extra'] as const).map((value) => ({
+                value, label: t(`roleVoiceImportance_${value}`),
+              }))}
+              disabled={busy}
+              onChange={(level: RoleImportance) => {
+                resetFeedback()
+                setImportance(level)
+              }}
+            />
+          )}
         </div>
+        {renamed && <p className={styles.note}>{t('roleVoiceRenameHint', { name: role.name })}</p>}
 
-        <section className={styles.voiceEditor}>
-          <h3 className={styles.fieldLabel}>{t('roleVoiceVoice')}</h3>
-          <div className={styles.voiceRows}>
+        <div ref={voiceLayout} className={styles.voiceLayout}>
+          <div className={styles.settings}>
             {!narrator && (
-              <Select
-                ariaLabel={t('roleVoiceGender')}
-                settingRow="value"
-                compactMenu
+              <Select ariaLabel={t('roleVoiceGender')} settingRow="value" compactMenu
                 value={voiceGender ?? 'auto'}
-                options={genderOptions}
-                disabled={busy}
-                onChange={(choice) => {
-                  stopRewrite()
-                  stopAudition()
-                  const next = choice === 'auto' ? undefined : choice
-                  setVoiceGender(next)
-                  setPreset((current) => presetForGender(current, next))
-                }}
-              />
+                options={(['auto', 'female', 'male'] as const).map((value) => ({
+                  value, label: t(`roleVoiceGender_${value}`),
+                }))}
+                disabled={busy} onChange={(choice) => selectGender(choice === 'auto' ? undefined : choice)} />
             )}
-            {!presetOnly && (
-              <Select
-                ariaLabel={t('roleVoiceVoiceMode')}
-                settingRow="value"
-                compactMenu
+            {!gemini && !presetOnly && (
+              <Select ariaLabel={t('roleVoiceVoiceMode')} settingRow="value" compactMenu
                 value={mode}
                 options={[
                   { value: 'preset', label: t('roleVoicePreset') },
                   { value: 'description', label: t('roleVoiceDescriptionShort') },
                 ]}
-                disabled={busy}
-                onChange={(next) => {
-                  stopRewrite()
-                  stopAudition()
+                disabled={busy} onChange={(next) => {
+                  resetFeedback()
                   setMode(next)
-                }}
-              />
+                }} />
             )}
-            {!useDescription && (
-              <Select
-                ariaLabel={t('roleVoicePreset')}
-                settingRow="value"
-                value={preset}
-                options={presetOptions}
-                disabled={busy}
-                onChange={(next) => {
-                  stopAudition()
-                  setPreset(next)
-                }}
-              />
+            {gemini ? (
+              <Select ariaLabel={t('geminiSpeechVoice')} settingRow="value" compactMenu
+                value={googleVoice ?? ''}
+                options={[
+                  { value: '' as const, label: t('geminiSpeechAuto', { voice: automatic ?? gemini.narrator }) },
+                  ...googleOptions,
+                ]}
+                disabled={busy} onChange={selectGoogle} />
+            ) : !described && (
+              <Select ariaLabel={t('roleVoicePreset')} settingRow="value"
+                value={preset} options={presets} disabled={busy} onChange={selectPreset} />
             )}
           </div>
-          {shared && <p className={styles.hint}>{t('roleVoiceSharedEditHint', { voice: sharedVoice })}</p>}
-          {useDescription ? (
-            <div className={styles.field}>
-              <label className={styles.fieldLabel} htmlFor={id + '-description'}>
-                {t('roleVoiceDescription')}
-              </label>
-              <textarea
-                id={id + '-description'}
-                className={styles.textarea}
-                maxLength={MAX_ROLE_TEXT}
-                value={description}
-                aria-label={t('roleVoiceDescription')}
-                readOnly={busy}
-                onChange={(event) => {
-                  stopRewrite()
-                  stopAudition()
-                  setDescription(event.target.value)
-                }}
-              />
-              <div className={styles.voiceActions} aria-busy={sampling || rewriting}>
-                <Button
-                  size="s"
-                  variant="outlined"
-                  className={styles.voiceAction}
-                  disabled={rewriting || busy}
-                  onClick={() => void rewrite()}
-                >
-                  {t(rewriting ? 'roleVoiceRewriting' : 'roleVoiceRewrite')}
-                </Button>
-                {profile && (
-                  <Button
-                    size="s"
-                    variant="outlined"
-                    className={styles.voiceAction}
-                    disabled={busy || rewriting || !description.trim()}
-                    onClick={() => void generateSample()}
-                  >
-                    {t(sampling ? 'roleVoiceSampleCreating' : candidateVoice || savedReference
-                      ? 'roleVoiceSampleTryAgain' : 'roleVoiceSampleCreate')}
-                  </Button>
-                )}
-              </div>
-              {rewriteError && <p className={styles.error} role="alert">{rewriteError}</p>}
-              {sampleError && <p className={styles.error} role="alert">{sampleError}</p>}
-              {profile && (
-                <div className={styles.auditionRow}>
-                  <p className={styles.hint}>{t(savedReference && !candidateVoice
-                    ? 'roleVoiceSampleSavedHint' : 'roleVoiceSampleHint')}</p>
-                  {(candidateVoice || savedReference) && (
-                    <Button
-                      size="s"
-                      variant="outlined"
-                      className={styles.voiceAction}
-                      disabled={busy}
-                      onClick={replaySample}
-                    >
-                      {auditioning ? <IconStopOutline16 /> : <IconPlayMediaOutline16 />}
-                      {t(auditioning ? 'ttsStop' : 'roleVoiceSampleReplay')}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : onPreview ? (
-            <Button
-              size="s"
-              variant="outlined"
-              className={styles.voiceAction}
-              disabled={busy}
-              onClick={previewPreset}
-            >
-              {auditioning ? <IconStopOutline16 /> : <IconPlayMediaOutline16 />}
-              {t(auditioning ? 'ttsStop' : 'roleVoiceAudition')}
-            </Button>
-          ) : null}
-        </section>
 
-        <SettingsDisclosure title={t('roleVoiceDetails')} settingRow>
-          <div className={styles.roleDetails}>
-            <Select
-              ariaLabel={t('roleVoiceImportance')}
-              settingRow="value"
-              compactMenu
-              value={importance}
-              options={importanceOptions}
-              disabled={busy}
-              onChange={(level) => {
-                stopRewrite()
-                stopAudition()
-                setImportance(level)
-              }}
-            />
-            <div className={styles.field}>
-              <label className={styles.fieldLabel} htmlFor={id + '-alias'}>{t('roleVoiceAliases')}</label>
-              {aliases.length > 0 && (
-                <div className={styles.aliasRow}>
-                  {aliases.map((alias) => (
-                    <button
-                      key={alias}
-                      type="button"
-                      className={styles.alias}
-                      aria-label={t('roleVoiceRemoveAlias', { name: alias })}
-                      disabled={busy}
-                      onClick={() => {
-                        stopRewrite()
-                        setAliases(aliases.filter((item) => item !== alias))
-                      }}
-                    >
-                      <span>{alias}</span>
-                      <IconCloseOutline16 />
-                    </button>
-                  ))}
+          {described && (
+            <div className={styles.description}>
+              <div className={styles.fieldHeader}>
+                <label htmlFor={id + '-description'}>{t('roleVoiceDescription')}</label>
+                <div className={styles.tools}>
+                  {beforeRewrite !== undefined && !rewriting && (
+                    <button type="button" className={styles.link} disabled={busy} onClick={() => {
+                      resetFeedback()
+                      setDescription(beforeRewrite)
+                      setBeforeRewrite(undefined)
+                    }}>{t('roleVoiceUndoRewrite')}</button>
+                  )}
+                  <button type="button" className={styles.link} disabled={busy} onClick={() => void rewrite()}>
+                    {rewriting ? <IconStopFill16 /> : <IconRefreshOutline16 />}
+                    {t(rewriting ? 'roleVoiceCancelRewrite' : 'roleVoiceRewrite')}
+                  </button>
                 </div>
-              )}
-              <input
-                id={id + '-alias'}
-                className={styles.aliasInput}
-                maxLength={MAX_ROLE_NAME}
-                value={aliasDraft}
-                aria-label={t('roleVoiceAddAlias')}
-                placeholder={t('roleVoiceAddAlias')}
-                disabled={busy}
+              </div>
+              <textarea ref={descriptionInput} id={id + '-description'} maxLength={MAX_ROLE_TEXT}
+                value={description} aria-label={t('roleVoiceDescription')} aria-busy={rewriting}
+                aria-invalid={!!descriptionError} placeholder={t('roleVoiceDescribeExample')}
+                rows={3} readOnly={busy} onChange={(event) => {
+                  resetFeedback()
+                  setBeforeRewrite(undefined)
+                  setDescription(event.target.value)
+                }} />
+              {rewriting && <span className={styles.note} role="status">{t('roleVoiceRewriting')}</span>}
+              {descriptionError && <p className={styles.error} role="alert">{descriptionError}</p>}
+            </div>
+          )}
+          {shared && <p className={styles.note}>{t('roleVoiceSharedEditHint', {
+            voice: presetForGender(extraVoice, voiceGender ?? presetVoiceGender(preset)),
+          })}</p>}
+          {gemini && role.voiceSample && <p className={styles.note}>{t('geminiVoiceEditHint')}</p>}
+
+          <RoleVoiceAudition audio={audio} available={!!profile} voice={voiceLabel}
+            previewText={t('roleVoicePreviewText', { name: draft.name })} described={described}
+            disabled={saving || rewriting} onStep={stepVoice} onValidate={validateVoice}
+            onRestore={canRestore ? restoreSample : undefined} />
+        </div>
+
+        <SettingsDisclosure title={t('roleVoiceDetails')} settingRow
+          description={expanded ? undefined : aliases.length
+            ? t('roleVoiceAliasCount', { count: aliases.length }) : t('roleVoiceDetailsHint')}
+          open={expanded} onToggle={() => {
+            revealingDetails.current = !expanded
+            setExpanded(!expanded)
+          }}>
+          <div className={styles.details} ref={details}>
+            <label htmlFor={id + '-alias'}>{t('roleVoiceAliases')}</label>
+            <div className={styles.aliasField}>
+              {aliases.map((alias) => (
+                <button key={alias} className={styles.alias} type="button"
+                  aria-label={t('roleVoiceRemoveAlias', { name: alias })} disabled={busy}
+                  onClick={() => {
+                    stopRewrite()
+                    setError('')
+                    setAliases(aliases.filter((value) => value !== alias))
+                  }}>
+                  <span>{alias}</span><IconCloseOutline16 />
+                </button>
+              ))}
+              <input id={id + '-alias'} aria-label={t('roleVoiceAddAlias')}
+                value={aliasDraft} placeholder={t(aliases.length ? 'roleVoiceAddAlias' : 'roleVoiceAliasHint')}
+                autoComplete="off" enterKeyHint="done" disabled={busy} maxLength={MAX_ROLE_TEXT}
                 onChange={(event) => {
                   stopRewrite()
+                  setError('')
                   setAliasDraft(event.target.value)
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                     event.preventDefault()
                     addAlias()
                   }
-                }}
-                onBlur={addAlias}
-              />
+                }} onBlur={addAlias} />
             </div>
-            <div className={styles.field}>
-              <label className={styles.fieldLabel} htmlFor={id + '-nature'}>{t('roleVoiceNature')}</label>
-              <textarea
-                id={id + '-nature'}
-                className={styles.textarea}
-                maxLength={MAX_ROLE_TEXT}
-                value={nature}
-                readOnly={busy}
-                onChange={(event) => {
-                  stopRewrite()
-                  setNature(event.target.value)
-                }}
-              />
-              <p className={styles.hint}>{t('roleVoiceNatureHint')}</p>
-            </div>
+            <label htmlFor={id + '-nature'}>{t('roleVoiceNature')}</label>
+            <textarea id={id + '-nature'} maxLength={MAX_ROLE_TEXT} rows={2}
+              value={nature} readOnly={busy} placeholder={t('roleVoiceNatureExample')} onChange={(event) => {
+                resetFeedback()
+                setNature(event.target.value)
+              }} />
+            <p className={styles.note}>{t('roleVoiceNatureHint')}</p>
           </div>
         </SettingsDisclosure>
       </div>

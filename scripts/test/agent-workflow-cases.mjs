@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { runMobileAgentCases } from './mobile-agent-cases.mjs'
 import { runDeliveryCases } from './agent-harness-cases.mjs'
 
 const capture = async (page, view) => {
@@ -59,6 +60,7 @@ const configure = async (page, id, agentRunMode) => {
 }
 
 export const runAgentWorkflowCases = async (run) => {
+  await runMobileAgentCases(run, configure)
   await runDeliveryCases(run, configure)
   await run('a real twelve-step plan stays independent of tools, accepts parallel updates and round-trips through backup', async page => {
     const id = 'plan-progress'
@@ -1393,7 +1395,10 @@ export const runAgentWorkflowCases = async (run) => {
     await page.evaluate(() => window.__audit.settingsDialog.openSettings('home'))
     await page.getByTestId('settings-directory').getByText('1 chat', { exact: true }).waitFor()
     await page.evaluate(() => window.__audit.settingsDialog.openSettings('personas'))
-    await page.getByText('Default assistant', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Default persona', exact: true })
+      .getByText('Default assistant', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'View Default assistant', exact: true })
+      .getByText('Default assistant', { exact: true }).waitFor()
     await page.getByText('Writing assistant', { exact: true }).waitFor()
     await page.getByText('Translation expert', { exact: true }).waitFor()
     await page.evaluate(() => window.__audit.settingsDialog.openSettings('providerCatalog'))

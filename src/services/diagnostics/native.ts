@@ -21,6 +21,12 @@ export type NativeLogSnapshot = {
   historyCheckpoint?: { present: boolean; sessionCount?: number; verifiedAt?: number }
 }
 export type NativeSnapshot = NativeLogSnapshot & { environment: Record<string, unknown> }
+export type StorageHeadroom = {
+  storageFreeBytes: number
+  storageTotalBytes: number
+  pressureBytes: number
+  reserveBytes: number
+}
 declare global {
   interface Window {
     freeseekDesktopDiagnostics?: () => Promise<NativeSnapshot>
@@ -31,6 +37,7 @@ export const NativeDiagnostics = registerPlugin<{
   recordHistory: (options: { present: boolean; sessionCount?: number; change: 'observe' | 'delete' | 'replace' }) => Promise<void>
   retainClientEvents: (options: { events: DiagnosticEvent[] }) => Promise<void>
   snapshot: () => Promise<NativeSnapshot>
+  storageHeadroom: () => Promise<StorageHeadroom>
   storageUsage: () => Promise<{ appBytes: number; dataBytes: number; cacheBytes: number }>
   readEvents: () => Promise<NativeLogSnapshot>
   exportStartup: (options: {

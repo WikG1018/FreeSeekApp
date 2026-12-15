@@ -58,9 +58,10 @@ const onboardingStep = (hasExistingContent: boolean): OnboardingStep | null => {
 }
 
 /** Only decide after local history has been read. Previous builds did not record their version. */
-export const planStartupGuidance = (hasExistingContent: boolean) => {
+export const planStartupGuidance = (hasExistingContent: boolean, historyUncertain = false) => {
   const returning = hasExistingContent || stored(NOTICE_KEY) != null || hasSeenOnboarding()
-  if (!returning) {
+  // An incomplete database upgrade can look like an empty, first-time installation.
+  if (!returning && !historyUncertain) {
     for (const intro of introPriority) {
       markIntroHandled(intro, 'fresh-install')
     }

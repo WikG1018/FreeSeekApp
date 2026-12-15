@@ -742,9 +742,12 @@ export const MessageList = ({
         ref={scrollRef}
         className={styles.scroll}
         data-testid="message-scroll"
+        data-scroll-edge=""
+        data-edge-skip={
+          visibleStart > 0 ? (showingEarlier ? 'both' : 'top') : showingEarlier ? 'bottom' : undefined
+        }
         {...messageActions.triggers}
       >
-        {/* 会话正文不做回弹：跟随式阅读时内容回弹会干扰输入框附近的视线 */}
         <div ref={contentRef} className={styles.column}>
           {visibleStart > 0 ? (
             <button

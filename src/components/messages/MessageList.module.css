@@ -98,6 +98,19 @@
   overflow-anchor: none;
 }
 
+/* Keep the fades aligned with the floating header and composer as the
+   scrollport stretches. The clipped end is outside the visible viewport. */
+.scroll[data-edge-end='top'] {
+  -webkit-mask-size: 100% calc(100% - var(--fs-edge-shift));
+  mask-size: 100% calc(100% - var(--fs-edge-shift));
+}
+.scroll[data-edge-end='bottom'] {
+  -webkit-mask-position: bottom;
+  mask-position: bottom;
+  -webkit-mask-size: 100% calc(100% + var(--fs-edge-shift));
+  mask-size: 100% calc(100% + var(--fs-edge-shift));
+}
+
 @media not all and (min-width: 768px) {
   .scroll {
     scrollbar-gutter: auto;

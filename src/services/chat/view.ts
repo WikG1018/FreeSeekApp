@@ -7,6 +7,7 @@ import type {
 } from '../api/types.js'
 import type { AssistantMessage, ThinkingPart } from './types.js'
 import type { TaskStep } from '../tasks/tools.js'
+import { httpLink } from '../../utils/webUrl.js'
 import { stripRoleMarkers } from '../speech/roleMarkers.js'
 
 /**
@@ -124,10 +125,13 @@ class SourceRegistry {
     title: string | null,
     publishedAt: string | null,
     metadata?: Pick<WebSearchResult, 'snippet' | 'site_icon' | 'site_name'>
-  ): Source {
+  ): Source | null {
+    if (!httpLink(url)) {
+      return null
+    }
     const siteName = metadata?.site_name?.trim() || getSiteName(url)
     const snippet = metadata?.snippet?.trim() || null
-    const siteIcon = metadata?.site_icon?.trim() || null
+    const siteIcon = httpLink(metadata?.site_icon) ?? null
     const existing = this.byUrl.get(url)
     if (existing) {
       // 同一网页可能先被打开，或先返回不完整元数据；后续结果补齐，不覆盖已有正文信息。
@@ -172,7 +176,10 @@ const joinTextBlocks = (
     const body = block.text
     const indexes = new Set<number>()
     for (const citation of block.citations ?? []) {
-      indexes.add(registry.add(citation.url, citation.title, null).index)
+      const source = registry.add(citation.url, citation.title, null)
+      if (source) {
+        indexes.add(source.index)
+      }
     }
     const trimmed = indexes.size > 0 ? body.trimEnd() : body
     markdown += trimmed
@@ -214,7 +221,7 @@ export const buildReplyView = (
       for (const item of result.content) {
         if (item.type === 'web_search_result') {
           const source = registry.add(item.url, item.title, item.page_age, item)
-          if (!searchResults.includes(source)) {
+          if (source && !searchResults.includes(source)) {
             searchResults.push(source)
           }
         }
@@ -320,7 +327,7 @@ export const buildReplyView = (
         result?.type === 'web_search_tool_result'
           ? result.content.flatMap((item) =>
               item.type === 'web_search_result'
-                ? [registry.add(item.url, item.title, item.page_age, item)]
+                ? (registry.add(item.url, item.title, item.page_age, item) ?? [])
                 : []
             )
           : []
@@ -353,9 +360,10 @@ export const buildReplyView = (
     }
 
     const fetched = result?.type === 'web_fetch_tool_result' ? result.content : null
+    const url = input.url || (fetched?.type === 'web_fetch_result' ? fetched.url : '')
     const page: PageItem = {
       id: block.id,
-      url: input.url || (fetched?.type === 'web_fetch_result' ? fetched.url : ''),
+      url: httpLink(url) ? url : '',
       title: (fetched?.type === 'web_fetch_result' ? fetched.content.title : null) || input.url,
       status,
     }

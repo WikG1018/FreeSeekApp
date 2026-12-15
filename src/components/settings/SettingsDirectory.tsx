@@ -1,5 +1,5 @@
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
-import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
+import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { useSettings } from '../../services/settings.js'
 import { modelLabel, useProviders } from '../../services/providers.js'
@@ -33,9 +33,10 @@ export const pageTitles: Record<SettingsPageId, TranslationKey> = {
   providerSpeech: 'providerSpeechTitle',
   chat: 'settingsChatPreferences',
   chatSpeech: 'providerSpeechTitle',
+  plainSpeech: 'geminiSpeechTitle',
   personas: 'personaManagerTitle',
   personaEdit: 'settingsEditPersona',
-  assistantSettings: isWindowsDesktop() ? 'assistantMemory' : 'assistantSettings',
+  assistantSettings: isAgentDesktop() ? 'assistantMemory' : 'assistantSettings',
   memories: 'assistantMemories',
   memoryDetails: 'assistantMemoryDetails',
   memorySuggestions: 'assistantPendingMemories',

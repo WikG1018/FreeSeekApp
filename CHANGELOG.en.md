@@ -1,5 +1,28 @@
 # Release notes
 
+## v3.5.0 — 2026-12-15
+
+Better protection for your chats
+
+- On Android, the first launch upgrades the chat database on your phone. Keep FreeSeek open. If you exit early, the upgrade checks its progress and resumes next time.
+- If chats are missing from your list, FreeSeek tries to restore them from the backup on your phone. If the upgrade pauses or chats need recovery, feature introductions wait until the next normal launch.
+- Large chat imports are faster. You can preview attachments before sending. Removing an attachment or canceling file selection keeps your keyboard and cursor in place.
+
+Read aloud and personas
+
+- Use a Gemini API key from Google AI Studio for reading aloud and character voices. The redesigned character editor makes it easier to preview and change voices.
+- Choose a persona for just this chat or set a default for new chats. You can also import and export custom personas.
+
+More ways to use Agent on your phone
+
+- Agent can read multiple files at once and check how webpages and generated work look in a preview.
+- Cross-app assistance is off by default. With your permission, Agent can search, find text and scroll in the apps you select. Stop it at any time.
+
+Everyday improvements
+
+- Usage & cost opens faster and recalculates estimates when you change a price.
+- Smoother bounce at the top and bottom of pages. Scrolling vertically over the usage chart keeps the selected date.
+
 ## v3.4.4 — 2026-12-13
 
 - Improved the startup experience.

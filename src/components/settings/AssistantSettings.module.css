@@ -51,6 +51,35 @@
   align-items: center;
   gap: 8px;
 }
+.assistDisclosure {
+  padding: 12px 15px 15px;
+  border-top: 1px solid var(--fs-line);
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.assistDisclosure p {
+  margin: 6px 0 0;
+}
+.assistDisclosure .actions {
+  margin-top: 13px;
+}
+.assistDisclosure .actions button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 40px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .assistDisclosure {
+    animation: assistReveal var(--fs-duration-fast) var(--fs-ease-out);
+  }
+  @keyframes assistReveal {
+    from { opacity: .45; transform: translateY(-3px); }
+  }
+}
 .approvalActions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

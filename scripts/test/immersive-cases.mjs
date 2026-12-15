@@ -1,6 +1,67 @@
 import assert from 'node:assert/strict'
 
 export const runImmersiveCases = async ({ run }) => {
+  await run('removing draft files and cancelling the file picker keep the keyboard, selection and draft intact', async page => {
+    const root = page.getByTestId('chat-composer')
+    const editor = root.locator('textarea')
+    const panel = page.getByTestId('option-panel')
+    await page.evaluate(async () => {
+      const a = window.__audit
+      a.settings.setApiKey('fixture')
+      const canvas = document.createElement('canvas')
+      const image = await new Promise(resolve => canvas.toBlob(resolve))
+      const files = [new File([image], '示例图.png', { type: 'image/png' }),
+        new File(['说明'], '附件.txt', { type: 'text/plain' })]
+      a.drafts.addDraftFiles(null, files, '', {
+        selection: { providerId: 'deepseek', model: 'deepseek-flash' }, deferUpload: true,
+      })
+    })
+    await editor.fill('还是在这里继续输入')
+    await editor.evaluate(el => {
+      el.setSelectionRange(2, 5)
+      window.lostFocus = 0
+      el.addEventListener('blur', () => window.lostFocus++)
+    })
+    const focus = () => editor.evaluate(el => [
+      document.activeElement === el, el.selectionStart, el.selectionEnd, el.value, window.lostFocus,
+    ])
+    const before = await focus()
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    const remove = root.locator('[data-draft-remove]')
+    for (const count of [2, 1]) {
+      assert.equal(await remove.count(), count)
+      const r = await remove.first().boundingBox()
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart',
+        touchPoints: [{ x: r.x + r.width / 2, y: r.y + r.height / 2 }] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await page.waitForFunction(n => document.querySelectorAll('[data-draft-remove]').length === n, count - 1)
+      assert.deepEqual(await focus(), before)
+    }
+    await cdp.detach()
+    const plus = root.getByRole('button', { name: '添加附件', exact: true })
+    await page.evaluate(() => {
+      // Exercise both picker outcomes used by mobile WebViews.
+      HTMLInputElement.prototype.click = function () {
+        if (this.type !== 'file') throw new Error('unexpected picker')
+        document.activeElement?.blur()
+        this.dispatchEvent(new Event(window.testPickerEvent, { bubbles: true }))
+      }
+    })
+    for (const event of ['cancel', 'change']) {
+      await page.evaluate(type => { window.testPickerEvent = type }, event)
+      await plus.click()
+      await panel.getByRole('button', { name: '文件', exact: true }).click()
+      await panel.waitFor({ state: 'detached' })
+      assert.deepEqual((await focus()).slice(0, 4), before.slice(0, 4))
+    }
+    await editor.evaluate(el => el.blur())
+    await plus.click()
+    await panel.getByRole('button', { name: '相册', exact: true }).click()
+    await panel.waitFor({ state: 'detached' })
+    assert.equal((await focus())[0], false)
+  })
+
   await run(
     'immersive reading fills the viewport and follows the real composer height without moving reading position',
     async (page) => {

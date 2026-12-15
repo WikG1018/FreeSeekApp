@@ -986,6 +986,17 @@ const ProjectReader = ({
   )
 }
 
+const VideoReader = ({ blob }: { blob: Blob }) => {
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    const object = URL.createObjectURL(blob)
+    setUrl(object)
+    return () => URL.revokeObjectURL(object)
+  }, [blob])
+  return <video src={url} controls playsInline loop preload="metadata"
+    style={{ width: '100%', height: '100%', minHeight: 0, objectFit: 'contain' }} />
+}
+
 export const ArtifactReader = ({
   value,
   fileId,
@@ -1015,6 +1026,7 @@ export const ArtifactReader = ({
   if (value.kind === 'project') {
     return <ProjectReader files={value.files} fileName={fileName} onOpenPage={onOpenPage} />
   }
+  if (value.kind === 'video') { return <VideoReader blob={value.blob} /> }
   if (value.kind === 'model') {
     return (
       <Suspense fallback={<p role="status">{t('taskFileLoading')}</p>}>

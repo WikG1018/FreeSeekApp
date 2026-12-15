@@ -50,7 +50,18 @@ export const FileCard = ({
     }
     description = error ?? t('uploadFileStatusFailed')
   }
-  const onClick = status === 'error' ? onRetry : status === 'done' ? onOpen : undefined
+  const onClick = status === 'error' ? onRetry : onOpen
+  const content = (
+    <>
+      <span className={clsx(styles.icon, status === 'error' && onRetry && styles.retry)}>{icon}</span>
+      <span className={styles.content}>
+        <span className={styles.caption}>{name}</span>
+        <span className={clsx(styles.subCaption, status === 'error' && styles.errorDescription)}>
+          {description}
+        </span>
+      </span>
+    </>
+  )
   return (
     <div
       className={clsx(
@@ -66,19 +77,18 @@ export const FileCard = ({
             : description
           : name
       }
-      onClick={onClick}
     >
-      <div className={clsx(styles.icon, status === 'error' && onRetry && styles.retry)}>{icon}</div>
-      <div className={styles.content}>
-        <div className={styles.caption}>{name}</div>
-        <div className={clsx(styles.subCaption, status === 'error' && styles.errorDescription)}>
-          {description}
-        </div>
-      </div>
+      {onClick ? (
+        <button type="button" onClick={onClick}
+          aria-label={status === 'error' ? t('uploadRetry', { message: description }) : name}>
+          {content}
+        </button>
+      ) : content}
       {onRemove ? (
         <button
           type="button"
           className={clsx(styles.remove, status === 'error' && !onRetry && styles.invalidRemove)}
+          data-draft-remove=""
           aria-label={t('delete')}
           onClick={(event) => {
             event.stopPropagation()

@@ -16,6 +16,7 @@ export type SettingsPageId =
   | 'providerSpeech'
   | 'chat'
   | 'chatSpeech'
+  | 'plainSpeech'
   | 'personas'
   | 'personaEdit'
   | 'assistantSettings'
@@ -69,7 +70,7 @@ export const parentSettingsPage = (page: SettingsPageId): SettingsPageId => {
   if (page === 'providers') {
     return 'account'
   }
-  if (page === 'chatSpeech') {
+  if (page === 'chatSpeech' || page === 'plainSpeech') {
     return 'chat'
   }
   if (page === 'syncCloud' || page === 'syncLan') {
@@ -106,6 +107,7 @@ export const parentSettingsPage = (page: SettingsPageId): SettingsPageId => {
 export const useSettingsDialog = create(() => ({
   open: false,
   closing: false,
+  importMinimized: false,
   page: 'home' as SettingsPageId,
   showTutorial: false,
   backToConversation: false,

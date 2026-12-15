@@ -1,6 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
 import { watchUiMotion } from '../../utils/uiMotion.js'
-import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
+import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import clsx from 'clsx'
 import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { IconBranchOutline16, IconEllipsisOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
@@ -111,7 +111,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     if (streaming) {
       setConversationRoleVoiceLive(sessionId, true)
     } else if (speechProfile) {
-      playReplyRoles(sessionId, message, speechProfile, roleVoice, responseText)
+      playReplyRoles(sessionId, message, speechProfile, roleVoice)
     }
   }
   const outputExhausted = !agentMode && !streaming && !notice && message.status === 'done' &&
@@ -172,7 +172,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const copyText = responseText || message.task?.run?.question || notice?.text
   const compressing = useChatStore((s) => (streaming ? s.compressing[sessionId] : undefined))
   const summaryEntry = `${message.id}-summary`
-  const current = isLast && !isWindowsDesktop()
+  const current = isLast && !isAgentDesktop()
   const task = message.task
   const run = task?.run
   const localError = message.error?.localMessage?.key

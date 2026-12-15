@@ -1,11 +1,13 @@
 import clsx from 'clsx'
-import { memo } from 'react'
+import { memo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { useUploads, type UploadTask } from '../../services/attachments.js'
+import { resolveMimeType, useUploads, type UploadTask } from '../../services/attachments.js'
 import type { DraftAttachment } from '../../services/chat/drafts.js'
 import { IconCloseFill14, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
-import { FileCard } from '../files/FileCard.js'
+import { AttachmentDocument } from '../files/AttachmentDocument.js'
+import { useAttachmentImage } from '../files/useAttachmentImage.js'
+import { showImageViewer } from '../messages/imageViewerState.js'
 import styles from './ChatInput.module.css'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { openExternal } from '../../utils/openExternal.js'
@@ -28,7 +30,7 @@ export const DraftAttachments = memo(function DraftAttachments({
   }
   return (
     <>
-      <div className={styles.attachments}>
+      <div className={styles.attachments} data-multiple={items.length > 1 || undefined}>
         {items.map((item) => (
           <AttachmentItem
             key={item.id}
@@ -63,12 +65,26 @@ const AttachmentItem = ({
   const retryLabel = t('uploadRetry', { message: error ?? t('uploadFileStatusFailed') })
   // 「上传失败」只显示重试图标，其余原因写在图片上：可重试时在图标下方，不可重试时贴底
   const showReason = failed && error !== undefined && error !== t('uploadFileStatusFailed')
-  return item.previewUrl ? (
+  const url = useAttachmentImage(item.id, item.file.name, item.isImage, false, item.file)
+  const [loaded, setLoaded] = useState<string>()
+  const [broken, setBroken] = useState<string>()
+  return url !== null && (!url || broken !== url) ? (
     <div
       className={clsx(styles.attachment, failed && styles.attachmentFailed)}
       title={error ?? item.file.name}
     >
-      <img src={item.previewUrl} alt={item.file.name} />
+      <button
+        className={styles.previewImage}
+        type="button"
+        aria-label={t('messageImageOpen', { name: item.file.name })}
+        aria-haspopup="dialog"
+        disabled={!url || loaded !== url || failed}
+        onClick={(event) => url && showImageViewer(url, item.file.name, event.currentTarget)}
+      >
+        {url && (
+          <img src={url} alt={item.file.name} onLoad={() => setLoaded(url)} onError={() => setBroken(url)} />
+        )}
+      </button>
       {status === 'uploading' ? (
         <div className={styles.uploading} role="status">
           <span className={styles.uploadProgress}>
@@ -96,6 +112,7 @@ const AttachmentItem = ({
       <button
         type="button"
         className={clsx(styles.remove, failed && !retry && styles.invalidRemove)}
+        data-draft-remove=""
         aria-label={t('delete')}
         onClick={onRemove}
       >
@@ -103,9 +120,14 @@ const AttachmentItem = ({
       </button>
     </div>
   ) : (
-    <FileCard
-      name={item.file.name}
-      size={item.file.size}
+    <AttachmentDocument
+      file={{
+        id: item.id, name: item.file.name, size: item.file.size, isImage: item.isImage,
+        mimeType: resolveMimeType(item.file), serverId: null,
+      }}
+      sessionId={null}
+      createdAt={item.file.lastModified}
+      draft={item.file}
       status={status}
       error={error}
       onRetry={retry}

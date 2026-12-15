@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslate, type TranslationMessage } from '../../i18n/index.js'
+import { formatSize } from '../../services/attachments.js'
 import { addDraftFiles } from '../../services/chat/drafts.js'
 import { useProviders } from '../../services/providers.js'
 import { showToast } from '../base/toastState.js'
@@ -87,6 +88,7 @@ export const ArtifactMeta = ({ file }: { file: SessionArtifact }) => {
 export const ArtifactPreview = ({
   file,
   sessionId,
+  draft,
   back,
   close,
   location,
@@ -94,7 +96,8 @@ export const ArtifactPreview = ({
   openPageFromChat = false,
 }: {
   file: SessionArtifact
-  sessionId: string
+  sessionId: string | null
+  draft?: File
   back?: () => void
   close: () => void
   location?: OfficeSource
@@ -114,6 +117,9 @@ export const ArtifactPreview = ({
   const receipt = validOfficeReceipt(file.officeReceipt) && verifiedOutput ? file.officeReceipt : undefined
   const evidencePanel = useOptionPanel(t('agentCheckEvidence'), { kind: 'details', align: 'end', initiallyOpen: showEvidence })
   const showOriginal = (source: OfficeSource) => {
+    if (!sessionId) {
+      return
+    }
     const session = useChatStore.getState().sessionCache[sessionId]
     const messages = session && allSessionMessages(session)
     const tree = new Map(messages?.map((m, i) => [m.id, { m, parent: m.parentId === undefined ? messages[i-1]?.id : m.parentId }]))
@@ -155,7 +161,7 @@ export const ArtifactPreview = ({
     void (async () => {
       let hasFile = false
       try {
-        const next = await loadBackupFile(file.id)
+        const next = draft ?? await loadBackupFile(file.id)
         signal.throwIfAborted()
         if (!next || next.size !== file.size) {
           throw new Error('Task file is missing')
@@ -209,7 +215,7 @@ export const ArtifactPreview = ({
       controller.abort()
       closeDocument?.()
     }
-  }, [file, revision, textOnly, location])
+  }, [file, revision, textOnly, location, draft])
 
   const act = async (action: 'save' | 'share' | 'open') => {
     if (!blob || lock.current) {
@@ -291,7 +297,7 @@ export const ArtifactPreview = ({
           </button>
           <div className={styles.detailTitle}>
             <ArtifactName name={file.name} heading />
-            <ArtifactMeta file={file} />
+            {draft ? <span className={styles.meta}>{taskFileLabel(file.name)} · {formatSize(file.size)}</span> : <ArtifactMeta file={file} />}
           </div>
           {blob ? (
             <button
@@ -385,7 +391,7 @@ export const ArtifactPreview = ({
               {t(textOnly ? 'readerLayoutMode' : 'readerTextMode')}
             </button>
           )}
-          {attachmentsAllowed && agent?.attachments !== false && (
+          {!draft && attachmentsAllowed && agent?.attachments !== false && (
             <button
               type="button"
               className={optionStyles.option}

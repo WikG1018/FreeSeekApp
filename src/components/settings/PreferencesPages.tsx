@@ -32,7 +32,8 @@ import {
 } from '../../services/settings.js'
 import { MIMO_PRESET_VOICES } from '../../services/speech/roleMarkers.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
-import { roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
+import { geminiSpeechProfile, roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
+import { geminiVoiceOptions } from '../../services/speech/geminiVoices.js'
 import { useProviders } from '../../services/providers.js'
 import { IconCheckOutline16 } from '../base/icons.js'
 import { Select } from '../base/Select.js'
@@ -330,7 +331,8 @@ const BackgroundNotifications = () => {
   )
 }
 
-export const ChatPreferencesPage = ({ openSpeech }: { openSpeech: () => void }) => {
+type SpeechNavigation = { openSpeech: () => void; openPlain: () => void }
+export const ChatPreferencesPage = ({ openSpeech, openPlain }: SpeechNavigation) => {
   const t = useTranslate()
   const startupPage = useSettings((s) => s.startupPage)
   const [startupSaveFailed, setStartupSaveFailed] = useState(false)
@@ -393,7 +395,7 @@ export const ChatPreferencesPage = ({ openSpeech }: { openSpeech: () => void }) 
         )}
         <SwitchRow label={t('settingsShowUsage')} checked={showUsage} change={setShowUsage} />
       </Section>
-      <ReadAloudPreferences openSpeech={openSpeech} />
+      <ReadAloudPreferences openSpeech={openSpeech} openPlain={openPlain} />
       <Section title={t('longChats')}>
         <SwitchRow label={t('autoCompress')} checked={autoCompress} change={setAutoCompress} />
         <div className={styles.rowNote}>{t('autoCompressHint')}</div>
@@ -403,7 +405,7 @@ export const ChatPreferencesPage = ({ openSpeech }: { openSpeech: () => void }) 
   )
 }
 
-const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
+const ReadAloudPreferences = ({ openSpeech, openPlain }: SpeechNavigation) => {
   const t = useTranslate()
   const roleVoice = useSettings((s) => s.roleVoice)
   const english = useSettings((s) => s.locale === 'en-US')
@@ -416,6 +418,10 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
   }
   const mode = roleVoice.enabled ? 'characters' : 'plain'
   const profile = roleVoice.enabled ? roleVoiceProfile(profiles, roleVoice) : null
+  const google = roleVoice.source === 'gemini'
+  const googlePlain = roleVoice.plainSource === 'gemini'
+  const hasGoogle = Boolean(geminiSpeechProfile(profiles, roleVoice.gemini))
+  const hasPlain = googlePlain ? hasGoogle : hasDeepSeekKey
   const voiceOptions = MIMO_PRESET_VOICES.map((voice) => ({
     value: voice.id,
     label: t('settingsRoleVoicePresetOption', {
@@ -427,6 +433,29 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
   const plainVoice = (
     <>
       <Select
+        ariaLabel={t(roleVoice.enabled ? 'settingsFallbackService' : 'settingsReadAloudService')}
+        settingRow="value"
+        compactMenu
+        value={roleVoice.plainSource}
+        options={[
+          { value: 'deepseek', label: 'DeepSeek' },
+          { value: 'gemini', label: 'Google Gemini' },
+        ]}
+        onChange={(plainSource) => {
+          if (plainSource === 'gemini' && !hasGoogle) {
+            openPlain()
+          } else if (setRoleVoice({ plainSource })) {
+            stopReadAloud()
+            setFailed(undefined)
+          } else {
+            setFailed('plain')
+          }
+        }}
+      />
+      {googlePlain ? (
+        <Row label={t('geminiSpeechTitle')} target="plainSpeech" onClick={openPlain}
+          value={hasGoogle ? roleVoice.gemini.voice : t('settingsSpeechNeedsSetup')} />
+      ) : <Select
         ariaLabel={t(roleVoice.enabled ? 'settingsFallbackReadVoice' : 'settingsTtsVoice')}
         settingRow="value"
         compactMenu
@@ -436,14 +465,14 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
           { value: 'tide', label: t('settingsTtsVoiceTide') },
         ]}
         onChange={(next) => setFailed(setTtsVoice(next) ? undefined : 'plain')}
-      />
+      />}
       {failed === 'plain' ? (
         <div className={`${styles.rowNote} ${styles.errorNote}`} role="alert">
           {t('settingsReadAloudSaveFailed')}
         </div>
-      ) : roleVoice.enabled || !hasDeepSeekKey ? (
+      ) : roleVoice.enabled || !hasPlain ? (
         <div className={styles.rowNote}>
-          {t(roleVoice.enabled ? 'settingsFallbackReadVoiceHint' : 'settingsPlainReadAloudNeedKey')}
+          {t(hasPlain ? 'settingsFallbackReadVoiceHint' : googlePlain ? 'ttsGeminiNeedsSetup' : 'settingsPlainReadAloudNeedKey')}
         </div>
       ) : null}
     </>
@@ -498,18 +527,27 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
                   : profile.name
                 : t('settingsSpeechNeedsSetup')
             }
-            description={!profile && hasDeepSeekKey ? t('settingsSpeechFallbackActive') : undefined}
+            description={!profile && hasPlain && !google ? t('settingsSpeechFallbackActive') : undefined}
             onClick={openSpeech}
           />
           <SettingsDisclosure title={t('settingsRoleVoiceDefaults')} settingRow>
-            <Select
+            {google ? (
+              <Select
+                ariaLabel={t('settingsRoleVoiceNarrator')}
+                settingRow="value"
+                compactMenu
+                value={roleVoice.gemini.narrator}
+                options={geminiVoiceOptions(english)}
+                onChange={(narrator) => saveRole({ gemini: { ...roleVoice.gemini, narrator } })}
+              />
+            ) : <Select
               ariaLabel={t('settingsRoleVoiceNarrator')}
               settingRow="value"
               compactMenu
               value={roleVoice.narratorVoice}
               options={voiceOptions}
               onChange={(narratorVoice) => saveRole({ narratorVoice })}
-            />
+            />}
             <div className={styles.rowNote}>{t('settingsRoleVoiceNarratorHint')}</div>
             <Select
               ariaLabel={t('settingsRoleVoiceLead')}
@@ -520,8 +558,8 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
               options={[
                 {
                   value: 'description',
-                  label: t('settingsLeadVoiceDescribed'),
-                  detail: t('settingsLeadVoiceDescribedHint'),
+                  label: t(google ? 'geminiVoiceStyled' : 'settingsLeadVoiceDescribed'),
+                  detail: t(google ? 'geminiVoiceStyledHint' : 'settingsLeadVoiceDescribedHint'),
                 },
                 {
                   value: 'preset',
@@ -538,14 +576,23 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
             />
             {roleVoice.extrasShareVoice && (
               <>
-                <Select
+                {google ? (
+                  <Select
+                    ariaLabel={t('settingsRoleVoiceExtra')}
+                    settingRow="value"
+                    compactMenu
+                    value={roleVoice.gemini.extra}
+                    options={geminiVoiceOptions(english)}
+                    onChange={(extra) => saveRole({ gemini: { ...roleVoice.gemini, extra } })}
+                  />
+                ) : <Select
                   ariaLabel={t('settingsRoleVoiceExtra')}
                   settingRow="value"
                   compactMenu
                   value={roleVoice.extraVoice}
                   options={voiceOptions}
                   onChange={(extraVoice) => saveRole({ extraVoice })}
-                />
+                />}
                 <div className={styles.rowNote}>{t('settingsRoleVoiceShareHint')}</div>
               </>
             )}
@@ -554,7 +601,7 @@ const ReadAloudPreferences = ({ openSpeech }: { openSpeech: () => void }) => {
                 {t('settingsReadAloudSaveFailed')}
               </div>
             )}
-            {hasDeepSeekKey && plainVoice}
+            {plainVoice}
           </SettingsDisclosure>
         </>
       ) : (

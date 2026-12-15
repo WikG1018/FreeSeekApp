@@ -48,11 +48,13 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BackupPlugin.class);
         registerPlugin(HistoryFilesPlugin.class);
         registerPlugin(HistoryVaultPlugin.class);
+        registerPlugin(ChatDatabasePlugin.class);
         registerPlugin(DiagnosticsPlugin.class);
         registerPlugin(CustomHttpPlugin.class);
         registerPlugin(SyncTransportPlugin.class);
         registerPlugin(PublicWebPlugin.class);
         registerPlugin(AgentGoalsPlugin.class);
+        registerPlugin(PhoneActionsPlugin.class);
         registerPlugin(DeviceRuntimePlugin.class);
         registerPlugin(DiagnosticSharePlugin.class);
         registerPlugin(MessageTextPlugin.class);

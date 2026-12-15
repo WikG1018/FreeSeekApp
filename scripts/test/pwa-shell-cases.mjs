@@ -154,7 +154,7 @@ try {
 
   // The development harness imports all polyfills. Exercise the real bootstrap on partially
   // modern runtimes, where the startup APIs existed but newer array methods did not.
-  for (const missing of ['toReversed', 'toSorted', 'findLast']) {
+  for (const missing of ['toReversed', 'toSorted', 'findLast', 'AbortController', 'throwIfAborted']) {
     const search = missing === 'toReversed'
     const legacy = await browser.newContext({
       locale: 'zh-CN',
@@ -163,11 +163,18 @@ try {
     })
     try {
       await legacy.addInitScript(({ missing, search }) => {
-        Object.defineProperty(Array.prototype, missing, {
-          configurable: true,
-          writable: true,
-          value: undefined,
-        })
+        if (missing === 'AbortController') {
+          delete window.AbortController
+          delete window.AbortSignal
+        } else if (missing === 'throwIfAborted') {
+          delete AbortSignal.prototype.throwIfAborted
+        } else {
+          Object.defineProperty(Array.prototype, missing, {
+            configurable: true,
+            writable: true,
+            value: undefined,
+          })
+        }
         localStorage.setItem('freeseek:notice-version', '1')
         localStorage.setItem('freeseek:onboarded', '1')
         localStorage.setItem('freeseek:author-note-seen', '1')
@@ -210,7 +217,21 @@ try {
       const input = page.getByTestId('chat-composer').locator('textarea')
       await input.waitFor()
       assert.equal(await page.evaluate(() => typeof structuredClone), 'function')
-      assert.equal(await page.evaluate((name) => typeof Array.prototype[name], missing), 'function')
+      if (missing === 'AbortController' || missing === 'throwIfAborted') {
+        assert.equal(await page.evaluate(() => {
+          const controller = new AbortController()
+          controller.signal.throwIfAborted()
+          controller.abort()
+          try {
+            controller.signal.throwIfAborted()
+          } catch (error) {
+            return error.name
+          }
+          return 'not cancelled'
+        }), 'AbortError')
+      } else {
+        assert.equal(await page.evaluate((name) => typeof Array.prototype[name], missing), 'function')
+      }
       await input.fill('111')
       await page.getByRole('button', { name: '发送', exact: true }).click()
       await page.getByText('兼容性测试回复', { exact: true }).waitFor()

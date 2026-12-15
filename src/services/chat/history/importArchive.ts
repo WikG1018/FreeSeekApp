@@ -1,4 +1,5 @@
 import * as db from '../db.js'
+import type { Session } from '../types.js'
 import { mapSessionFileIds } from '../sessionData.js'
 import { logEvent } from '../../diagnostics/log.js'
 import { readJsonEntry as readJson, type ImportProgress } from './readJson.js'
@@ -21,23 +22,38 @@ import {
   skipEntry,
   type ArchiveEntry,
 } from './zipReader.js'
-import { stageArchiveFile, useDiskForArchive } from './stageArchiveFile.js'
+import { createArchiveStaging, stageArchiveFile, useDiskForArchive } from './stageArchiveFile.js'
 
-// ZIP entry order is independent of the references between conversations and images.
-const historyEntryPriority = (path: string): number => {
-  if (path === MANIFEST_PATH) {
-    return 0
+const fileOwner = (path: string) => /^chat_sessions\/([^/]+)_files\//.exec(path)?.[1]
+
+// 只重新排列读取顺序。底层仍按原始偏移和边界检查每个条目及 CRC。
+// FreeSeek 的工程、分片会话和原件保持原有物理顺序。
+const historyOrder = () => {
+  const groups = new Map<string, number>()
+  let total = 0
+  const rank = (path: string) => {
+    if (path === MANIFEST_PATH) {
+      return 0
+    }
+    if (path === USER_PATH) {
+      return 1
+    }
+    if (path === INDEX_PATH) {
+      return Number.MAX_SAFE_INTEGER
+    }
+    const session = parseSessionPath(path)
+    const id = session ?? fileOwner(path)
+    if (!id) {
+      return Number.MAX_SAFE_INTEGER - 1
+    }
+    if (session) {
+      total++
+    }
+    const index = groups.get(id) ?? groups.size
+    groups.set(id, index)
+    return 2 + index * 2 + (session ? 0 : 1)
   }
-  if (path === USER_PATH) {
-    return 1
-  }
-  if (parseSessionPath(path) !== null) {
-    return 2
-  }
-  if (path === INDEX_PATH) {
-    return 3
-  }
-  return 4
+  return { rank, total: () => total }
 }
 
 const readBackup = async <T>(read: () => Promise<T>): Promise<T> => {
@@ -91,7 +107,7 @@ export const checkArchiveFormat = (file: File) => readBackup(async () => {
   if (!(await isZipFile(file))) {
     fail('backupUnrecognized')
   }
-  for await (const entry of readArchive(file, historyEntryPriority)) {
+  for await (const entry of readArchive(file, (path) => path === MANIFEST_PATH ? 0 : 1)) {
     if (entry.path !== MANIFEST_PATH) {
       fail('backupUnrecognized')
     }
@@ -110,9 +126,8 @@ export const checkArchiveFormat = (file: File) => readBackup(async () => {
 })
 
 /**
- * 流式导入：manifest → user（不导入）→ 全部会话 JSON → index → 全部图片。
- * 归档中的物理顺序不影响 DeepSeek 会话及图片的关联。
- * 会话读完立即暂存，只保留图片路径映射；图片全部读完后逐会话回填 MIME，不改变图片身份。
+ * 每次解析一段会话及其原件，识别图片类型后再批量暂存。
+ * 其他会话稍后才提供相同原件时，只回填之前缺少类型的会话。
  * 只写入暂存；调用方在检查重复项后合并，失败时清理暂存。
  */
 export const importArchive = (
@@ -127,8 +142,11 @@ export const importArchive = (
   const branchErrors: Partial<Record<BranchImportError['reason'], number>> = {}
   let skipped = 0
   let recoveredSelections = 0
-  const images = new Map<string, string>()
-  const sessionsWithImages = new Set<string>()
+  const staging = createArchiveStaging()
+  const order = historyOrder()
+  const unresolved = new Map<string, Set<string>>()
+  let current: { session: Session; images: Map<string, string>; size: number } | undefined
+  let processedSessions = 0
   /** 已保存的原件：文件 ID → MIME。同一图片出现在多个会话目录时只保存一次。 */
   const stored = new Map<string, string>()
   let manifest = false
@@ -141,22 +159,53 @@ export const importArchive = (
     expandedBytes,
     diskStaging: useDisk,
   })
-  const onRead = (bytes: number, size: number) =>
-    onProgress?.(processed, total, { bytes, total: size })
+  const report = (reading?: { bytes: number; total: number }) =>
+    onProgress?.(processed, total, reading, order.total() > 0
+      ? { processed: processedSessions, total: order.total() }
+      : undefined)
+  const onRead = (bytes: number, size: number) => report({ bytes, total: size })
+
+  const finishSession = async () => {
+    if (!current) {
+      return
+    }
+    const { session, size } = current
+    for (const message of session.messages) {
+      if (message.role !== 'user') {
+        continue
+      }
+      for (const file of message.files) {
+        if (!file.isImage) {
+          continue
+        }
+        const type = stored.get(file.id)
+        if (type === undefined) {
+          const sessions = unresolved.get(file.id) ?? new Set<string>()
+          sessions.add(session.id)
+          unresolved.set(file.id, sessions)
+        } else {
+          file.mimeType = type
+        }
+      }
+    }
+    await staging.sessions.add(session, size)
+    processedSessions++
+    current = undefined
+  }
 
   const saveImage = async (entry: ArchiveEntry, id: string) => {
     if (stored.has(id)) {
       await skipEntry(entry)
       return
     }
-    const type = await stageArchiveFile(entry, id, imageType, onRead, useDisk)
+    const type = await stageArchiveFile(entry, id, imageType, onRead, useDisk, staging.files)
     stored.set(id, type)
   }
 
   onProgress?.(processed, total)
   const read = (entry: ArchiveEntry, kind?: 'session') => readJson(entry, onRead, kind)
 
-  const entries = readArchive(file, historyEntryPriority)
+  const entries = readArchive(file, order.rank)
   for await (const entry of entries) {
     const { path } = entry
     const sessionId = parseSessionPath(path)
@@ -193,6 +242,8 @@ export const importArchive = (
       // 账号信息（已脱敏）不导入；文件可能缺失。
       await skipEntry(entry)
     } else if (sessionId !== null && !index) {
+      await finishSession()
+      await staging.sessions.reserve(entry.size)
       const session = readSessionFile(await read(entry, 'session'))
       if (session.id !== sessionId || seenSessions.has(sessionId)) {
         fail('backupIncomplete')
@@ -200,32 +251,34 @@ export const importArchive = (
       seenSessions.add(sessionId)
       try {
         const local = toLocalSession(session)
-        if (local.images.size > 0) {
-          sessionsWithImages.add(sessionId)
+        current = {
+          session: mapSessionFileIds(local.session, mapFileId),
+          images: local.images,
+          size: entry.size,
         }
-        for (const [imagePath, id] of local.images) {
-          images.set(imagePath, mapFileId(id))
-        }
-        await db.addStagingSession(mapSessionFileIds(local.session, mapFileId))
         recoveredSelections += Number(local.recoveredSelection)
       } catch (error) {
         if (!(error instanceof BranchImportError)) {
           throw error
         }
         skipped += 1
+        processedSessions++
         branchErrors[error.reason] = (branchErrors[error.reason] ?? 0) + 1
       }
     } else if (path === INDEX_PATH && !index) {
+      await finishSession()
       index = readSessionIndex(await read(entry))
-    } else if (index && seenSessions.has(/^chat_sessions\/([^/]+)_files\//.exec(path)?.[1] ?? '')) {
-      // 没有被引用的条目不保存，引用了但缺失的图片只展示文件名。
-      const id = images.get(path)
-      await (id === undefined ? skipEntry(entry) : saveImage(entry, id))
+    } else if (seenSessions.has(fileOwner(path) ?? '')) {
+      // 跳过损坏分支或未被引用的原件时仍消费并校验全部字节。
+      const id = current?.images.get(path)
+      await (id === undefined ? skipEntry(entry) : saveImage(entry, mapFileId(id)))
     } else {
       fail('backupIncomplete')
     }
     processed += 1
-    onProgress?.(processed, total)
+    if (processed < total) {
+      report()
+    }
   }
   if (!manifest) {
     fail('backupUnrecognized')
@@ -254,6 +307,16 @@ export const importArchive = (
   if (skipped === seenSessions.size) {
     fail('backupInvalidBranches')
   }
-  await db.updateStagingFileTypes(stored, sessionsWithImages)
+  await staging.flush()
+  const backfill = new Set<string>()
+  for (const [id, sessions] of unresolved) {
+    if (stored.get(id)) {
+      for (const sessionId of sessions) {
+        backfill.add(sessionId)
+      }
+    }
+  }
+  await db.updateStagingFileTypes(stored, backfill)
+  report()
   return { skipped }
 })

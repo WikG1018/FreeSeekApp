@@ -228,6 +228,9 @@ export const ConnectionSelector = () => {
           ))}
         </div>
       )}
+      {!profile && selection.model === 'deepseek-flash' && (
+        <p className={styles.hint + ' ' + styles.insetHint}>{t('providerFlashCapabilities')}</p>
+      )}
       {!profile && control && (
         <ReasoningRow
           control={control}
@@ -322,11 +325,11 @@ export const ProviderSettingsPage = ({
           label={t('providerSpeechTitle')}
           className={styles.providerRow}
           description={
-            roleVoice.source === 'custom'
+            roleVoice.source === 'gemini' ? 'Google Gemini' : roleVoice.source === 'custom'
               ? t('providerSpeechCustom')
               : t('providerSpeechFollow')
           }
-          icon={<ProviderMark id="xiaomimimo" />}
+          icon={<ProviderMark id={roleVoice.source === 'gemini' ? 'gemini' : 'xiaomimimo'} />}
           prominent
           detail={t(speechConfigured ? 'settingsApiKeyConfigured' : 'settingsApiKeyMissing')}
           onClick={speech}

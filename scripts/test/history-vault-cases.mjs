@@ -29,6 +29,7 @@ class VaultFixture {
   sequence = 0
   calls = []
   faults = new Map()
+  pageSize = 1
 
   async install(context) {
     await context.exposeBinding('__vaultTestCall', async (_, plugin, method, args = {}) => {
@@ -161,9 +162,10 @@ class VaultFixture {
       await this.waitOnPause(method)
       const source = method === 'listSessions' ? this.sessions : this.originals
       const keys = [...source.keys()].sort().filter((id) => args.after === undefined || id > args.after)
+      const count = Math.min(args.limit, this.pageSize)
       return {
-        items: keys.slice(0, 1).map((id) => this.describe(source.get(id))),
-        ...(keys.length > 1 && { next: keys[0] }),
+        items: keys.slice(0, count).map((id) => this.describe(source.get(id))),
+        ...(keys.length > count && { next: keys[count - 1] }),
       }
     }
     if (method === 'readSession') {
@@ -174,9 +176,13 @@ class VaultFixture {
       return { data: part.toString('base64'), nextOffset, eof: nextOffset === bytes.length }
     }
     if (method === 'restoreOriginal') {
-      assert(!this.disk.has(args.key), 'restore requires a fresh disk key')
       const row = this.originals.get(args.fileId)
-      this.disk.set(args.key, Buffer.from(this.checked(row)))
+      // The Android object store verifies an existing target before reusing it.
+      if (this.disk.has(args.key)) {
+        if (digest(this.disk.get(args.key)) !== row.sha256) throw rejected('UNREADABLE')
+      } else {
+        this.disk.set(args.key, Buffer.from(this.checked(row)))
+      }
       return { ...this.describe(row), key: args.key }
     }
     const batch = this.batch
@@ -284,7 +290,8 @@ class VaultFixture {
       retainedCopies: this.retainedCopies,
       sessionCount: this.sessions.size,
       originalCount: this.originals.size,
-      missingOriginalCount: [...this.sessions.values()].reduce((sum, row) => sum + row.missingIds.length, 0),
+      missingOriginalCount: new Set([...this.sessions.values()].flatMap(row => row.missingIds)
+        .filter(id => !this.originals.has(id))).size,
       bytes: records.reduce((sum, row) => sum + row.size, 0),
       ...(this.batch?.prepared && { pendingId: this.batch.id }),
     }
@@ -387,6 +394,69 @@ const removePrimaryOriginalRecord = (page, fileId) => page.evaluate((fileId) => 
 }), fileId)
 
 export const runHistoryVaultCases = async (run) => {
+  await nativeApp(run, 'lists missing files once, searches by chat, and drops repaired entries', async (page, vault) => {
+    await page.evaluate(async () => {
+      const a = window.__audit
+      const names = ['行程安排.pdf', '海边的日落.jpg', '周末出行清单.xlsx', '路线图.png', '酒店预订.pdf',
+        '出发前的准备.txt', '沿途风景.jpg', '骑行攻略.pdf', '手绘地图.png', '旅行计划.docx', '展馆导览.pdf']
+      const files = names.map((name, i) => ({
+        id: 'ref-' + i, name, size: 3, mimeType: '', serverId: null, isImage: name.endsWith('.jpg'),
+      }))
+      await a.seed([
+        a.fixtures.session({ id: 'first-chat', title: '周末旅行', messages: [
+          a.fixtures.user('u', '帮我规划路线', { files: files.slice(0, 10) }),
+        ] }),
+        a.fixtures.session({ id: 'second-chat', title: '美术馆参观', messages: [
+          a.fixtures.user('u', '帮我安排时间', { files: [files[0], files[10]] }),
+        ] }),
+      ])
+      a.settingsDialog.openSettings('historyBackup')
+    })
+    const check = page.getByRole('button', { name: '检查备份', exact: true })
+    const list = page.getByRole('button', { name: '查看缺少的附件', exact: true })
+    await check.click()
+    await list.waitFor()
+    assert.equal(vault.status().missingOriginalCount, 11)
+    await page.getByText('11 份附件缺少原文件', { exact: true }).waitFor()
+    await list.click()
+    const search = page.getByRole('searchbox', { name: '搜索文件名或对话标题' })
+    const files = page.getByRole('dialog').locator('fieldset:not([disabled]) ul li')
+    assert.equal(await files.count(), 10)
+    if (process.env.FREESEEK_VAULT_UI_PROOF) {
+      await page.waitForTimeout(260)
+      await page.getByRole('dialog').screenshot({
+        path: process.env.FREESEEK_VAULT_UI_PROOF + '/backup-attachments.png', animations: 'disabled',
+      })
+    }
+    await page.getByRole('button', { name: '显示更多', exact: true }).click()
+    assert.equal(await files.count(), 11)
+    await search.fill('美术馆')
+    await files.filter({ hasText: '展馆导览.pdf' }).waitFor()
+    assert.equal(await files.count(), 2)
+    assert.match(await files.filter({ hasText: '行程安排.pdf' }).innerText(), /美术馆参观/)
+    await search.fill('行程安排.PDF')
+    assert.equal(await files.count(), 1)
+    await search.fill('没有这个文件')
+    await page.getByText('没有找到匹配的附件', { exact: true }).waitFor()
+    await list.click()
+    await page.evaluate(async () => window.__audit.db.saveFiles([
+      { id: 'ref-0', blob: new Blob(['abc']) },
+    ]))
+    await check.click()
+    await page.getByText('10 份附件缺少原文件', { exact: true }).waitFor()
+    await list.click()
+    assert.equal(await files.filter({ hasText: '行程安排.pdf' }).count(), 0, 'the repaired file must leave the report')
+    assert.equal(await files.count(), 10)
+    await page.evaluate(() => window.__audit.db.saveFiles(Array.from({ length: 10 }, (_, i) => (
+      { id: 'ref-' + (i + 1), blob: new Blob(['abc']) }
+    ))))
+    await check.click()
+    await page.getByText('已检查，能找到的内容都已备份。', { exact: true }).waitFor()
+    assert.equal(await list.count(), 0, 'check details disappear once all files are backed up')
+    assert.equal(vault.status().originalCount, 11)
+    assert.equal(vault.status().missingOriginalCount, 0)
+  })
+
   await nativeApp(run, 'rebuilds an unreadable vault only from verified local chat and preserves a separate damaged copy', async (page, vault) => {
     await page.evaluate(async () => {
       const a = window.__audit
@@ -404,26 +474,26 @@ export const runHistoryVaultCases = async (run) => {
       return result
     })
     assert.equal(blocked, false)
-    const rebuild = page.getByRole('button', { name: /重建本机恢复副本/ })
+    const rebuild = page.getByRole('button', { name: /重新备份当前聊天/ })
     await rebuild.click()
-    const confirm = page.getByRole('dialog', { name: '重建本机恢复副本', exact: true })
+    const confirm = page.getByRole('dialog', { name: '重新备份当前聊天', exact: true })
     await confirm.getByRole('button', { name: '取消', exact: true }).click()
     assert.equal(vault.calls.filter(({ method }) => method === 'rebuild').length, 0)
     await rebuild.click()
-    await confirm.getByRole('button', { name: '重建本机恢复副本', exact: true }).click()
-    await page.getByText('本机恢复副本已重建。', { exact: true }).waitFor()
+    await confirm.getByRole('button', { name: '重新备份当前聊天', exact: true }).click()
+    await page.getByText('已重新备份当前聊天。', { exact: true }).waitFor()
     assert.equal(body(vault, 'rebuild-primary'), '保留本机正文')
     assert.equal(vault.retainedCopies, 1)
-    const discard = page.getByRole('button', { name: /删除保留的损坏副本/ })
+    const discard = page.getByRole('button', { name: /删除损坏的旧备份/ })
     await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ missingOriginals: 1 }))
     assert.equal(await discard.isEnabled(), false)
     assert.equal(await page.evaluate(() => window.__audit.historyVault.discardDamagedHistoryVaultCopies()), false)
     assert.equal(vault.retainedCopies, 1)
     await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ missingOriginals: 0 }))
     await discard.click()
-    await page.getByRole('dialog', { name: '删除保留的损坏副本', exact: true })
+    await page.getByRole('dialog', { name: '删除损坏的旧备份', exact: true })
       .getByRole('button', { name: '删除', exact: true }).click()
-    await page.getByText('保留的损坏副本已删除。', { exact: true }).waitFor()
+    await page.getByText('已删除损坏的旧备份。', { exact: true }).waitFor()
     assert.equal(vault.retainedCopies, 0)
     assert.equal(body(vault, 'rebuild-primary'), '保留本机正文')
     assert.deepEqual(await localState(page), { 'rebuild-primary': '保留本机正文' })
@@ -596,6 +666,262 @@ export const runHistoryVaultCases = async (run) => {
     assert.equal(vault.calls.filter(({ method }) => method === 'restoreOriginal').length, 1)
     await inspectAfterReload(page)
     assert.equal(vault.calls.filter(({ method }) => method === 'restoreOriginal').length, 1)
+  })
+
+  await nativeApp(run, 'rechecks history after the first read races a live database reset', async (page, vault) => {
+    await saveChats(page, { retained: '连接意外关闭后还能看到的原文' })
+    await inspectAfterReload(page)
+    await losePrimaryHistory(page)
+    const before = vault.calls.filter(({ method }) => method === 'readSession').length
+    await page.evaluate(() => {
+      const real = IDBDatabase.prototype.transaction
+      IDBDatabase.prototype.transaction = function (stores, mode, ...rest) {
+        if (this.name === 'freeseek' && (mode ?? 'readonly') === 'readonly' && stores.includes('historyState')) {
+          IDBDatabase.prototype.transaction = real
+          window.__resetReadFailed = true
+          throw new DOMException('Reset in progress', 'UnknownError')
+        }
+        return real.call(this, stores, mode, ...rest)
+      }
+      const unsubscribe = window.__audit.store.useChatStore.subscribe((now, previous) => {
+        if (previous.historyMissing && !now.historyMissing) {
+          window.__reconnected = true
+          unsubscribe()
+        }
+      })
+      window.dispatchEvent(new Event('freeseek:history-terminated'))
+    })
+    await page.waitForFunction(() => window.__resetReadFailed, null, { timeout: 3000 })
+    await page.waitForFunction(() => window.__reconnected, null, { timeout: 6000 })
+    assert.deepEqual(await localState(page), { retained: '连接意外关闭后还能看到的原文' })
+    assert.equal(vault.calls.filter(({ method }) => method === 'readSession').length, before + 1)
+  })
+
+  await nativeApp(run, 'resumes a killed full recovery with a zero primary index and interrupted staged chats', async (page, vault) => {
+    await saveChats(page, { 'one': '保留正文一', 'two': '保留正文二' })
+    await losePrimaryHistory(page)
+    const pause = vault.pauseNext('listOriginals')
+    try {
+      await page.reload()
+      await pause.reached
+      const data = await page.evaluate(() => window.__audit.db.getStorageSummary())
+      assert.equal(data.sessionCount, 0)
+      assert.equal(data.indexCount, 0)
+      assert.equal(data.alternateSessionCount, 2)
+      assert.equal(data.interruptedImport, true)
+      assert.equal(data.selectionConfirmed, true)
+      await page.reload()
+    } finally {
+      pause.release()
+    }
+    await page.waitForFunction(() => {
+      const state = window.__audit?.store.useChatStore.getState()
+      return state?.ready || state?.historyRecoveryReason === 'unreadable'
+    })
+    const after = await page.evaluate(async () => {
+      const a = window.__audit
+      const state = a.store.useChatStore.getState()
+      return { ...await a.db.getStorageSummary(), ready: state.ready, reason: state.historyRecoveryReason }
+    })
+    assert.equal(after.ready, true, JSON.stringify(after))
+    assert.equal(after.interruptedImport, false)
+    assert.equal(after.alternateSessionCount, 0)
+    assert.deepEqual(await localState(page), { one: '保留正文一', two: '保留正文二' })
+    await inspectAfterReload(page)
+    assert.deepEqual(await localState(page), { one: '保留正文一', two: '保留正文二' })
+    const added = await page.evaluate(async () => {
+      const { backup, fixtures, writeArchive } = window.__audit
+      const item = fixtures.session({ id: 'zip', messages: [fixtures.user('u', '另外导入的正文')] })
+      const json = (name, value) => ({ name, blob: new Blob([JSON.stringify(value)]) })
+      const zip = await writeArchive([
+        json('manifest.json', {
+          freeseek_backup_version: 2, sessions: [item.id], files: [],
+          personas: [], defaultPersonaId: 'builtin-default',
+        }),
+        json('freeseek/sessions/zip.json', item),
+      ])
+      return (await backup.importHistory(new File([zip], 'chats.zip'))).added
+    })
+    assert.equal(added, 1)
+    assert.deepEqual(await localState(page), { one: '保留正文一', two: '保留正文二', zip: '另外导入的正文' })
+  })
+
+  await nativeApp(run, 'resumes an old interrupted recovery of 300 chats without copying verified originals twice', async (page, vault) => {
+    vault.pageSize = 96
+    const data = await page.evaluate(async (mime) => {
+      const { fixtures, db } = window.__audit
+      const chats = Array.from({ length: 300 }, (_, i) => {
+        const files = []
+        for (let n = i; n < 1332; n += 300) {
+          files.push({ id: 'file-' + n, serverId: null, name: '资料' + n, mimeType: mime, size: 4, isImage: false })
+        }
+        return fixtures.session({ id: 'row-' + i, title: '测试对话 ' + i, pinned: i === 7,
+          messages: [fixtures.user('u-' + i, '测试正文 ' + i, { files })] })
+      })
+      // A previous client wrote the two selectors and the interruption bit, but
+      // didn't finish moving the verified bank into view before it was closed.
+      await db.prepareHistoryMerge()
+      await db.addStagingSessions(chats)
+      await db.saveStagingDiskFile('file-0', { key: 'existing', size: 4, type: mime })
+      localStorage.setItem('freeseek:history-had-conversations', '1')
+      return chats
+    }, mime)
+    for (let i = 0; i < 1018; i++) {
+      const bytes = Buffer.from(String(i).padStart(4, '0'))
+      vault.write(vault.originals, { id: 'file-' + i, size: bytes.length, type: mime }, bytes)
+    }
+    vault.disk.set('existing', Buffer.from('0000'))
+    for (const chat of data) {
+      const bytes = Buffer.from(JSON.stringify(chat))
+      const ids = chat.messages[0].files.map(f => f.id)
+      vault.write(vault.sessions, { id: chat.id, revision: 'saved-' + chat.id, size: bytes.length,
+        originalIds: ids.filter(id => vault.originals.has(id)),
+        missingIds: ids.filter(id => !vault.originals.has(id)) }, bytes)
+    }
+    vault.generation++
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready, null, { timeout: 60000 })
+    const db = await page.evaluate(async () => {
+      const { db } = window.__audit
+      const before = await db.getStorageSummary()
+      const rows = await db.loadSessionSummaries()
+      const contents = []
+      for (let i = 0; i < 300; i++) {
+        contents.push((await db.loadSession('row-' + i)).messages[0].content)
+      }
+      return { ...before, contents, pinned: rows.filter(row => row.pinned).map(row => row.id) }
+    })
+    assert.equal(db.sessionCount, 300)
+    assert.equal(db.indexCount, 300)
+    assert.equal(db.fileCount, 1018)
+    assert.equal(db.alternateSessionCount, 0)
+    assert.equal(db.interruptedImport, false)
+    assert.deepEqual(db.pinned, ['row-7'])
+    assert.deepEqual(db.contents, data.map(chat => chat.messages[0].content))
+    assert.equal(vault.status().missingOriginalCount, 314)
+    assert.equal(vault.disk.size, 1018)
+    assert(vault.disk.has('existing'))
+    for (const id of ['file-0', 'file-510', 'file-1017']) {
+      assert.equal(await digestLocalOriginal(page, id), vault.originals.get(id).sha256)
+    }
+    assert.equal(await digestLocalOriginal(page, 'file-1018'), null)
+    assert.equal(vault.calls.some(({ method }) => method === 'putSession'), false)
+    await inspectAfterReload(page)
+    assert.equal(vault.calls.filter(({ method }) => method === 'restoreOriginal').length, 1018)
+    const saved = await page.evaluate(() => window.__audit.historyVault.saveHistoryVaultCopy())
+    assert.equal(saved.missing, 314)
+    const manifest = JSON.parse(vault.archive.get('manifest.json').toString())
+    assert.equal(manifest.sessions.length, 300)
+    assert.equal(manifest.partial.missingOriginals, 314)
+    const hashes = new Set(Array.from(vault.archive.values(), digest))
+    for (const file of vault.originals.values()) assert.ok(hashes.has(file.sha256))
+  })
+
+  await nativeApp(run, 'does not publish a same-id unconfirmed ZIP body during full recovery', async (page, vault) => {
+    await saveChats(page, { trusted: '本机备份' })
+    await losePrimaryHistory(page)
+    await page.evaluate(async () => {
+      const { db, fixtures } = window.__audit
+      await db.prepareHistoryMerge()
+      await db.addStagingSession(fixtures.session({ id: 'trusted', messages: [fixtures.user('u', '未经确认的导入')] }))
+    })
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.historyVault.useHistoryVault.getState().phase === 'error')
+    const state = await page.evaluate(async () => {
+      const { db, store } = window.__audit
+      return { ...await db.getStorageSummary(), ready: store.useChatStore.getState().ready,
+        staged: (await db.vaultSession('trusted', true)).session.messages[0].content }
+    })
+    assert.equal(state.ready, false)
+    assert.equal(state.sessionCount, 0)
+    assert.equal(state.alternateSessionCount, 1)
+    assert.equal(state.staged, '未经确认的导入')
+    assert.equal(body(vault, 'trusted'), '本机备份')
+  })
+
+  await nativeApp(run, 'a cancelled first-time ZIP with no prior history does not trigger native recovery', async (page, vault) => {
+    await page.evaluate(async () => {
+      const { db, fixtures } = window.__audit
+      await db.prepareHistoryMerge()
+      await db.addStagingSession(fixtures.session({ id: 'never-confirmed', messages: [fixtures.user('q', '未确认')] }))
+    })
+    await inspectAfterReload(page)
+    assert.deepEqual(await localState(page), {})
+    assert.equal(vault.calls.some(call => call.method === 'readSession'), false)
+    await page.waitForFunction(async () => !(await window.__audit.db.getStorageSummary()).interruptedImport)
+  })
+
+  await nativeApp(run, 'a previous partial restore survives another interruption before confirmation', async (page, vault) => {
+    await saveChats(page, { a: '第一份正文', b: '第二份正文' })
+    await losePrimaryHistory(page)
+    await page.evaluate(async (chat) => {
+      const { db } = window.__audit
+      await db.prepareHistoryMerge()
+      await db.addStagingSession(chat)
+    }, JSON.parse(vault.sessions.get('a').bytes.toString()))
+    const pause = vault.pauseNext('listOriginals')
+    try {
+      await page.reload()
+      await pause.reached
+      const pending = await page.evaluate(() => window.__audit.db.getStorageSummary())
+      assert.equal(pending.alternateSessionCount, 2)
+      assert.equal(pending.sessionCount, 0)
+      await page.reload()
+    } finally {
+      pause.release()
+    }
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    assert.deepEqual(await localState(page), { a: '第一份正文', b: '第二份正文' })
+    assert.equal(vault.generation, 2)
+  })
+
+  await nativeApp(run, 'keeps text available when disk space runs out and restores originals on retry', async (page, vault) => {
+    await page.evaluate(async () => {
+      const { fixtures, db } = window.__audit
+      const files = ['a', 'b'].map(id => ({ id, serverId: null, name: id + '.txt', size: 1, mimeType: 'text/plain', isImage: false }))
+      await db.saveSession(fixtures.session({ id: 'readable',
+        messages: [fixtures.user('q', '先显示聊天正文', { files })],
+      }), files.map(({ id }) => ({ id, blob: new Blob([id], { type: 'text/plain' }) })))
+    })
+    const generation = vault.generation
+    await losePrimaryHistory(page)
+    vault.faults.set('restoreOriginal', 'NO_SPACE')
+    await inspectAfterReload(page)
+    assert.deepEqual(await localState(page), { readable: '先显示聊天正文' })
+    assert.equal(vault.generation, generation)
+    assert.equal(vault.calls.filter(call => call.method === 'restoreOriginal').length, 1)
+    assert.equal(vault.originals.size, 2)
+    assert.equal(await digestLocalOriginal(page, 'a'), null)
+    vault.faults.delete('restoreOriginal')
+    const result = await page.evaluate(() => window.__audit.historyVault.restoreHistoryVault())
+    assert.equal(result.originals, 2)
+    assert.equal(result.sessions, 0)
+    assert.equal(await digestLocalOriginal(page, 'a'), digest(Buffer.from('a')))
+    assert.equal(await digestLocalOriginal(page, 'b'), digest(Buffer.from('b')))
+    assert.deepEqual(await localState(page), { readable: '先显示聊天正文' })
+  })
+
+  await nativeApp(run, 'replaces a corrupt interrupted disk target only from a verified original', async (page, vault) => {
+    const file = await page.evaluate(async () => {
+      const { fixtures, db } = window.__audit
+      const file = { id: 'photo', serverId: null, name: '资料.txt', size: 4, mimeType: 'text/plain', isImage: false }
+      await db.saveSession(fixtures.session({ id: 'safe',
+        messages: [fixtures.user('q', '已核对的正文', { files: [file] })],
+      }), [{ id: file.id, blob: new Blob(['GOOD'], { type: file.mimeType }) }])
+      return file
+    })
+    await losePrimaryHistory(page)
+    const chat = JSON.parse(vault.sessions.get('safe').bytes.toString())
+    await page.evaluate(async ({ chat, file }) => {
+      const { db } = window.__audit
+      await db.prepareHistoryMerge()
+      await db.addStagingSession(chat)
+      await db.saveStagingDiskFile(file.id, { key: 'damaged', size: file.size, type: file.mimeType })
+    }, { chat, file })
+    vault.disk.set('damaged', Buffer.from('BAD!'))
+    await inspectAfterReload(page)
+    assert.deepEqual(await localState(page), { safe: '已核对的正文' })
+    assert.equal(await digestLocalOriginal(page, 'photo'), digest(Buffer.from('GOOD')))
   })
 
   await nativeApp(run, 'recovers after live history loss with a reply still being written', async (page, vault) => {

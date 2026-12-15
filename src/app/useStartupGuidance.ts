@@ -138,8 +138,14 @@ export const useStartupGuidance = (ready: boolean, blocked: boolean, recovering:
   const recoveryAtStartup = useRef(false)
   useEffect(trackEditing, [])
   useLayoutEffect(() => {
-    if (!launch && recovering) {
+    if (recovering && (!launch || launch.intro)) {
       recoveryAtStartup.current = true
+      // A restore may also start while an introduction is waiting behind
+      // settings or an active editor. Drop it for this launch without marking it read.
+      if (launch?.intro) {
+        logEvent('app', 'onboarding.intro-deferred-for-history', { feature: launch.intro })
+        setLaunch({ ...launch, intro: null, open: launch.open && !!launch.onboarding })
+      }
     }
     if (ready && !launch) {
       const hasContent = Boolean(
@@ -147,7 +153,7 @@ export const useStartupGuidance = (ready: boolean, blocked: boolean, recovering:
         useSettings.getState().apiKey ||
         useChatStore.getState().sessions.length
       )
-      const guidance = planStartupGuidance(hasContent)
+      const guidance = planStartupGuidance(hasContent, recoveryAtStartup.current)
       if (recoveryAtStartup.current && guidance.intro) {
         logEvent('app', 'onboarding.intro-deferred-for-history', { feature: guidance.intro })
       }
@@ -160,7 +166,7 @@ export const useStartupGuidance = (ready: boolean, blocked: boolean, recovering:
   }, [launch, ready, recovering])
 
   const present = useCallback(() => {
-    if (!launch || launch.open) {
+    if (!launch || launch.open || (recoveryAtStartup.current && !launch.onboarding)) {
       return
     }
     if (!launch.onboarding && launch.intro && hasHandledIntro(launch.intro)) {

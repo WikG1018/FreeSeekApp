@@ -1,16 +1,11 @@
 import type { VoiceSegment } from './roleMarkers.js'
+import { hasSpokenWords, speakableText } from './speechText.js'
 
-const MAX_LIVE_PART = 220
-
-const speakableText = (text: string) => text
-  .replace(/!?\[([^\]\n]+)\]\([^\n)]*\)/g, '$1')
-  .replace(/^ {0,3}(?:#{1,6} +|> *|[*+-] +)/gm, '')
-  .replace(/\*\*|__|~~/g, '')
-  .trim()
+export const MAX_LIVE_PART = 220
 
 /** English periods with a following digit or letter can still be part of a number or URL. */
 const sentenceEnd = (text: string, start: number) => {
-  for (let i = start; i < text.length; i += 1) {
+  for (let i = start; i < Math.min(text.length, start + MAX_LIVE_PART); i += 1) {
     const char = text[i]
     if (/[。！？!?\n]/.test(char) || (char === '.' && /[\s”’"'）)]/.test(text[i + 1] ?? ''))) {
       let end = i + 1
@@ -49,7 +44,7 @@ export const readyRoleSpeech = (
         break
       }
       const spoken = speakableText(text.slice(start, end))
-      if (/[\p{L}\p{N}]/u.test(spoken)) {
+      if (hasSpokenWords(spoken)) {
         ready.push({ text: spoken, roleId, tone, span: { start: span.start + start, closed: true } })
       }
       start = end

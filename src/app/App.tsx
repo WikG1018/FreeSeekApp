@@ -1,5 +1,7 @@
 import { ContextSummaryDialog } from '../components/messages/ContextSummaryDialog.js'
 import { bindAutomaticSync } from '../services/sync/automatic.js'
+import { useStorageHeadroom, watchStorageHeadroom } from '../services/storageHeadroom.js'
+import { useHistoryMigration } from '../services/chat/historyMigration.js'
 import { ImageViewer } from '../components/messages/ImageViewer.js'
 import { useImageViewer } from '../components/messages/imageViewerState.js'
 import { AuthorNote } from '../components/onboarding/AuthorNote.js'
@@ -78,6 +80,7 @@ import { bindEdgeFeedback } from './edgeFeedback.js'
 import { ChatSaveNotice } from './ChatSaveNotice.js'
 import {
   HistoryRestoreProgress,
+  HistoryMigrationProgress,
   HistoryStartupState,
   HistoryVaultOutcome,
   type HistoryVaultResult,
@@ -105,6 +108,7 @@ export const App = () => {
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const siderListPosition = useRef<SiderListPosition | null>(null)
   const ready = useChatStore((state) => state.ready)
+  const startupHistoryCheck = useChatStore((state) => state.startupHistoryCheck)
   useEffect(() => {
     if (!ready || !workspaceDeviceFiles()) {
       return
@@ -139,6 +143,9 @@ export const App = () => {
   const restoringVault = useHistoryVault((state) => state.phase === 'restoring')
   const canUseVault = historyVaultAvailable()
   const saveError = useChatStore((state) => Object.keys(state.sessionSaveErrors).length > 0)
+  const lowStorage = useStorageHeadroom(({ sample }) => !!sample && sample.storageFreeBytes < sample.reserveBytes)
+  const migration = useHistoryMigration()
+  const storageBusy = !ready && (migration.phase === 'copying' || migration.awaitingRestore || restoringVault)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const loadedChatId = useChatStore((state) =>
     state.activeId !== null && Object.hasOwn(state.sessionCache, state.activeId)
@@ -154,7 +161,7 @@ export const App = () => {
   const settingsOpen = useSettingsDialog((state) => state.open)
   const searchOpen = useSearchPanel((state) => state.entry !== null)
   const previewImage = useImageViewer((state) => state.image)
-  useSiderGesture(frameRef, isMobile)
+  useSiderGesture(frameRef, isMobile && !storageBusy)
   const streaming = useChatStore((state) =>
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
@@ -162,6 +169,9 @@ export const App = () => {
   const hasStreaming = useChatStore((state) => Object.keys(state.streaming).length > 0)
   const startupReady =
     ready &&
+    startupHistoryCheck !== 'checking' &&
+    migration.phase !== 'copying' &&
+    !migration.awaitingRestore &&
     (activeId === null || loadedChatId !== null) &&
     !initError &&
     !sessionLoadError &&
@@ -178,11 +188,30 @@ export const App = () => {
     !!vaultResult ||
     unreadableDelete !== null ||
     saveError
-  const guidance = useStartupGuidance(startupReady, startupBlocked || milestone !== null, initError || restoringVault)
+  const historyNeedsAttention =
+    initError ||
+    historyMissing ||
+    restoringVault ||
+    migration.awaitingRestore ||
+    migration.phase === 'legacy' ||
+    migration.phase === 'blocked' ||
+    startupHistoryCheck === 'attention'
+  const guidance = useStartupGuidance(
+    startupReady,
+    startupBlocked || milestone !== null,
+    historyNeedsAttention
+  )
   const { onboarding, intro } = guidance
   const authorNoteAtStartup = intro === 'author-note'
   const authorNoteOpen = authorNoteAtStartup || authorNoteFromDonation
   const idleAfterGuidance = startupReady && !startupBlocked && !guidance.pending
+  const recoveredNotice = useHistoryVault((state) => state.recoveredNotice)
+  useEffect(() => {
+    if (recoveredNotice && idleAfterGuidance && milestone === null) {
+      showToast(recoveredNotice)
+      useHistoryVault.setState({ recoveredNotice: undefined })
+    }
+  }, [recoveredNotice, idleAfterGuidance, milestone])
   useAutomaticScreenTimeMilestones(idleAfterGuidance && activeId === null && !guidance.recoveredOnLaunch)
   useStartupPermissions(idleAfterGuidance && milestone === null, !guidance.recoveredOnLaunch)
   useAppShortcuts(
@@ -226,6 +255,7 @@ export const App = () => {
   // 文件数、存储空间达到上限时，附件上只显示「上传失败」，原因用 toast 说明
   useEffect(() => onUploadNotice(showToast), [])
   useEffect(bindChatPersistence, [])
+  useEffect(watchStorageHeadroom, [])
   useEffect(() => {
     if (ready && !historyMissing && !initError && !restoringVault && !onboarding && !intro) {
       return bindAutomaticSync()
@@ -398,20 +428,33 @@ export const App = () => {
           <StableSider listPosition={siderListPosition} donationOpen={donationOpen} onDonate={openDonation} />
         )}
         <main className={styles.main} aria-hidden={siderOpen || undefined}>
-          {ready && restoringVault ? (
+          {ready && restoringVault && !migration.awaitingRestore ? (
             <section className={styles.historyNotice} aria-label={t('historyRestoreTitle')}>
               <HistoryRestoreProgress compact />
             </section>
-          ) : !restoringVault && saveError ? <ChatSaveNotice /> : null}
+          ) : !restoringVault && saveError ? <ChatSaveNotice /> : (lowStorage || migration.phase === 'legacy') && ready &&
+            !historyMissing && !importingHistory && !initError && !onboarding && !intro ? (
+            <section className={styles.historyNotice} role="status" data-testid="chat-storage-low">
+              <span>{t(migration.phase === 'legacy'
+                ? migration.lowSpace ? 'historyMigrationSpace' : 'historyMigrationDeferred'
+                : 'historyLowStorage')}</span>
+            </section>
+          ) : null}
           <div className={styles.content}>
             {siderCollapsed ? <CollapsedSider /> : null}
             {!ready || (activeId !== null && loadedChatId === null) ? (
               <div className={styles.loadingView}>
-                {isMobile ? <MobileHeader /> : null}
+                {isMobile && !storageBusy ? <MobileHeader /> : null}
                 <div className={styles.loadingState}>
-                  {!ready && (initError || restoringVault) ? (
+                  {!ready && migration.awaitingRestore ? (
+                    <HistoryRestoreProgress startup />
+                  ) : !ready && migration.phase === 'copying' ? (
+                    <HistoryMigrationProgress />
+                  ) : !ready && (initError || restoringVault) ? (
                     <HistoryStartupState
-                      message={historyMissing ? historyMissingMessage(historyRecoveryReason) :
+                      message={migration.phase === 'blocked'
+                        ? migration.lowSpace ? 'historyMigrationBlockedSpace' : 'historyMigrationBlocked'
+                        : historyMissing ? historyMissingMessage(historyRecoveryReason) :
                         historyUpgradeBlocked ? 'historyUpgradeBlocked' : 'historyStartupReadUnavailable'}
                       native={canUseVault} offerRestore={historyRecoveryReason === 'empty-after-known-history'}
                       disabled={importingHistory} allowFresh={historyMayStartFresh}

@@ -82,6 +82,56 @@
   padding-bottom: 3px;
 }
 
+.player {
+  display: flow-root;
+  border-radius: 14px;
+  padding: 0 5px 0 12px;
+  margin: 2px 2px 5px;
+  color: var(--fs-accent-text);
+  background: var(--fs-accent-wash);
+}
+.playerStatus {
+  display: flex;
+  align-items: center;
+}
+.playerStatus strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.875rem;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.currentLine,
+.empty {
+  color: var(--fs-secondary-text);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.currentLine {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: -3px 8px 10px 0;
+}
+.clear {
+  flex: none;
+  min-height: 40px;
+  padding: 0 5px;
+  border: none;
+  background: none;
+  color: var(--fs-accent-text);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.empty {
+  padding: 11px 9px;
+}
+
 .row + .row {
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
@@ -207,209 +257,6 @@
   margin-inline-start: auto;
   font-size: 12px;
   text-align: end;
-}
-
-.editor {
-  --modal-header-gap: 14px;
-  --modal-footer-gap: 12px;
-}
-
-@media (min-width: 768px) {
-  .editor {
-    width: 440px;
-  }
-}
-
-.editorHeading {
-  margin: 0;
-  font-size: 1.125rem;
-  line-height: 1.4;
-  font-weight: 650;
-  outline: none;
-}
-
-.form,
-.roleDetails {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
-
-.form {
-  padding: 2px 2px 4px;
-}
-
-.field,
-.voiceEditor {
-  display: grid;
-  gap: 7px;
-  min-width: 0;
-}
-
-.voiceEditor > button {
-  justify-self: start;
-}
-
-.fieldLabel {
-  margin: 0;
-  color: var(--dsw-alias-label-primary);
-  font-size: 0.875rem;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.input,
-.textarea,
-.aliasInput {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 9px 11px;
-  border: 1px solid var(--fs-line);
-  border-radius: 11px;
-  background: var(--fs-settings-canvas);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 1rem;
-  line-height: 1.45;
-}
-
-.input,
-.aliasInput {
-  min-height: 44px;
-}
-
-.input:focus,
-.textarea:focus,
-.aliasInput:focus {
-  outline: 1px solid var(--fs-focus);
-  border-color: var(--fs-focus);
-}
-
-.textarea {
-  min-height: 76px;
-  resize: vertical;
-}
-
-.voiceRows {
-  border: 1px solid var(--fs-line);
-  border-radius: 13px;
-  background: var(--fs-settings-surface);
-  overflow: hidden;
-}
-
-.form .voiceRows [data-setting-row],
-.roleDetails > [data-setting-row] {
-  min-height: 46px;
-}
-
-.voiceRows [data-setting-row] + [data-setting-row] {
-  border-top: 1px solid var(--fs-line);
-}
-
-.roleDetails > [data-setting-row] {
-  padding-inline: 0;
-}
-
-.form > section[data-setting-row] {
-  border-top: 1px solid var(--fs-line);
-}
-
-.form > section[data-setting-row] > h3 > button {
-  padding-inline: 0;
-}
-
-.aliasRow {
-  display: flex;
-  flex-wrap: wrap;
-  margin: -6px 0 0 -6px;
-}
-
-.alias {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  min-height: 40px;
-  margin: 6px 0 0 6px;
-  padding: 4px 9px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--fs-accent-wash);
-  color: var(--fs-accent-text);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.alias > span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.alias > svg {
-  flex: none;
-  width: 13px;
-  margin-left: 4px;
-}
-
-.hint,
-.error {
-  margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.hint {
-  color: var(--fs-secondary-text);
-}
-
-.error {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-.voiceActions,
-.editorActions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.voiceAction,
-.editorAction {
-  min-width: 0;
-  height: auto;
-  padding: 7px 10px;
-  white-space: normal;
-  line-height: 1.35;
-}
-
-.voiceAction {
-  min-height: 42px;
-  color: var(--fs-accent-text);
-}
-
-.voiceAction > svg {
-  flex: none;
-  margin-right: 5px;
-}
-
-.editorAction {
-  min-height: 44px;
-}
-
-.auditionRow,
-.editorFooter {
-  display: grid;
-  gap: 7px;
-}
-
-.auditionRow > button {
-  justify-self: start;
-}
-
-.editorFooter {
-  width: 100%;
 }
 
 @media (max-width: 360px) {

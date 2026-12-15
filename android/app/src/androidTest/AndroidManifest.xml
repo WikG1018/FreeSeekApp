@@ -8,5 +8,13 @@
                 <data android:mimeType="application/vnd.android.package-archive" />
             </intent-filter>
         </activity>
+        <!-- This launcher belongs to the instrumentation APK. Never included in the client. -->
+        <activity android:name="app.freeseek.chat.PhoneFixtureActivity" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="示例书店">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

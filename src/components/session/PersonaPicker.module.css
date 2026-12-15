@@ -1,0 +1,218 @@
+.trigger,
+.current {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 9px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 13px;
+  border: 1px solid var(--fs-line);
+  border-radius: 999px;
+  background: var(--fs-settings-surface);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color var(--fs-duration-fast) var(--fs-ease-out),
+    background-color var(--fs-duration-fast) var(--fs-ease-out), transform 150ms var(--fs-ease-out);
+}
+
+.trigger {
+  max-width: min(100%, 310px);
+  padding-inline-start: 16px;
+}
+
+.current {
+  width: 100%;
+  justify-content: space-between;
+  border-radius: 14px;
+  padding: 10px 13px;
+}
+
+.current > span:first-child {
+  flex-shrink: 0;
+  max-width: 46%;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.current + section,
+.busy + section {
+  margin-top: 0;
+}
+.busy {
+  margin: -8px 4px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fs-secondary-text);
+}
+
+.value {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  line-height: 1.45;
+}
+.current .value {
+  margin-left: auto;
+  font-size: 0.875rem;
+}
+.value > span:last-child {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.value > span:not(:last-child) {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+
+.trigger > svg,
+.current > svg {
+  flex: none;
+  color: var(--fs-secondary-text);
+  transition: transform 175ms var(--fs-ease-out);
+}
+
+.trigger[aria-expanded=true],
+.current[aria-expanded=true] {
+  border-color: var(--fs-accent-line);
+  background: var(--fs-accent-wash);
+}
+.trigger[aria-expanded=true] > svg,
+.current[aria-expanded=true] > svg {
+  transform: rotate(180deg);
+  color: var(--fs-accent-text);
+}
+.current:disabled,
+.trigger:disabled {
+  opacity: 0.58;
+}
+
+.scope {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  position: relative;
+  background: var(--fs-settings-canvas);
+  border-radius: 12px;
+  margin: 2px 3px 5px;
+  padding: 3px;
+}
+.scope::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc(50% - 3px);
+  background: var(--fs-settings-surface);
+  border-radius: 9px;
+  box-shadow: 0 1px 3px rgba(20, 30, 50, .12);
+}
+.scope[data-once=true]::before {
+  transform: translateX(100%);
+}
+.scope button {
+  position: relative;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--fs-secondary-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  padding: 4px;
+  min-height: 36px;
+}
+.scope button[aria-pressed=true] {
+  font-weight: 600;
+  color: var(--fs-accent-text);
+}
+.scope button:focus-visible {
+  outline: 2px solid var(--fs-focus);
+}
+.scope + [role=listbox] [role=option] {
+  padding-block: 6px;
+}
+.caption {
+  color: var(--fs-secondary-text);
+  padding: 4px 11px 5px;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
+.caption[role=alert] {
+  color: var(--dsw-alias-state-error-primary);
+}
+.caption + [role=listbox] [role=option] {
+  padding-block: 4px;
+}
+.name {
+  line-height: 18px;
+  font-weight: 550;
+}
+.name small {
+  display: inline-block;
+  margin-inline-start: 6px;
+  font-size: 0.75rem;
+  color: var(--fs-accent-text);
+  font-weight: 450;
+}
+
+.manage {
+  display: flex;
+  border-top: 1px solid var(--fs-line);
+  flex: none;
+  margin: 3px 3px 0;
+  padding-top: 2px;
+}
+.manage button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  gap: 6px;
+  min-height: 42px;
+  color: var(--fs-accent-text);
+  background: none;
+  border: 0;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.manage svg {
+  flex: none;
+}
+.trigger:focus-visible,
+.current:focus-visible,
+.manage button:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .trigger:hover,
+  .current:hover,
+  .manage button:hover {
+    background-color: var(--fs-accent-wash);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .scope::before {
+    transition: transform 170ms var(--fs-ease-out);
+  }
+  .trigger:active {
+    transform: scale(.97);
+  }
+  .value {
+    animation: appear 170ms var(--fs-ease-out);
+  }
+  @keyframes appear {
+    from { opacity: .45; transform: translateY(2px); }
+  }
+}

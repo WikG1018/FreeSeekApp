@@ -1,15 +1,40 @@
-.summary {
+.summary,
+.answers,
+.files {
   display: grid;
   gap: 10px;
-  padding: 13px 15px;
   color: var(--fs-secondary-text);
   font-size: 13px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
-.intro {
+.summary {
+  gap: 14px;
+  padding: 16px 15px;
+}
+
+.intro,
+.missing {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+}
+
+.symbol {
+  flex: none;
   display: grid;
-  gap: 3px;
+  place-items: center;
+  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  background: var(--fs-accent-wash);
+  color: var(--fs-accent-text);
+}
+
+.symbol svg {
+  width: 22px;
+  height: 22px;
 }
 
 .status,
@@ -21,29 +46,137 @@
 
 .status {
   color: var(--dsw-alias-label-primary);
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.5;
+  margin-bottom: 2px;
 }
 
 .metrics {
   display: grid;
-  gap: 4px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 0;
   margin: 0;
+  padding-top: 13px;
+  border-top: 1px solid var(--fs-line);
 }
 
 .metric {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.metric:first-child:nth-last-child(3),
+.metric:only-child {
+  grid-column: 1 / -1;
+  flex-direction: row;
   align-items: baseline;
-  gap: 12px;
+  gap: 8px;
+}
+
+.metric:last-child:not(:only-child) {
+  padding-left: 14px;
+  border-left: 1px solid var(--fs-line);
 }
 
 .metric dd {
-  margin: 0;
+  margin: 2px 0 0;
   color: var(--dsw-alias-label-primary);
+  font-size: 17px;
   font-variant-numeric: tabular-nums;
   font-weight: 550;
+  line-height: 1.4;
+}
+
+.missing {
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 11px;
+  background: var(--fs-accent-wash);
+  border-radius: 11px;
+}
+
+.missing > span {
+  display: flex;
+  flex: none;
+  margin-top: 3px;
+  color: var(--fs-accent-text);
+}
+
+.missing strong {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.help {
+  margin-top: 18px;
+}
+
+.device {
+  margin: 0 5px;
+  color: var(--fs-secondary-text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.files {
+  padding: 12px 15px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.files input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid var(--fs-line);
+  border-radius: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--fs-settings-surface);
+  font: inherit;
+  font-size: 14px;
+}
+
+.files ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.files li {
+  display: grid;
+  padding-block: 8px;
+  border-top: 1px solid var(--fs-line);
+}
+
+.files li span {
+  font-size: 14px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.files small {
+  font-size: 12px;
+}
+
+.files button {
+  min-height: 44px;
+  background: transparent;
+  color: var(--fs-accent-text);
+  font: inherit;
+  font-size: 14px;
+  border: 0;
+  cursor: pointer;
+}
+
+.files :focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: 1px;
 }
 
 .error,

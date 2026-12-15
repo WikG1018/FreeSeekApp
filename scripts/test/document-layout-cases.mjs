@@ -197,6 +197,64 @@ const sourceReply = async (page, text) => {
 }
 
 export const runDocumentLayoutCases = async (run) => {
+  await run('usage chart yields vertical edge pulls while preserving horizontal date selection', async page => {
+    await page.setViewportSize({ width: 360, height: 720 })
+    await page.evaluate(async () => {
+      const a = window.__audit
+      await a.seed(Array.from({ length: 6 }, (_, index) => a.fixtures.session({
+        title: '会话 ' + index,
+        messages: [a.fixtures.assistant('reply', '计费', {
+          usage: { input_tokens: 42, output_tokens: 81, cache_read_input_tokens: 8, cache_creation_input_tokens: 0 },
+        })],
+      })))
+      a.settingsDialog.openSettings('usage')
+    })
+    const chart = page.locator('[data-settings-page="usage"] input[type="range"]')
+    await chart.waitFor()
+    const scroll = page.getByTestId('settings-scroll')
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="settings-scroll"]')
+      return el.scrollHeight > el.clientHeight && el.getBoundingClientRect().left < 1
+    })
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+    const drag = async (x, y) => {
+      const box = await chart.boundingBox()
+      for (let i = 0; i <= 6; i++) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: i ? 'touchMove' : 'touchStart',
+          touchPoints: [{ x: box.x + box.width / 2 + i * x, y: box.y + box.height / 2 + i * y }],
+        })
+      }
+    }
+    const release = async () => {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await page.waitForFunction(() => !document.querySelector('[data-edge-motion]'))
+    }
+    for (const edge of ['top', 'bottom']) {
+      const date = await chart.inputValue()
+      await scroll.evaluate((s, bottom) => { s.scrollTop = bottom ? s.scrollHeight : 0 }, edge === 'bottom')
+      await drag(0, edge === 'top' ? 10 : -10)
+      await page.waitForFunction(end => document.querySelector('[data-testid="settings-scroll"]')?.dataset.edgeEnd === end, edge)
+      assert.ok(await scroll.evaluate(el => el.getBoundingClientRect().height > el.offsetHeight * 1.01))
+      await release()
+      assert.equal(await chart.inputValue(), date)
+    }
+    const before = await chart.inputValue()
+    await drag(-12, 0)
+    assert.equal(await scroll.getAttribute('data-edge-motion'), null)
+    await release()
+    assert.notEqual(await chart.inputValue(), before)
+    const box = await chart.boundingBox()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart',
+      touchPoints: [{ x: box.x + box.width - 4, y: box.y + box.height / 2 }] })
+    await release()
+    await page.waitForFunction(() => document.querySelector('[data-edge-pan-y]')?.value === '13')
+    await chart.press('ArrowLeft')
+    assert.equal(await chart.inputValue(), '12')
+    await cdp.detach()
+  })
+
   await run('expanding an earlier reply keeps its usage above the dock without jumping to the last turn', async (page) => {
     await page.setViewportSize({ width: 390, height: 786 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -829,7 +887,52 @@ export const runDocumentLayoutCases = async (run) => {
           }),
         ])
       })
-      // 会话正文已按需求移除边缘回弹，这里改用设置页验证同一套回弹机制。
+      const chat = page.getByTestId('message-scroll')
+      await chat.waitFor()
+      const chatStretch = await chat.evaluate(async (node) => {
+        const frame = () => new Promise((done) => requestAnimationFrame(done))
+        const composer = document.querySelector('[data-testid="chat-composer"]')
+        const header = document.querySelector('[data-testid="chat-header"]')
+        const read = () => [
+          node.scrollTop, node.scrollHeight, node.clientHeight,
+          composer?.getBoundingClientRect().top, header?.getBoundingClientRect().top,
+        ]
+        const emit = (type, y) => {
+          const event = new Event(type, { bubbles: true, cancelable: true })
+          Object.defineProperty(event, 'touches', {
+            value: y ? [{ identifier: 19, clientX: 140, clientY: y }] : [],
+          })
+          node.dispatchEvent(event)
+        }
+        node.scrollTop = node.scrollHeight
+        await frame()
+        const baseline = read()
+        emit('touchstart', 420)
+        emit('touchmove', 300)
+        await frame()
+        const rect = node.getBoundingClientRect()
+        const active = read()
+        const edge = node.dataset.edgeEnd
+        emit('touchend')
+        await frame()
+        const before = node.getBoundingClientRect().height
+        emit('touchstart', 300)
+        await frame()
+        const caught = node.getBoundingClientRect().height
+        emit('touchmove', 326)
+        await frame()
+        const reversed = node.getBoundingClientRect().height
+        emit('touchcancel')
+        await frame()
+        return { baseline, active, edge, height: rect.height, before, caught, reversed, end: read() }
+      })
+      assert.equal(chatStretch.edge, 'bottom')
+      assert.ok(chatStretch.height > chatStretch.baseline[2] + 12)
+      assert.deepEqual(chatStretch.active, chatStretch.baseline)
+      assert.deepEqual(chatStretch.end, chatStretch.baseline)
+      assert.ok(Math.abs(chatStretch.before - chatStretch.caught) < 0.5)
+      assert.ok(chatStretch.reversed < chatStretch.caught)
+      assert.equal(await chat.getAttribute('data-edge-motion'), null)
       // 设置页内容可能不足一屏，先插入一块撑高的占位，确保容器可滚动。
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('about'))
       await page.evaluate(() => {
@@ -872,17 +975,23 @@ export const runDocumentLayoutCases = async (run) => {
         )
       await scroll.waitFor()
       for (const bottom of [false, true]) {
+        const height = await scroll.evaluate((node) => node.scrollHeight)
         await gesture(false, bottom)
         await page.waitForFunction(() => !!document.querySelector('[data-edge-motion="drag"]'))
         const state = await scroll.evaluate((node) => {
           const style = getComputedStyle(node)
           return {
             offset: Number.parseFloat(node.style.getPropertyValue('--fs-edge-shift')),
+            ratio: node.getBoundingClientRect().height / node.offsetHeight,
+            range: node.scrollHeight,
+            edge: node.dataset.edgeEnd,
             shadow: style.boxShadow,
             overscroll: style.overscrollBehaviorY,
           }
         })
-        // 橡皮筋上限约 56px（原 16px 几乎看不出回弹）
+        assert.equal(state.range, height)
+        assert.equal(state.edge, bottom ? 'bottom' : 'top')
+        assert.ok(state.ratio > 1.01 && state.ratio < 1.106)
         assert.ok((bottom ? state.offset < 0 : state.offset > 0) && Math.abs(state.offset) < 60)
         assert.equal(state.shadow, 'none')
         assert.equal(state.overscroll, 'none')
@@ -911,6 +1020,67 @@ export const runDocumentLayoutCases = async (run) => {
       await gesture(true)
     }
   )
+
+  await run('scroll edge stretch handles nested menus, touch flings and wheel input without stealing gestures', async (page) => {
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('home'))
+    const scroll = page.getByTestId('settings-scroll')
+    await scroll.waitFor()
+    const result = await scroll.evaluate(async (outer) => {
+      const frame = () => new Promise((done) => requestAnimationFrame(done))
+      const inner = document.createElement('div')
+      inner.style.cssText = 'height: 220px; overflow: auto;'
+      inner.innerHTML = '<div style="height: 950px">测试文件预览</div>'
+      outer.appendChild(inner)
+      const emit = (type, y, x = 80, count = 1) => {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'touches', {
+          value: y ? Array.from({ length: count }, (_, identifier) =>
+            ({ identifier, clientX: x, clientY: y })) : [],
+        })
+        return inner.firstChild.dispatchEvent(event)
+      }
+      const state = () => [inner.dataset.edgeEnd ?? null, outer.dataset.edgeEnd ?? null]
+      emit('touchstart', 180)
+      emit('touchmove', 235)
+      await frame()
+      const top = state()
+      emit('touchmove', 295, 80, 2)
+      const pinch = state()
+      emit('touchstart', 260)
+      emit('touchmove', 272, 160)
+      await frame()
+      const horizontal = state()
+      emit('touchend')
+      inner.scrollTop = 665
+      emit('touchstart', 310)
+      const native = emit('touchmove', 250)
+      emit('touchend')
+      const inside = state()
+      // The last few pixels of a native fling arrive after touchend.
+      inner.scrollTop = 730
+      inner.dispatchEvent(new Event('scroll'))
+      await frame()
+      await frame()
+      const fling = state()
+      emit('touchstart', 250)
+      emit('touchcancel')
+      inner.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100, ctrlKey: true }))
+      await frame()
+      const zoom = state()
+      inner.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }))
+      await frame()
+      await frame()
+      return { top, pinch, horizontal, native, inside, fling, zoom, wheel: state() }
+    })
+    assert.equal(result.native, true)
+    assert.deepEqual(result.top, ['top', null])
+    for (const name of ['pinch', 'horizontal', 'inside', 'zoom']) {
+      assert.deepEqual(result[name], [null, null], name)
+    }
+    assert.deepEqual(result.fling, ['bottom', null])
+    assert.deepEqual(result.wheel, ['bottom', null])
+    await page.waitForFunction(() => !document.querySelector('[data-edge-motion]'))
+  })
 
   await run(
     'offline document viewers retain PDF and PPT geometry and styled XLSX cells',

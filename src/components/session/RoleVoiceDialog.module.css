@@ -1,0 +1,598 @@
+.editor {
+  --modal-header-gap: 14px;
+  --modal-footer-gap: 12px;
+  --editor-radius: 14px;
+  --editor-padding: 13px;
+}
+
+@media (min-width: 768px) {
+  .editor {
+    width: 460px;
+    padding: 23px 24px;
+  }
+}
+
+.title,
+.footer {
+  min-width: 0;
+  width: 100%;
+}
+
+.heading,
+.service,
+.identity,
+.fieldHeader,
+.tools,
+.link,
+.actions,
+.trialNote,
+.play,
+.trackTitle,
+.stepper,
+.another,
+.alias {
+  display: flex;
+  align-items: center;
+}
+
+.heading,
+.fieldHeader,
+.trialNote {
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.heading h2 {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.45;
+  font-weight: 650;
+  outline: none;
+}
+
+.service {
+  gap: 6px;
+  max-width: 54%;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  font-weight: 450;
+  color: var(--fs-secondary-text);
+  overflow-wrap: anywhere;
+}
+
+.service img {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  object-fit: contain;
+}
+
+[data-ds-dark-theme] .service img[data-mimo] {
+  filter: invert(1);
+}
+
+/* Leave the footer in reach when a large font and keyboard shrink the sheet. */
+[data-form-compact]:not([data-ime-compact]) > .editor[role=dialog] {
+  overflow: hidden;
+}
+
+[data-form-compact]:not([data-ime-compact]) > .editor[role=dialog] > [data-scroll-edge] {
+  flex-shrink: 1;
+  overflow-y: auto;
+}
+
+[data-form-compact] > .editor[role=dialog] textarea {
+  max-height: 94px;
+}
+
+.editor [data-scroll-edge] {
+  scroll-padding-block: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fs-field-line) transparent;
+}
+
+.form {
+  min-width: 0;
+  padding: 2px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.identity {
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--editor-padding);
+  cursor: text;
+}
+
+.name,
+.form textarea,
+.aliasField {
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--editor-radius);
+  color: var(--dsw-alias-label-primary);
+  background: var(--fs-settings-canvas);
+  transition: border-color var(--fs-duration-fast) var(--fs-ease-out);
+}
+
+.name svg {
+  flex: none;
+  color: var(--fs-secondary-text);
+}
+
+.form input,
+.form textarea {
+  font: inherit;
+  color: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  width: 100%;
+  min-width: 0;
+  caret-color: var(--fs-accent-text);
+}
+
+.form input {
+  background: transparent;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  outline: none;
+}
+
+.form .name input {
+  font-size: 1rem;
+  font-weight: 550;
+  height: 44px;
+  text-overflow: ellipsis;
+}
+
+.form input::placeholder,
+.form textarea::placeholder {
+  color: var(--fs-secondary-text);
+  font-size: 0.875rem;
+  font-weight: 400;
+  opacity: 1;
+}
+
+.name:focus-within,
+.form textarea:focus,
+.aliasField:focus-within {
+  border-color: var(--fs-focus);
+  outline: none;
+}
+
+.name:focus-within svg {
+  color: var(--fs-accent-text);
+}
+
+.identity > button {
+  min-height: 46px;
+  padding: 8px 12px;
+  max-width: 46%;
+  border-radius: var(--editor-radius);
+  font-size: 0.875rem;
+  background: var(--fs-settings-canvas);
+  border: none;
+}
+
+.identity > button > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.identity > button[aria-expanded=true] {
+  color: var(--fs-accent-text);
+  background: var(--fs-accent-wash);
+}
+
+.voiceLayout {
+  display: flow-root;
+}
+
+.settings [data-setting-row] {
+  min-height: 48px;
+  padding: 10px 3px;
+  border-radius: 8px;
+}
+
+.settings [data-setting-row] + [data-setting-row],
+.description,
+.form > section[data-setting-row] {
+  border-top: 1px solid var(--fs-line);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.settings [data-setting-row] > span:nth-child(2) {
+  font-size: 0.875rem;
+  max-width: 60%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.settings [data-setting-row] > span small {
+  font-size: 0.8125rem;
+}
+
+.description {
+  padding-top: 2px;
+}
+
+.fieldHeader {
+  min-height: 45px;
+  padding-left: 3px;
+  gap: 0 6px;
+  flex-wrap: wrap;
+}
+
+.fieldHeader label,
+.details > label {
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  font-weight: 450;
+}
+
+.tools {
+  gap: 10px;
+  margin-left: auto;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.form button:disabled {
+  cursor: default;
+}
+
+.link,
+.play,
+.stepper button,
+.another,
+.alias {
+  padding: 0;
+  font: inherit;
+  border: none;
+  background: transparent;
+  color: var(--fs-accent-text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--fs-duration-fast) var(--fs-ease-out),
+    opacity var(--fs-duration-fast) var(--fs-ease-out);
+}
+
+.link:focus-visible,
+.alias:focus-visible,
+.audition button:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: -2px;
+}
+
+.link,
+.another {
+  min-height: 42px;
+  padding-inline: 3px;
+  border-radius: 8px;
+  justify-content: center;
+  gap: 5px;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.link:disabled,
+.audition button:disabled {
+  opacity: 0.52;
+}
+
+.link svg,
+.another svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.form textarea {
+  display: block;
+  padding: 10px var(--editor-padding);
+  resize: vertical;
+  min-height: 62px;
+  max-height: min(200px, 30vh);
+  scrollbar-width: thin;
+}
+
+.form textarea[aria-invalid=true] {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .form textarea {
+    resize: none;
+  }
+  .description textarea {
+    scroll-margin-bottom: clamp(0px, calc(var(--fs-viewport-height) / var(--fs-overlay-scale) - 400px), 76px);
+  }
+}
+
+.note,
+.error,
+.trialNote {
+  margin: 6px 2px 0;
+  color: var(--fs-secondary-text);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.auditionArea {
+  margin-top: 12px;
+}
+
+.audition {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0 4px;
+  padding: 4px 5px;
+  background: var(--fs-accent-wash);
+  border-radius: 16px;
+}
+
+.play {
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 10px;
+  padding: 7px;
+  min-height: 58px;
+  text-align: start;
+  border-radius: 12px;
+}
+
+.playIcon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: 38px;
+  width: 38px;
+  background: var(--dsw-alias-button-primary-fill);
+  border-radius: 50%;
+  color: var(--dsw-alias-label-primary-foreground);
+  transition: transform var(--fs-duration-quick) var(--fs-ease-out);
+}
+
+.play:active:enabled .playIcon {
+  transform: scale(0.91);
+}
+
+.track {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.trackTitle {
+  gap: 6px;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.trackTitle svg {
+  flex: none;
+}
+
+.trackTitle strong {
+  font-weight: 600;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.trackName,
+.track small {
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--fs-secondary-text);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.trackName {
+  color: var(--fs-accent-text);
+  flex: 1 5 auto;
+}
+
+.stepper {
+  flex: none;
+}
+
+.stepper button {
+  display: grid;
+  height: 44px;
+  width: 40px;
+  place-items: center;
+  border-radius: 12px;
+}
+
+.stepper svg {
+  width: 16px;
+  height: 16px;
+}
+
+.another {
+  padding-inline: 9px;
+  max-width: 43%;
+}
+
+.trialNote {
+  margin-top: 0;
+  gap: 0 6px;
+  flex-wrap: wrap;
+}
+
+.trialNote > span {
+  flex: 1 1 45%;
+}
+
+.trialNote button:last-child {
+  margin-inline-start: auto;
+}
+
+.form > section[data-setting-row] {
+  margin-top: 14px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.editor .form > section[data-setting-row] > h3 > button {
+  min-height: 48px;
+  font-size: 0.9375rem;
+  padding: 6px 4px 4px 3px;
+}
+.form > section[data-setting-row] > h3 > button > span:first-child {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.form > section[data-setting-row] > h3 > button small {
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.editor .form > section[data-setting-row] fieldset {
+  border: 0;
+  background: transparent;
+}
+.editor .form > section[data-setting-row] fieldset > .details {
+  padding: 4px 0 8px;
+}
+
+.details > label {
+  display: block;
+  margin: 10px 3px 6px;
+  font-size: 0.875rem;
+  font-weight: 550;
+}
+.details > label:first-child {
+  margin-top: 0;
+}
+
+.aliasField {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+}
+
+.form .aliasField input {
+  flex: 1 1 100px;
+  height: 36px;
+  padding-inline: 4px;
+}
+
+.alias {
+  border-radius: 999px;
+  min-height: 36px;
+  background: var(--fs-accent-wash);
+  font-size: 0.875rem;
+  line-height: 1.4;
+  padding: 4px 8px 4px 11px;
+  max-width: 100%;
+  gap: 5px;
+}
+
+.alias > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.alias svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.footer .error {
+  margin: 0 0 8px;
+}
+
+.actions {
+  gap: 10px;
+}
+.actions button {
+  flex: 1;
+  min-width: 0;
+  min-height: 46px;
+  height: auto;
+  white-space: normal;
+  padding: 7px 10px;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+
+@media (hover: hover) {
+  .link:hover:enabled,
+  .identity > button:hover:enabled {
+    background-color: var(--fs-accent-wash);
+  }
+  .audition button:hover:enabled,
+  .alias:hover:enabled {
+    background-color: var(--fs-accent-line);
+  }
+}
+
+@media (max-width: 359px) {
+  .editor {
+    --editor-padding: 10px;
+  }
+  .play {
+    gap: 7px;
+  }
+  .playIcon {
+    width: 34px;
+    height: 34px;
+  }
+  .stepper button {
+    width: 36px;
+  }
+  .another {
+    padding-inline: 5px;
+  }
+  .another svg {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .description,
+  .error,
+  .trialNote {
+    animation: reveal var(--fs-duration-base) var(--fs-ease-out);
+  }
+
+  @keyframes reveal {
+    from { opacity: 0.25; transform: translateY(-3px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .playIcon,
+  .form button {
+    transition: none;
+  }
+}

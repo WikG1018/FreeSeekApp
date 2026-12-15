@@ -696,7 +696,10 @@ export const runTaskModeCases = async (run) => {
         'create_document',
         'create_markdown',
         'create_data_file',
+        'load_task_tools',
       ])
+      assert.equal(result.requests[0].tools.find(t => t.name === 'create_3d_model').defer_loading, true)
+      assert.equal(result.requests[0].tools.find(t => t.name === 'update_task_plan').defer_loading, undefined)
       assert.equal(result.requests[0].safety_check, undefined)
       assert.equal(result.requests[0].title, undefined)
       assert.doesNotMatch(

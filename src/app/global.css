@@ -315,11 +315,38 @@ body.change-theme *::after {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-[data-scroll-edge][data-edge-motion] > [data-scroll-edge-content] {
-  transform: translateY(var(--fs-edge-shift, 0px));
+/* Stretch the viewport, not its document. Long lists keep their scroll range.
+   Avoid invalidating every message when the two animation values change. */
+@property --fs-edge-scale {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
 }
-/* 松手回弹由 edgeFeedback.ts 逐帧驱动弹簧，这里不再用固定时长过渡：
-   固定 220ms 缓动会让「轻放」和「甩动」看起来一样，缺少惯性。 */
-:root [data-scroll-edge] {
+@property --fs-edge-shift {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+:root [data-scroll-edge],
+:root [data-edge-motion] {
   overscroll-behavior-y: none;
+}
+[data-edge-motion] {
+  transform-origin: 50% 0%;
+  scale: 1 var(--fs-edge-scale);
+  will-change: transform;
+}
+[data-edge-motion][data-edge-end='bottom'] {
+  transform-origin: 50% 100%;
+}
+[data-edge-motion]:not([data-edge-floating]) {
+  clip-path: inset(0 0 var(--fs-edge-shift) 0);
+}
+[data-edge-motion][data-edge-end='bottom']:not([data-edge-floating]) {
+  clip-path: inset(calc(0px - var(--fs-edge-shift)) 0 0 0);
+}
+@supports not (scale: 1) {
+  [data-edge-motion] {
+    transform: scaleY(var(--fs-edge-scale));
+  }
 }

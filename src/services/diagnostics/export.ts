@@ -144,6 +144,7 @@ export const createDiagnosticBundle = async (): Promise<{ name: string; blob: Bl
   registerLogSecret(settings.apiKey)
   registerLogSecret(settings.thirdPartySearch.apiKey)
   registerLogSecret(settings.roleVoice.custom.apiKey)
+  registerLogSecret(settings.roleVoice.gemini.apiKey)
   const providers = useProviders.getState()
   providers.profiles.forEach((profile) => {
     registerLogSecret(profile.apiKey)
@@ -244,6 +245,10 @@ export const createDiagnosticBundle = async (): Promise<{ name: string; blob: Bl
       showUsage: settings.showUsage,
       roleVoiceEnabled: settings.roleVoice.enabled,
       roleVoiceSource: settings.roleVoice.source,
+      readAloudService: settings.roleVoice.plainSource,
+      geminiSpeechModel: settings.roleVoice.gemini.model,
+      geminiSpeechConnection: settings.roleVoice.gemini.providerId ? 'saved'
+        : settings.roleVoice.gemini.apiKey ? 'separate' : 'none',
       roleVoiceCustomConfigured: Boolean(
         settings.roleVoice.custom.url && settings.roleVoice.custom.apiKey
       ),
@@ -271,7 +276,7 @@ export const createDiagnosticBundle = async (): Promise<{ name: string; blob: Bl
       thirdPartySearch: settings.thirdPartySearchOn,
       independentSearchConfigured: settings.thirdPartySearch.enabled,
       searchKeySource: settings.thirdPartySearch.keySource,
-      voice: settings.ttsVoice,
+      voice: settings.roleVoice.plainSource === 'gemini' ? settings.roleVoice.gemini.voice : settings.ttsVoice,
       locationConfigured: Boolean(settings.location),
     },
     state: {

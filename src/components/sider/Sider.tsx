@@ -321,6 +321,7 @@ export const Sider = ({
           className={styles.list}
           data-testid="sider-list"
           data-scroll-edge=""
+          data-edge-skip={visibleCount < ordered.length ? 'bottom' : undefined}
           onScroll={(event) => {
             const node = event.currentTarget
             if (

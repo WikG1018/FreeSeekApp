@@ -1,0 +1,5 @@
+Android chat storage upgrades can resume after interruptions. FreeSeek checks on-device backups for missing chats.
+Import chats faster and preview attachments before sending. Canceling file selection keeps the keyboard open.
+Use Gemini for read-aloud and character voices. Preview voices and manage personas more easily.
+Agent can read files in parallel and check previews. Opt in to search and scroll in selected apps.
+Faster usage stats and smoother scrolling.

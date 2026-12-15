@@ -2,9 +2,9 @@ import { create } from 'zustand'
 import { localDayKey as dayKey } from '../utils/localDate.js'
 import type { CacheCounts, MessageUsage } from './api/types.js'
 import { addCacheCounts, recordedCache } from './api/providerUsage.js'
-import { visitStoredSessions } from './chat/db.js'
-import type { AssistantMessage, ReplyUsageEntry, Session } from './chat/types.js'
-import { usageEntries } from './chat/usage.js'
+import { readUsageRows } from './chat/db.js'
+import type { AssistantMessage, Session } from './chat/types.js'
+import { usageEntries, type UsageEntry } from './chat/usage.js'
 import { THIRD_PARTY_SEARCH_RATE } from './api/search.js'
 
 // DeepSeek billed model-triggered tools from Nov 1 until Nov 18 at 12:00 Beijing time.
@@ -332,8 +332,6 @@ export const computeMessageUsage = (
   }
 }
 
-type UsageEntry = ReplyUsageEntry & { source?: 'memory' }
-
 const estimateEntry = (message: PricedModel, entry: UsageEntry, pricing: PricingState) => {
   const request = entry.providerId !== undefined || entry.requestedModel !== undefined ? {
     connection: entry.providerId === undefined
@@ -398,44 +396,6 @@ export const summarizeSessionUsage = (session: Session, pricing = usePricing.get
   return total
 }
 
-/** 遍历本地会话聚合用量；按消息时间所在时段计价 */
-export const collectUsage = async (signal?: AbortSignal): Promise<UsageStats> => {
-  const pricing = usePricing.getState()
-  const days = new Map<string, UsageTotals>()
-  const total = emptyTotals()
-  const sessions: SessionUsage[] = []
-  await visitStoredSessions((session) => {
-    const sessionTotals = emptyTotals()
-    visitUsageEntries(session, (message, entry) => {
-      const key = dayKey(entry.createdAt),
-        day = days.get(key) ?? emptyTotals()
-      const { detail, priced } = estimateEntry(message, entry, pricing)
-      const cache = entryCache(message, entry)
-      const memory = entry.source === 'memory'
-      addUsage(day, detail, priced, cache, memory)
-      days.set(key, day)
-      addUsage(total, detail, priced, cache, memory)
-      addUsage(sessionTotals, detail, priced, cache, memory)
-    })
-    if (sessionTotals.requests > 0) {
-      sessions.push({ ...sessionTotals, id: session.id, title: session.title || '' })
-    }
-  }, signal)
-  return {
-    days: [...days.entries()]
-      .map(([date, totals]) => ({ date, ...totals }))
-      .sort((a, b) => (a.date < b.date ? -1 : 1)),
-    total,
-    sessions: sessions.sort(
-      (a, b) =>
-        b.cacheReadTokens +
-        b.cacheMissTokens +
-        b.outputTokens -
-        (a.cacheReadTokens + a.cacheMissTokens + a.outputTokens)
-    ),
-  }
-}
-
 export type ModelUsage = {
   key: string
   providerId: string | null
@@ -443,46 +403,71 @@ export type ModelUsage = {
   days: DayUsage[]
 }
 
-/** Read one request at a time, grouped by the saved connection and that request's model. */
-export const collectModelUsage = async (signal?: AbortSignal): Promise<ModelUsage[]> => {
+type Groups = Map<string, UsageTotals>
+const sortedDays = (days: Groups): DayUsage[] =>
+  [...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, totals]) => ({ date, ...totals }))
+
+// Both views use the same entries and price snapshot. Cache only the original
+// counts, so changing a price or a time zone takes effect on the next read.
+const usageLedger = async (signal?: AbortSignal) => {
   const pricing = usePricing.getState()
-  const groups = new Map<
-    string,
-    { providerId: string | null; model: string | null; days: Map<string, UsageTotals> }
-  >()
-  await visitStoredSessions(
-    (session) =>
-      visitUsageEntries(session, (message, entry) => {
-        const recorded = entry.model ?? null
-        const connection = entry.providerId === undefined ? message.connection?.providerId : entry.providerId
-        const providerId = connection ?? (recorded && pricedModels.includes(recorded) ? 'deepseek' : null)
-        const model =
-          providerId === 'deepseek' && recorded && flashAliases.includes(recorded)
-            ? 'deepseek-flash'
-            : recorded
-        const key = JSON.stringify([providerId, model])
-        let group = groups.get(key)
-        if (!group) {
-          group = { providerId, model, days: new Map() }
-          groups.set(key, group)
-        }
-        const date = dayKey(entry.createdAt)
-        const day = group.days.get(date) ?? emptyTotals()
-        const { detail, priced } = estimateEntry(message, entry, pricing)
-        addUsage(day, detail, priced, entryCache(message, entry), entry.source === 'memory')
-        group.days.set(date, day)
-      }),
-    signal
-  )
-  return [...groups].map(([key, group]) => ({
-    key,
-    providerId: group.providerId,
-    model: group.model,
-    days: [...group.days.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, totals]) => ({ date, ...totals })),
-  }))
+  const days: Groups = new Map()
+  const total = emptyTotals()
+  const sessions: SessionUsage[] = []
+  const groups = new Map<string, Omit<ModelUsage, 'days'> & { days: Groups }>()
+  const rows = await readUsageRows(signal)
+  for (const session of rows) {
+    signal?.throwIfAborted()
+    if (!session.entries.length) {
+      continue
+    }
+    const sessionTotals = emptyTotals()
+    for (const entry of session.entries) {
+      const request = { model: entry.requestedModel ?? entry.model ?? null }
+      const { detail, priced } = estimateEntry(request, entry, pricing)
+      const cache = entryCache(request, entry)
+      const memory = entry.source === 'memory'
+      const date = dayKey(entry.createdAt)
+      const day = days.get(date) ?? emptyTotals()
+      addUsage(day, detail, priced, cache, memory)
+      days.set(date, day)
+      addUsage(total, detail, priced, cache, memory)
+      addUsage(sessionTotals, detail, priced, cache, memory)
+
+      const recorded = entry.model ?? null
+      const providerId =
+        entry.providerId ?? (recorded && pricedModels.includes(recorded) ? 'deepseek' : null)
+      const model =
+        providerId === 'deepseek' && recorded && flashAliases.includes(recorded)
+          ? 'deepseek-flash'
+          : recorded
+      const key = JSON.stringify([providerId, model])
+      let group = groups.get(key)
+      if (!group) {
+        group = { key, providerId, model, days: new Map() }
+        groups.set(key, group)
+      }
+      const modelDay = group.days.get(date) ?? emptyTotals()
+      addUsage(modelDay, detail, priced, cache, memory)
+      group.days.set(date, modelDay)
+    }
+    sessions.push({ ...sessionTotals, id: session.id, title: session.title || '' })
+  }
+  return {
+    stats: {
+      days: sortedDays(days),
+      total,
+      sessions: sessions.sort((a, b) => usageTokenCount(b) - usageTokenCount(a)),
+    },
+    models: [...groups.values()].map((group) => ({ ...group, days: sortedDays(group.days) })),
+  }
 }
+
+export const collectUsage = async (signal?: AbortSignal): Promise<UsageStats> =>
+  (await usageLedger(signal)).stats
+
+export const collectModelUsage = async (signal?: AbortSignal): Promise<ModelUsage[]> =>
+  (await usageLedger(signal)).models
 
 export const usageTokenCount = (value: UsageTotals) =>
   value.cacheReadTokens + value.cacheMissTokens + value.outputTokens

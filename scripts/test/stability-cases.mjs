@@ -4,6 +4,175 @@ import { resolve } from 'node:path'
 import { unzipSync, strFromU8 } from 'fflate'
 
 export const runStabilityCases = async ({ run, behavior, uploads, maxActive, root }) => {
+  await run('usage overview checks revisions and reuses unchanged conversations across prices and model rankings', async page => {
+    const result = await page.evaluate(async () => {
+      const { db, usage, fixtures: f } = window.__audit
+      const answer = (id, n) => f.assistant(id, '正文不该读第二次', {
+        usage: { input_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 50, output_tokens: n },
+      })
+      const save = (id, n) => db.saveSession(f.session({ id, title: id, messages: [answer('a', n)] }))
+      await save('first', 10)
+      await save('second', 20)
+      const start = await usage.collectUsage()
+      const reads = []
+      for (const method of ['get','getAll','openCursor']) {
+        const old = IDBObjectStore.prototype[method]
+        IDBObjectStore.prototype[method] = function (...args) {
+          if (this.name === 'sessions' || this.name === 'sessionsStaging') reads.push([method, args[0]])
+          return old.apply(this, args)
+        }
+      }
+      await usage.collectModelUsage()
+      usage.setPricing({ ...usage.DEFAULT_PRICING, offPeakOut: 100, peakOut: 100 })
+      const repriced = await usage.collectUsage()
+      const noReads = reads.splice(0)
+      await save('second', 36)
+      reads.length = 0
+      const refreshed = await usage.collectUsage()
+      const updated = reads.splice(0)
+      const session = await db.loadSession('first')
+      await db.recordCompressionProgress(session, {
+        requestId: 'index-charge', createdAt: Date.now(), model: 'deepseek-flash',
+        connection: { providerId: 'deepseek' }, source: 'memory', usage: answer('x', 5).usage,
+      })
+      const charges = await usage.collectUsage()
+      await db.deleteSession('second')
+      const reduced = await usage.collectUsage()
+      await db.addStagingSession(f.session({ id: 'first', title: '替换', messages: [answer('b', 71)] }))
+      await db.commitStaging()
+      const imported = await usage.collectUsage()
+      return {
+        noReads, updated, costs: [start.total.costCny, repriced.total.costCny],
+        outputs: [start, refreshed, charges, reduced, imported].map(s => s.total.outputTokens),
+        memory: charges.total.memoryRequests, titles: imported.sessions.map(s => s.title),
+      }
+    })
+    assert.deepEqual(result.noReads, [])
+    assert.deepEqual(result.updated, [['get', 'second']])
+    assert.ok(result.costs[1] > result.costs[0])
+    assert.deepEqual(result.outputs, [30, 46, 51, 15, 71])
+    assert.equal(result.memory, 1)
+    assert.deepEqual(result.titles, ['替换'])
+  })
+
+  await run('draft attachment previews read originals without sending or changing the draft', async page => {
+    await page.evaluate(async () => {
+      const a = window.__audit
+      a.settings.setApiKey('synthetic-chat-key')
+      const canvas = document.createElement('canvas')
+      canvas.width = 180
+      canvas.height = 120
+      const photo = await new Promise(resolve => canvas.toBlob(resolve))
+      a.drafts.setDraftText(null, '核对完文件再发')
+      a.drafts.addDraftFiles(null, [
+        new File([photo], '风景.png', { type: 'image/png' }),
+        new File(['明天上午九点开会。'], '会议记录.txt', { type: 'text/plain' }),
+        new File(['<p>示例</p>'], '网页.html', { type: 'text/html' }),
+        new File(['<svg/>'], '图标.svg', { type: 'image/svg+xml' }),
+      ], '', { selection: { providerId: 'deepseek', model: 'deepseek-flash' }, deferUpload: true })
+    })
+    const composer = page.getByTestId('composer-input-surface')
+    const photo = composer.getByRole('button', { name: '查看图片 风景.png' })
+    await photo.click()
+    const viewer = page.getByRole('dialog', { name: '风景.png', exact: true })
+    await viewer.waitFor()
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({ state: 'hidden' })
+    await composer.getByRole('button', { name: '会议记录.txt' }).click()
+    const preview = page.getByRole('dialog', { name: '预览 会议记录.txt' })
+    await preview.getByText('明天上午九点开会。', { exact: true }).first().waitFor()
+    await preview.getByRole('button', { name: '返回对话' }).click()
+    await preview.waitFor({ state: 'hidden' })
+    const names = ['网页.html', '图标.svg']
+    for (const name of names) {
+      const download = page.waitForEvent('download')
+      await composer.getByRole('button', { name }).click()
+      assert.equal((await download).suggestedFilename(), name)
+    }
+    assert.equal(page.context().pages().length, 1)
+    await composer.getByRole('button', { name: '删除', exact: true }).first().click()
+    assert.deepEqual(await page.evaluate(() => {
+      const draft = window.__audit.drafts.getDraft(null)
+      return [draft.text, ...draft.attachments.map(item => item.file.name)]
+    }), ['核对完文件再发', '会议记录.txt', ...names])
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.equal(uploads().length, 0)
+  })
+
+  await run('legacy oversized image is resized before the first chat request and reused without changing originals', async page => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const canvas = document.createElement('canvas')
+      canvas.width = 6200
+      canvas.height = 310
+      const large = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'))
+      canvas.width = 64
+      const small = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+      const file = (id, blob) => ({
+        id, serverId: 'file-api-old-' + id, name: id + (blob.type === 'image/jpeg' ? '.jpg' : '.png'),
+        size: blob.size, isImage: true, mimeType: blob.type,
+      })
+      const files = [file('large', large), file('small', small), file('missing', small)]
+      const s = a.fixtures.session({ messages: [
+        a.fixtures.user('q', '原图', { files }), a.fixtures.assistant('a', '收到'),
+      ] })
+      await a.seed([s], [{ id: 'large', blob: large }, { id: 'small', blob: small }])
+      a.settings.setApiKey('synthetic-chat-key')
+      const calls = []
+      const fetch = window.fetch
+      window.fetch = async (url, init) => {
+        if (!String(url).endsWith('/messages')) return fetch(url, init)
+        calls.push(JSON.parse(init.body).messages.flatMap(m =>
+          Array.isArray(m.content) ? m.content.filter(b => b.type === 'image').map(b => b.source.file_id) : []))
+        return a.response()
+      }
+      for (const prompt of ['继续', '再说说']) {
+        a.drafts.setDraftText(s.id, prompt)
+        a.store.sendMessage(s.id)
+        await a.waitIdle()
+      }
+      const original = await a.db.loadFile('large')
+      const bitmap = await createImageBitmap(original)
+      const size = [bitmap.width, bitmap.height]
+      bitmap.close()
+      const stored = a.store.useChatStore.getState().sessionCache[s.id]
+      return { calls, size, checked: stored.messages[0].files.map(f => !!f.imageSizeChecked) }
+    })
+    const expected = ['file-api-new', 'file-api-old-small', 'file-api-old-missing']
+    assert.deepEqual(result, { calls: [expected, expected], size: [6200, 310], checked: [true, true, false] })
+    assert.equal(uploads().length, 1)
+    assert.match(uploads()[0].prefix.toString('latin1'), /filename="large.jpg"/)
+    assert.match(uploads()[0].prefix.toString('latin1'), /Content-Type: image\/jpeg/)
+  })
+
+  await run('source links validate citations, results, page URLs and icons before numbering', async page => {
+    const result = await page.evaluate(() => {
+      const a = window.__audit
+      const invalid = ['file:///not-a-source', 'data:text/plain,demo', 'https://name@example.test/']
+      const valid = 'https://example.test/guide'
+      const entries = [...invalid, valid].map(url => ({
+        type: 'web_search_result', url, title: '来源', site_icon: invalid[1], page_age: null,
+      }))
+      const reply = a.fixtures.assistant('answer', '正文', { blocks: [
+        { type: 'server_tool_use', id: 't1', kind: 'search', input: { action: 'search', queries: ['问题'] } },
+        { type: 'web_search_tool_result', tool_use_id: 't1', content: entries },
+        { type: 'server_tool_use', id: 't2', kind: 'deep_search', input: { action: 'open_page', url: invalid[0] } },
+        { type: 'text', text: '正文', citations: entries },
+      ] })
+      const view = a.chatView.buildReplyView(reply, true)
+      return {
+        urls: view.sources.map(s => [s.url, s.siteIcon]), search: view.searchResults.length,
+        numbers: view.steps[0].results.map(s => s.index), page: view.steps[1].pages[0].url,
+        body: view.answer.markdown, originalUrls: entries.map(e => e.url),
+      }
+    })
+    assert.deepEqual(result, {
+      urls: [['https://example.test/guide', null]], search: 1, numbers: [1], page: '',
+      body: '正文[citation:1]',
+      originalUrls: ['file:///not-a-source', 'data:text/plain,demo', 'https://name@example.test/', 'https://example.test/guide'],
+    })
+  })
+
   const startPartialReply = async (page, id) => {
     await page.evaluate(async (id) => {
       const a = window.__audit
@@ -376,6 +545,246 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
       }
     )
   }
+
+  await run('Android migration rechecks sealed rows after a low-space fallback and uses a confirmed commit', async page => {
+    const note = page.getByRole('dialog', { name: '作者寄语', exact: true })
+    await page.evaluate(async () => {
+      const { seed, fixtures } = window.__audit
+      await seed(Array.from({ length: 30 }, (_, i) => fixtures.session({
+        id: 'row-' + String(i).padStart(2, '0'), title: '例子 ' + i,
+        messages: [fixtures.user('q', '原来的文字')],
+      })))
+      localStorage.setItem('freeseek:notice-version', '1')
+      localStorage.removeItem('freeseek:author-note-seen')
+      localStorage.setItem('upgrade-fixture', 'pause')
+    })
+    await page.reload()
+    await page.locator('#fs-startup').waitFor({ state: 'hidden' })
+    await page.getByTestId('chat-storage-low').filter({ hasText: '手机空间不足' }).waitFor()
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    assert.equal(await note.count(), 0)
+    assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:author-note-seen')), null)
+    await page.evaluate(async () => {
+      const { db } = window.__audit
+      const chat = await db.loadSession('row-00')
+      chat.messages[0].content = '修改的文字'
+      await db.saveSession(chat)
+      await db.deleteSession('row-01')
+      localStorage.setItem('upgrade-fixture', 'resume')
+    })
+    await page.reload()
+    await page.getByRole('heading', { name: '升级数据库' }).waitFor()
+    const ring = page.getByRole('progressbar').first()
+    await ring.waitFor()
+    assert.ok(Number(await ring.getAttribute('aria-valuenow')) > 0)
+    assert.equal(await note.count(), 0)
+    await page.evaluate(() => window.finishUpgrade())
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    await note.waitFor()
+    assert.equal(await page.getByRole('heading', { name: '升级数据库' }).count(), 0)
+    await note.getByRole('button', { name: '继续使用' }).click()
+    await note.waitFor({ state: 'detached' })
+    assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:author-note-seen')), '1')
+    const result = await page.evaluate(async () => {
+      const { db, store } = window.__audit
+      return {
+        source: (await db.loadSession('row-00')).messages[0].content,
+        absent: !(await db.loadSession('row-01')),
+        count: store.useChatStore.getState().sessions.length,
+        writes: window.chatWrites,
+        starts: window.attempts,
+        active: window.newHistory,
+      }
+    })
+    assert.equal(result.source, '修改的文字')
+    assert.equal(result.absent, true)
+    assert.equal(result.count, 29)
+    assert.equal(result.starts, 2)
+    assert.ok(result.active && result.writes.includes('row-00') && !result.writes.includes('row-02'))
+    assert.equal(await page.getByTestId('chat-storage-low').count(), 0)
+  }, context => context.addInitScript(() => {
+    const mode = localStorage.getItem('upgrade-fixture')
+    if (!mode) return
+    window.CapacitorCustomPlatform = { name: 'android' }
+    window.attempts = 0
+    window.chatWrites = []
+    const records = new Map(JSON.parse(localStorage.getItem('checkpoint') ?? '[]'))
+    const resume = new Promise(resolve => { window.finishUpgrade = resolve })
+    window.Capacitor = {
+      PluginHeaders: [{ name: 'ChatDatabase', methods: [{ name: 'request', rtype: 'promise' }] }],
+      nativePromise: async (plugin, method, args) => {
+        if (plugin !== 'ChatDatabase' || method !== 'request') return {}
+        const { op, store, key, lower, upper } = args
+        const id = JSON.stringify([store, key])
+        if (op === 'open') return { ready: !!window.newHistory }
+        if (op === 'begin' && args.migrate) {
+          if (++window.attempts === 1) throw Object.assign(new Error('locked'), { code: 'BUSY' })
+          return { copied: records.size }
+        }
+        if (op === 'checkpoint' && mode === 'pause') {
+          localStorage.setItem('checkpoint', JSON.stringify([...records]))
+          throw Object.assign(new Error('full'), { code: 'NO_SPACE' })
+        }
+        if (op === 'put') {
+          if (store === 'sessions' && !window.newHistory) {
+            window.chatWrites.push(key)
+            if (mode === 'resume') await resume
+          }
+          records.set(id, args)
+        }
+        if (op === 'scan' || op === 'count' || op === 'remove') {
+          const rows = [...records.values()].filter(row => row.store === store &&
+            (key === undefined || key === row.key) && (lower === undefined || row.key >= lower) &&
+            (upper === undefined || row.key < upper))
+          if (op === 'remove') for (const row of rows) records.delete(JSON.stringify([row.store, row.key]))
+          return { rows, count: rows.length }
+        }
+        if (op === 'commit' && args.counts) {
+          window.newHistory = true
+          throw new Error('synthetic lost acknowledgement')
+        }
+        return {}
+      },
+    }
+  }))
+
+  await run('Android migration never opens a writable fallback when activation cannot be confirmed', async page => {
+    await page.evaluate(async () => {
+      const { db, fixtures } = window.__audit
+      await db.saveSession(fixtures.session({ id: 'saved', messages: [fixtures.user('q', '保留我')] }))
+      localStorage.setItem('simulate-unknown', 'yes')
+    })
+    await page.reload()
+    await page.getByText(/暂时无法确认聊天是否已安全存好/).waitFor()
+    assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().ready), false)
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    assert.equal(await page.evaluate(async () =>
+      (await window.__audit.db.loadSession('saved')).messages[0].content), '保留我')
+  }, context => context.addInitScript(() => {
+    if (!localStorage.getItem('simulate-unknown')) return
+    window.CapacitorCustomPlatform = { name: 'android' }
+    let attempts = 0
+    window.Capacitor = {
+      PluginHeaders: [{ name: 'ChatDatabase', methods: [{ name: 'request', rtype: 'promise' }] }],
+      nativePromise: async (plugin, method, args) => {
+        if (plugin !== 'ChatDatabase' || method !== 'request') return {}
+        if (args.op === 'open' && ++attempts === 1) throw new Error('uncertain')
+        return { ready: false, lowSpace: true }
+      },
+    }
+  }))
+
+  await run('Android migration rolls back a mismatched readback without clearing the old history', async page => {
+    await page.evaluate(async () => {
+      const { db, fixtures } = window.__audit
+      await db.saveSession(fixtures.session({ id: 'before-move', messages: [fixtures.user('1', '必须保留')] }))
+      localStorage.setItem('test-migrate', '1')
+    })
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    const result = await page.evaluate(async () => {
+      const row = await window.__audit.db.loadSession('before-move')
+      return { text: row.messages[0].content, operations: window.testSql }
+    })
+    assert.equal(result.text, '必须保留')
+    assert.ok(result.operations.includes('rollback'))
+    assert.ok(!result.operations.includes('commit'))
+    await page.getByText(/数据库升级未完成/).waitFor()
+  }, async context => {
+    await context.addInitScript(() => {
+      if (localStorage.getItem('test-migrate') !== '1') return
+      window.CapacitorCustomPlatform = { name: 'android' }
+      window.testSql = []
+      window.Capacitor = {
+        PluginHeaders: [{ name: 'ChatDatabase', methods: [{ name: 'request', rtype: 'promise' }] }],
+        nativePromise: async (plugin, method, args) => {
+          if (plugin !== 'ChatDatabase' || method !== 'request') return {}
+          window.testSql.push(args.op)
+          if (args.op === 'open') return { ready: false }
+          if (args.op === 'count') return { count: 0 }
+          if (args.op === 'scan') return { rows: [{ key: args.key, doc: 'wrong' }] }
+          return {}
+        },
+      }
+    })
+  })
+
+  await run('Android checks the physical data volume before WebView runs low and clears the notice after space returns', async page => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    const notice = page.getByTestId('chat-storage-low')
+    await notice.waitFor()
+    assert.match(await notice.innerText(), /别清除 FreeSeek/)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('data'))
+    await page.getByRole('button', { name: '已使用存储', exact: true }).click()
+    await page.getByText(/手机剩余空间 1\.5 GB/).waitFor()
+    await page.evaluate(() => {
+      window.diskFree = 4 * 1024 ** 3
+      window.dispatchEvent(new Event('freeseek:native-foreground'))
+    })
+    await notice.waitFor({ state: 'detached' })
+    await page.getByText(/手机剩余空间 4\.0 GB/).waitFor()
+    const states = await page.evaluate(async () => (await window.__audit.diagnostics.readDiagnosticLogs())
+      .events.map(event => event.event).filter(key => key.startsWith('history.disk-')))
+    assert.deepEqual(states, ['history.disk-critical', 'history.disk-normal'])
+  }, async context => {
+    await context.addInitScript(() => {
+      const GiB = 1024 ** 3
+      window.diskFree = 1.5 * GiB
+      window.CapacitorCustomPlatform = { name: 'android' }
+      window.Capacitor = {
+        PluginHeaders: [{ name: 'Diagnostics', methods: [
+          ...['storageHeadroom', 'storageUsage', 'checkHistory', 'retainClientEvents'].map(name => ({ name, rtype: 'promise' })),
+        ] }],
+        nativePromise: async (_, method) => {
+          if (method === 'storageHeadroom') {
+            return { storageFreeBytes: window.diskFree, storageTotalBytes: 128 * GiB, pressureBytes: 2 * GiB, reserveBytes: 2.5 * GiB }
+          }
+          if (method === 'storageUsage') return { appBytes: 10, dataBytes: 20, cacheBytes: 5 }
+          return { present: false }
+        },
+      }
+    })
+  })
+
+  await run('Android update leaves room for chat data and keeps the partial package until storage recovers', async (page) => {
+    const deferral = await page.evaluate(async () => {
+      const { update } = window.__audit
+      window.androidBridge = {}
+      const trace = window.spaceTrace = []
+      const apk = {
+        name: 'freeseek-v99.0.0-release.apk', size: 1000, sha256: 'a'.repeat(64),
+        url: 'https://github.com/WikG1018/FreeSeekApp/releases/download/v99.0.0/freeseek-v99.0.0-release.apk',
+      }
+      update.useUpdate.setState({ release: { version: '99.0.0', apk }, status: 'available' })
+      window.Capacitor.nativeCallback = () => 'listener'
+      window.Capacitor.nativePromise = async (_, method, options) => {
+        if (method === 'hasFile') return { exists: false, partialBytes: 420 }
+        if (method === 'probe' || method === 'download') {
+          trace.push([method, options.automatic])
+          return trace.length === 1 ? { storageDeferred: true } : { path: '/verified.apk', size: 1000 }
+        }
+      }
+      const saved = await update.downloadUpdate('automatic')
+      const { status, error, percent } = update.useUpdate.getState()
+      return { saved, status, error, percent, trace }
+    })
+    assert.deepEqual(deferral, {
+      saved: false, status: 'available', error: '', percent: 42, trace: [['download', true]],
+    })
+    assert.equal(await page.evaluate(() => window.__audit.update.downloadUpdate('automatic')), true)
+    assert.equal(await page.evaluate(() => window.__audit.update.useUpdate.getState().status), 'ready')
+  }, async (context) => {
+    await context.addInitScript(() => {
+      window.Capacitor = {
+        PluginHeaders: [{ name: 'Update', methods: [
+          ...['hasFile', 'download', 'probe', 'removeListener'].map((name) => ({ name, rtype: 'promise' })),
+          { name: 'addListener', rtype: 'callback' },
+        ] }],
+      }
+    })
+  })
 
   await run('Android update releases an offline transfer and automatically resumes from its saved bytes', async (page) => {
     await page.evaluate(async () => {

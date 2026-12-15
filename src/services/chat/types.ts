@@ -25,6 +25,8 @@ export type FileAttachment = {
   id: string
   /** A local:pdf: reference reads the saved original after an interrupted upload. */
   serverId: string | null
+  /** 仅标记本机已检查过的上传副本，原图始终保留。 */
+  imageSizeChecked?: boolean
   name: string
   size: number
   /** 附件类别；导入时沿用归档的 is_image，不由 MIME 识别结果决定。 */

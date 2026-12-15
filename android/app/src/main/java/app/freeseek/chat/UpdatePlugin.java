@@ -46,6 +46,7 @@ public class UpdatePlugin extends Plugin {
     private static final String REPO = "WikG1018/FreeSeekApp";
     private static final String[] MIRRORS = {"https://gh-proxy.com/", "https://ghfast.top/", "https://ghproxy.net/"};
     private static final String CACHE_DIR = "updates";
+    private static final String CACHE_OWNER = "update-cache-owner";
     private static final String VERSION = "[0-9]+\\.[0-9]+\\.[0-9]+";
     private static final Pattern CACHED_PACKAGE = Pattern.compile(
         "freeseek-(" + VERSION + ")\\.apk(?:(?:\\.([a-f0-9]{64}))?(\\.part))?");
@@ -56,6 +57,7 @@ public class UpdatePlugin extends Plugin {
     // File operations share a worker, including across overlapping Capacitor activity instances.
     private static final ExecutorService PACKAGES = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean DOWNLOADING = new AtomicBoolean();
+    private static final class PrefetchDeferred extends RuntimeException {}
     private static volatile String installerFile;
     private volatile boolean cancelled = false;
     private volatile HttpURLConnection activeDownload;
@@ -81,6 +83,8 @@ public class UpdatePlugin extends Plugin {
             try {
                 String installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName;
                 pruneCache(new File(context.getFilesDir(), CACHE_DIR), installed, null, false);
+                // Check before publishing a cached package as ready to the WebView.
+                releaseUnusedPrefetch(context);
             } catch (PackageManager.NameNotFoundException error) {
                 DiagnosticsLog.error(context, "update", "cache.cleanup-failed", error);
             }
@@ -95,6 +99,48 @@ public class UpdatePlugin extends Plugin {
             if (order != 0) return order;
         }
         return 0;
+    }
+
+    // Run on PACKAGES only. A user-initiated download or install permanently
+    // removes this version from eligibility, even if a later retry is automatic.
+    static void keepRequestedPackage(Context context, File target) {
+        var prefs = context.getSharedPreferences(CACHE_OWNER, Context.MODE_PRIVATE);
+        var edit = prefs.edit().putString("requested", target.getName());
+        if (target.getName().equals(prefs.getString("automatic", null))) edit.remove("automatic");
+        edit.apply();
+    }
+
+    static void rememberPrefetch(Context context, File target) {
+        var prefs = context.getSharedPreferences(CACHE_OWNER, Context.MODE_PRIVATE);
+        if (target.getName().equals(prefs.getString("requested", null))) return;
+        prefs.edit().putString("automatic", target.getName()).putLong("size", target.length())
+            .putLong("modified", target.lastModified()).apply();
+    }
+
+    private static void releaseUnusedPrefetch(Context context) {
+        try {
+            var prefs = context.getSharedPreferences(CACHE_OWNER, Context.MODE_PRIVATE);
+            String name = prefs.getString("automatic", "");
+            if (!name.matches("freeseek-" + VERSION + "\\.apk") || name.equals(installerFile) ||
+                    name.equals(prefs.getString("requested", null))) return;
+            // Android may canonicalize /data/user/0 to /data/data for the owner.
+            File target = new File(new File(context.getFilesDir().getCanonicalFile(), CACHE_DIR), name);
+            if (!target.isFile() || !target.equals(target.getCanonicalFile()) ||
+                    target.length() != prefs.getLong("size", -1) ||
+                    target.lastModified() != prefs.getLong("modified", -1)) {
+                prefs.edit().remove("automatic").apply();
+                return;
+            }
+            var space = WebStorageHeadroom.read(context.getFilesDir());
+            if (space.allowsBackgroundWrite(0)) return;
+            long bytes = target.length();
+            if (target.delete()) {
+                prefs.edit().remove("automatic").apply();
+                DiagnosticsLog.record(context, "update", "cache.prefetch-released", space.details().put("bytes", bytes));
+            }
+        } catch (Exception error) {
+            DiagnosticsLog.error(context, "update", "cache.cleanup-failed", error);
+        }
     }
 
     private void pruneCache(File dir, String throughVersion, String keepName, boolean onlyPartials) {
@@ -447,6 +493,8 @@ public class UpdatePlugin extends Plugin {
             Exception failure = null;
             try {
                 result = downloadPackage(call);
+            } catch (PrefetchDeferred deferred) {
+                result = new JSObject().put("storageDeferred", true);
             } catch (Exception error) {
                 DiagnosticsLog.error(getContext(), "update", "download.failed", error);
                 failure = error;
@@ -465,6 +513,8 @@ public class UpdatePlugin extends Plugin {
         String version = call.getString("version");
         long expected = expectedLength(call);
         String hash = expectedHash(call);
+        boolean automatic = call.getBoolean("automatic", false);
+        if (!automatic) keepRequestedPackage(getContext(), target);
         if (target.exists()) {
             try {
                 verify(target, call);
@@ -510,6 +560,7 @@ public class UpdatePlugin extends Plugin {
             }
             if (cancelled) throw new IOException("download cancelled");
             if (!temporary.renameTo(target)) throw new IOException("cannot publish verified package");
+            if (automatic && offset == 0) rememberPrefetch(getContext(), target);
             DiagnosticsLog.record(getContext(), "update", "package.verified",
                 new JSObject().put("bytes", target.length()).put("source", url.getHost()));
             pruneCache(target.getParentFile(), version, target.getName(), false);
@@ -519,7 +570,23 @@ public class UpdatePlugin extends Plugin {
         }
     }
 
+    private void reserveChatSpace(File directory, long additionalBytes) {
+        WebStorageHeadroom space;
+        try {
+            space = WebStorageHeadroom.read(directory);
+        } catch (RuntimeException unavailable) {
+            throw new PrefetchDeferred();
+        }
+        if (!space.allowsBackgroundWrite(additionalBytes)) {
+            DiagnosticsLog.warn(getContext(), "update", "download.deferred-space",
+                space.details().put("remainingBytes", additionalBytes));
+            throw new PrefetchDeferred();
+        }
+    }
+
     private JSObject transfer(PluginCall call, URL url, File temporary, long offset, long expected) throws Exception {
+        boolean automatic = call.getBoolean("automatic", false);
+        if (automatic) reserveChatSpace(temporary.getParentFile(), expected - temporary.length());
         HttpURLConnection connection = null;
         ScheduledFuture<?> deadline = null;
         try {
@@ -529,7 +596,16 @@ public class UpdatePlugin extends Plugin {
             connection.setReadTimeout(12000);
             return writePackageResponse(connection, temporary, offset, expected,
                 call.getBoolean("stopIfSlow", false), () -> cancelled,
-                received -> notifyListeners("progress", new JSObject().put("received", received).put("total", expected)));
+                new java.util.function.LongConsumer() {
+                    long nextCheck;
+                    @Override public void accept(long received) {
+                        if (automatic && received >= nextCheck && received < expected) {
+                            reserveChatSpace(temporary.getParentFile(), expected - Math.max(received, temporary.length()));
+                            nextCheck = received + 4L * 1024 * 1024;
+                        }
+                        notifyListeners("progress", new JSObject().put("received", received).put("total", expected));
+                    }
+                });
         } finally {
             if (deadline != null) deadline.cancel(false);
             if (connection != null) connection.disconnect();
@@ -598,6 +674,7 @@ public class UpdatePlugin extends Plugin {
                 if (!file.equals(target) || !file.getCanonicalFile().getParentFile().equals(updateDir().getCanonicalFile())) {
                     throw new IllegalArgumentException("invalid installation path");
                 }
+                keepRequestedPackage(getContext(), file);
                 verify(file, call);
                 Activity activity = getActivity();
                 if (activity == null) throw new IllegalStateException("no activity for installer");

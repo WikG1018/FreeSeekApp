@@ -3,19 +3,26 @@ import type { Locale } from './settings.js'
 import { createId } from '../utils/id.js'
 import { beginDiagnosticOperation, diagnosticError, logEvent } from './diagnostics/log.js'
 
+export const MAX_PERSONA_NAME = 80
+export const MAX_PERSONA_PROMPT = 100000
+export const MAX_PERSONAS = 200
+
 export class PersonaError extends Error {
-  constructor(readonly reason: 'invalid' | 'storage') {
+  constructor(readonly reason: 'invalid' | 'storage' | 'blank' | 'duplicate' | 'limit' | 'changed' | 'unreadable') {
     super(`Persona ${reason}`)
     this.name = 'PersonaError'
   }
 }
 const validate = (name: string, prompt: string) => {
-  if (!name.trim() || name.trim().length > 80 || prompt.length > 100000) {
+  if (!name.trim() || name.trim().length > MAX_PERSONA_NAME || prompt.length > MAX_PERSONA_PROMPT) {
     throw new PersonaError('invalid')
+  }
+  if (!prompt.trim()) {
+    throw new PersonaError('blank')
   }
 }
 
-/** 人设：新会话创建时的 system 提示词快照来源；prompt 为空表示使用默认助手身份 */
+/** 新对话创建时复制名称和提示词。只有内置默认助手不覆盖模型的身份。 */
 export type Persona = {
   id: string
   name: string
@@ -95,7 +102,8 @@ const englishPersonas: Record<string, Pick<Persona, 'name' | 'prompt'>> = {
 }
 
 export const localizePersona = (persona: Persona, locale: Locale): Persona => {
-  const translation = locale === 'en-US' ? englishPersonas[persona.id] : undefined
+  const translation = locale === 'en-US' && Object.hasOwn(englishPersonas, persona.id)
+    ? englishPersonas[persona.id] : undefined
   return translation ? { ...persona, ...translation } : persona
 }
 
@@ -108,11 +116,14 @@ const isPersona = (value: unknown): value is Persona =>
   (value as Persona).name.trim() !== '' &&
   typeof (value as Persona).prompt === 'string'
 
+// Never replace an unreadable library (or a newer copy saved by another window) with an empty list.
+let lastCustom: string | null | undefined
 const loadCustom = (): Persona[] => {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
+    const raw = localStorage.getItem(STORAGE_KEY)
+    const parsed: unknown = JSON.parse(raw ?? '[]')
     const seen = new Set<string>()
-    return Array.isArray(parsed)
+    const rows = Array.isArray(parsed)
       ? parsed.filter(isPersona).filter((persona) => {
           if (seen.has(persona.id) || persona.id.startsWith(BUILTIN_PREFIX)) {
             return false
@@ -121,17 +132,23 @@ const loadCustom = (): Persona[] => {
           return true
         })
       : []
-  } catch {
+    if (Array.isArray(parsed) && rows.length === parsed.length) {
+      lastCustom = raw
+    } else {
+      logEvent('storage', 'personas.read-failed', { count: rows.length }, 'error')
+    }
+    return rows
+  } catch (error) {
+    logEvent('storage', 'personas.read-failed', diagnosticError(error), 'error')
     return []
   }
 }
 
 const persistCustom = (personas: Persona[]) => {
   try {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(personas.filter((persona) => !persona.id.startsWith(BUILTIN_PREFIX)))
-    )
+    const text = JSON.stringify(personas.filter((persona) => !persona.id.startsWith(BUILTIN_PREFIX)))
+    localStorage.setItem(STORAGE_KEY, text)
+    lastCustom = text
   } catch (error) {
     logEvent('storage', 'personas.save-failed', diagnosticError(error), 'error')
     throw new PersonaError('storage')
@@ -154,27 +171,30 @@ type PersonaState = {
   defaultId: string
 }
 
-const initialDefault = (): string => {
+export const usablePersona = (persona: Persona) =>
+  persona.id === 'builtin-default' || !!persona.prompt.trim()
+
+const initialDefault = (personas: Persona[]): string => {
   let saved: string | null = null
   try {
     saved = localStorage.getItem(DEFAULT_KEY)
   } catch {
     /* 存储不可用时使用默认人设。 */
   }
-  return saved && [...BUILTIN_PERSONAS, ...loadCustom()].some((p) => p.id === saved)
+  return saved && personas.some((p) => p.id === saved && usablePersona(p))
     ? saved
     : 'builtin-default'
 }
 
-export const usePersonas = create<PersonaState>(() => ({
-  personas: [...BUILTIN_PERSONAS, ...loadCustom()],
-  defaultId: initialDefault(),
-}))
+export const usePersonas = create<PersonaState>(() => {
+  const personas = [...BUILTIN_PERSONAS, ...loadCustom()]
+  return { personas, defaultId: initialDefault(personas) }
+})
 
 /** 仅恢复已校验的本机人设备份；内置人设始终来自当前版本。 */
 export const restorePersonas = (custom: Persona[], defaultId: string): void => {
   const personas = [...BUILTIN_PERSONAS, ...custom]
-  const selected = personas.some((persona) => persona.id === defaultId)
+  const selected = personas.some((persona) => persona.id === defaultId && usablePersona(persona))
     ? defaultId
     : 'builtin-default'
   // 聊天数据库已完成恢复；偏好存储失败由日志记录，不能再把整次导入误报失败。
@@ -182,7 +202,8 @@ export const restorePersonas = (custom: Persona[], defaultId: string): void => {
     persistCustom(personas)
     persistDefault(selected)
   } catch {
-    /* 保留本次进程内恢复结果。 */
+    // Keep the imported data in memory. Never overwrite an older copy if the write failed.
+    lastCustom = undefined
   }
   usePersonas.setState({ personas, defaultId: selected })
 }
@@ -190,16 +211,26 @@ export const restorePersonas = (custom: Persona[], defaultId: string): void => {
 export const isBuiltin = (persona: Persona): boolean => persona.id.startsWith(BUILTIN_PREFIX)
 
 const commit = (personas: Persona[], defaultId = usePersonas.getState().defaultId) => {
-  let oldCustom: string | null, oldDefault: string | null
+  const current = usePersonas.getState()
+  if (lastCustom === undefined) {
+    throw new PersonaError('unreadable')
+  }
+  let oldCustom: string | null
   try {
     oldCustom = localStorage.getItem(STORAGE_KEY)
-    oldDefault = localStorage.getItem(DEFAULT_KEY)
   } catch {
     throw new PersonaError('storage')
   }
-  try {
+  if (oldCustom !== lastCustom) {
+    throw new PersonaError('changed')
+  }
+  if (personas !== current.personas) {
     persistCustom(personas)
-    persistDefault(defaultId)
+  }
+  try {
+    if (defaultId !== current.defaultId) {
+      persistDefault(defaultId)
+    }
   } catch (error) {
     try {
       if (oldCustom === null) {
@@ -207,11 +238,7 @@ const commit = (personas: Persona[], defaultId = usePersonas.getState().defaultI
       } else {
         localStorage.setItem(STORAGE_KEY, oldCustom)
       }
-      if (oldDefault === null) {
-        localStorage.removeItem(DEFAULT_KEY)
-      } else {
-        localStorage.setItem(DEFAULT_KEY, oldDefault)
-      }
+      lastCustom = oldCustom
     } catch {
       /* 持续不可写时保持内存中的旧状态。 */
     }
@@ -220,27 +247,65 @@ const commit = (personas: Persona[], defaultId = usePersonas.getState().defaultI
   usePersonas.setState({ personas, defaultId })
 }
 
-export const addPersona = (name: string, prompt: string): string => {
+const nameKey = (name: string) => name.normalize('NFKC').trim().toLowerCase()
+const nameIndex = (personas: Persona[]) => {
+  const index = new Map<string, Set<string>>()
+  for (const item of personas) {
+    const key = nameKey(item.name)
+    const prompts = index.get(key) ?? new Set<string>()
+    if (isBuiltin(item)) {
+      index.set(nameKey(localizePersona(item, 'en-US').name), new Set())
+    } else {
+      prompts.add(item.prompt)
+    }
+    index.set(key, prompts)
+  }
+  return index
+}
+
+const personaCopyName = (base: string, suffix = '') =>
+  base.slice(0, MAX_PERSONA_NAME - suffix.length).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + suffix
+
+export const availablePersonaName = (base: string, index = nameIndex(usePersonas.getState().personas), prompt?: string) => {
+  let candidate = personaCopyName(base)
+  for (let n = 2; index.has(nameKey(candidate)); n++) {
+    // Re-importing a file must also recognise a previously renamed entry.
+    if (prompt && index.get(nameKey(candidate))?.has(prompt)) {
+      break
+    }
+    candidate = personaCopyName(base, ' (' + n + ')')
+  }
+  return candidate
+}
+
+export const addPersona = (name: string, prompt: string, makeDefault = false): string => {
   validate(name, prompt)
-  if (usePersonas.getState().personas.filter((p) => !isBuiltin(p)).length >= 200) {
-    throw new PersonaError('invalid')
+  const { personas } = usePersonas.getState()
+  if (personas.filter((p) => !isBuiltin(p)).length >= MAX_PERSONAS) {
+    throw new PersonaError('limit')
+  }
+  if (nameIndex(personas).has(nameKey(name))) {
+    throw new PersonaError('duplicate')
   }
   const persona: Persona = { id: createId(), name: name.trim(), prompt: prompt.trim() }
-  commit([...usePersonas.getState().personas, persona])
+  commit([...personas, persona], makeDefault ? persona.id : undefined)
   logEvent('persona', 'custom.added')
   return persona.id
 }
 
-export const updatePersona = (id: string, name: string, prompt: string): void => {
+export const updatePersona = (id: string, name: string, prompt: string, makeDefault?: boolean): void => {
   validate(name, prompt)
+  const { personas, defaultId } = usePersonas.getState()
+  const original = personas.find((item) => item.id === id)
+  if (!original || isBuiltin(original)) {
+    throw new PersonaError('changed')
+  }
+  if (nameKey(original.name) !== nameKey(name) && nameIndex(personas).has(nameKey(name))) {
+    throw new PersonaError('duplicate')
+  }
   commit(
-    usePersonas
-      .getState()
-      .personas.map((persona) =>
-        persona.id === id && !isBuiltin(persona)
-          ? { ...persona, name: name.trim(), prompt: prompt.trim() }
-          : persona
-      )
+    personas.map((persona) => persona.id === id ? { ...persona, name: name.trim(), prompt: prompt.trim() } : persona),
+    makeDefault ? id : makeDefault === false && defaultId === id ? 'builtin-default' : defaultId
   )
   logEvent('persona', 'custom.updated')
 }
@@ -258,19 +323,24 @@ export const removePersona = (id: string): void => {
 }
 
 export const setDefaultPersona = (id: string): void => {
-  if (usePersonas.getState().personas.some((persona) => persona.id === id)) {
+  if (usePersonas.getState().personas.some((persona) => persona.id === id && usablePersona(persona))) {
     commit(usePersonas.getState().personas, id)
     logEvent('persona', 'default.changed', { builtin: id.startsWith(BUILTIN_PREFIX) })
+  } else {
+    throw new PersonaError('blank')
   }
 }
 
+export const selectedPersona = ({ personas, defaultId }: PersonaState, draftId?: string) =>
+  (draftId && personas.find((p) => p.id === draftId && usablePersona(p))) ||
+  personas.find((p) => p.id === defaultId && usablePersona(p)) || BUILTIN_PERSONAS[0]
+
 /** 新会话的人设快照；默认助手（无自定义提示词）返回 null */
 export const activePersona = (
-  locale: Locale = 'zh-CN'
+  locale: Locale = 'zh-CN', draftId?: string
 ): { name: string; prompt: string } | null => {
-  const { personas, defaultId } = usePersonas.getState()
-  const persona = personas.find((item) => item.id === defaultId)
-  if (!persona?.prompt.trim()) {
+  const persona = selectedPersona(usePersonas.getState(), draftId)
+  if (persona.id === 'builtin-default') {
     return null
   }
   const { name, prompt } = localizePersona(persona, locale)
@@ -282,7 +352,7 @@ const readPersonaImport = async (file: File): Promise<number> => {
   if (file.size > 16 * 1024 * 1024) {
     throw new PersonaError('invalid')
   }
-  const text = await file.text()
+  const text = (await file.text()).replace(/^\uFEFF/, '')
   let items: unknown
   if (/\.(txt|md|markdown)$/i.test(file.name)) {
     items = [{ name: file.name.replace(/\.[^.]+$/, ''), prompt: text }]
@@ -305,10 +375,10 @@ const readPersonaImport = async (file: File): Promise<number> => {
       throw new PersonaError('invalid')
     }
   }
-  if (!Array.isArray(items) || !items.length || items.length > 200) {
+  if (!Array.isArray(items) || !items.length || items.length > MAX_PERSONAS) {
     throw new PersonaError('invalid')
   }
-  const additions = items.map((item) => {
+  const incoming = items.map((item) => {
     if (!item || typeof item !== 'object') {
       throw new PersonaError('invalid')
     }
@@ -322,11 +392,23 @@ const readPersonaImport = async (file: File): Promise<number> => {
     return { id: createId(), name: name.trim(), prompt: prompt.trim() }
   })
   const current = usePersonas.getState().personas
-  if (current.filter((p) => !isBuiltin(p)).length + additions.length > 200) {
-    throw new PersonaError('invalid')
+  const merged = [...current]
+  const names = nameIndex(current)
+  for (const item of incoming) {
+    item.name = availablePersonaName(item.name, names, item.prompt)
+    const key = nameKey(item.name)
+    if (!names.has(key)) {
+      merged.push(item)
+      names.set(key, new Set([item.prompt]))
+    }
   }
-  commit([...current, ...additions])
-  return additions.length
+  if (merged.filter((p) => !isBuiltin(p)).length > MAX_PERSONAS) {
+    throw new PersonaError('limit')
+  }
+  if (merged.length !== current.length) {
+    commit(merged)
+  }
+  return merged.length - current.length
 }
 export const importPersonas = async (file: File): Promise<number> => {
   const finish = beginDiagnosticOperation('persona', 'import', { bytes: file.size })

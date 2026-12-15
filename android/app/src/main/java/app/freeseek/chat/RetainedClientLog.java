@@ -34,6 +34,7 @@ final class RetainedClientLog {
         + "activeCount actualKeyCount indexEntryCount databaseVersion previousVersion requestedVersion alternateKeyCount "
         + "verifiedAt elapsedMs timeoutMs snapshotMs transactionWaitMs commitMs saveWaitMs prepareMs attempt attempts retry retries status httpStatus statusCode code bytes bodyBytes "
         + "writtenBytes receivedBytes expectedBytes totalBytes expandedBytes fileCount originalBytes attachmentCount entryCount processed total "
+        + "storageFreeBytes storageTotalBytes pressureBytes reserveBytes "
         + "count sourceCount requestCount searchAttempts standaloneSearches inputTokens cachedInputTokens outputTokens "
         + "requestedTokens contextTokens limit maxTokens messageCount omittedFiles segments segment completedSegments step maxSteps "
         + "size width height versionCode percent pendingCount streamingCount resultCount uploadedBytes "
@@ -80,6 +81,10 @@ final class RetainedClientLog {
     private static final Set<String> startupPages = fields("last-chat new-chat");
     private static final Set<String> historyReasons = fields("empty-after-known-history partial-loss unreadable read-timeout checkpoint-timeout selection-uncertain");
     private static final Set<String> historyRepairStates = fields("both-empty consistent conflict one-store");
+    private static final Set<String> recoveryStages = fields("sessions originals commit");
+    private static final Set<String> upgradeStages = fields("open source copy activate verify-activation");
+    private static final Set<String> recoveryOperations = fields("restore restore-automatic");
+    private static final Set<String> recoveryIssues = fields("space write unreadable busy changed unconfirmed");
     private static final Set<String> compressionPhases = fields("leaf merge");
     private static final Set<String> compressionTransports = fields("streaming non-streaming");
     private static final Set<String> compressionStrategies = fields("increase-output-allowance reported-output-cap output-parameter-probe "
@@ -148,6 +153,22 @@ final class RetainedClientLog {
             }
             if ("storage".equals(scope) && event.startsWith("history.")) {
                 copyEnum(source, details, "historyReason", historyReasons);
+                if ("history.sqlite-migration-failed".equals(event) || "history.sqlite-migration-retry".equals(event)) {
+                    copyEnum(source, details, "stage", upgradeStages);
+                    if (source.opt("lowSpace") instanceof Boolean) details.put("lowSpace", source.optBoolean("lowSpace"));
+                    if (source.opt("fallback") instanceof Boolean) details.put("fallback", source.optBoolean("fallback"));
+                }
+                if ("history.vault-failed".equals(event)) {
+                    copyEnum(source, details, "restoreStage", recoveryStages);
+                    copyEnum(source, details, "stage", recoveryOperations);
+                    copyEnum(source, details, "reason", recoveryIssues);
+                    if ("backupUnresolvedHistory".equals(source.optString("localKey"))) {
+                        details.put("localKey", "backupUnresolvedHistory");
+                    }
+                }
+                if ("history.vault-resume-started".equals(event) && source.optLong("generation", -1) >= 0) {
+                    details.put("generation", source.optLong("generation"));
+                }
                 if ("history.repaired".equals(event) || "history.retry-repaired".equals(event)) {
                     copyEnum(source, details, "state", historyRepairStates);
                 }
@@ -251,7 +272,17 @@ final class RetainedClientLog {
         for (int i = 0; i < batch.length(); i++) {
             JSONObject entry = sanitize(batch.optJSONObject(i), now);
             if (entry == null) { rejected++; continue; }
-            if (ids.add(entry.optString("id"))) events.add(entry);
+            if (!ids.add(entry.optString("id"))) continue;
+            events.add(entry);
+            // A later support export can be minutes or days after storage was lost.
+            // Record free space on the native log worker at the disconnect itself.
+            if ("storage".equals(entry.optString("scope")) &&
+                    "history.connection-terminated".equals(entry.optString("event"))) {
+                try {
+                    DiagnosticsLog.warn(context, "storage", "history.connection-space",
+                        WebStorageHeadroom.read(context.getFilesDir()).details());
+                } catch (RuntimeException ignored) { /* Keep the original incident even if storage is unavailable. */ }
+            }
         }
         prune(now);
         AtomicFile target = file(context);

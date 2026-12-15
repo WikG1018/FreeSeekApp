@@ -11,6 +11,9 @@
  * ⟦ ⟧ 是 U+27E6 / U+27E7：Markdown 不认识、正常文本不出现、输入法打不出来。
  */
 
+import type { GeminiVoice } from './geminiVoices.js'
+import { maskSpeechLinks } from './speechText.js'
+
 export type MiMoPresetVoice =
   | '冰糖'
   | '茉莉'
@@ -58,6 +61,7 @@ export type VoiceRole = {
   voiceGender?: VoiceGender
   /** 音色二选一：预置 ID（出声快）或描述（更贴合，但每段要等整段合成完） */
   preset?: MiMoPresetVoice
+  geminiVoice?: GeminiVoice
   description?: string
   voiceSample?: RoleVoiceSample
   /** 性格底色：约束语气的范围，用户可编辑 */
@@ -240,7 +244,7 @@ const declaredRoleVoice = (
 const NO_ALIAS = /^(无|没有|暂无|无别名|none|n\/a|na|-|—|–)$/i
 
 /** 把「别名：林妹妹、颦儿」拆成数组；去空、去重、去掉和主名相同的、去掉占位词 */
-const splitAliases = (raw: string, name: string) => {
+export const splitAliases = (raw: string, name: string, limit = MAX_ROLE_ALIASES) => {
   if (NO_ALIAS.test(raw.trim())) {
     return []
   }
@@ -252,7 +256,7 @@ const splitAliases = (raw: string, name: string) => {
     if (key && item.length <= MAX_ROLE_NAME && !item.includes('\0') && !seen.has(key) && !NO_ALIAS.test(item)) {
       seen.add(key)
       out.push(item)
-      if (out.length === MAX_ROLE_ALIASES) {
+      if (out.length >= limit) {
         break
       }
     }
@@ -336,7 +340,7 @@ const maskInlineCode = (line: string, maskOpenCode: boolean) => {
 }
 
 /** Ignore code while scanning markers, keeping the original character offsets. */
-const maskMarkdownCode = (text: string, maskOpenCode = false) => {
+export const maskMarkdownCode = (text: string, maskOpenCode = false) => {
   if (!text.includes('\x60') && !text.includes('~~~')) {
     return text
   }
@@ -533,7 +537,7 @@ export const parseRoleMarkers = (
   }
 
   const marks = scanMarks(text, options.speechOnly)
-  const speechText = options.speechOnly ? maskMarkdownCode(text, true) : text
+  const speechText = options.speechOnly ? maskSpeechLinks(maskMarkdownCode(text, true)) : text
   const addSpeech = (roleId: string | null, tone: string, from: number, to: number) => {
     const raw = speechText.slice(from, to)
     const spoken = raw.trim()
@@ -586,6 +590,12 @@ export const parseRoleMarkers = (
     const isNarrator = roleKey(name) === NARRATOR
     const declaredGender = isNarrator ? undefined : voiceGenderField(fields.get('声线'))
     let role = resolve(name)
+    // A shared surname or ending alone cannot override a conflicting speaker declaration.
+    if (role && declaredGender && role.voiceGender && role.voiceGender !== declaredGender &&
+      roleKey(role.name) !== roleKey(name) && !role.aliases.some((a) => roleKey(a) === roleKey(name)) &&
+      newLookup.get(roleKey(name))?.id !== role.id) {
+      role = undefined
+    }
     const gender = role?.voiceGender ?? declaredGender
     if (role?.source === 'model' && !role.voiceGender && declaredGender) {
       // 旧会话可用剧情补记声线，且只校正自动分配的音色。

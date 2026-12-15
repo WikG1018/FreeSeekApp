@@ -127,6 +127,17 @@ public class DiagnosticsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void storageHeadroom(PluginCall call) {
+        deviceWorker.execute(() -> {
+            try {
+                call.resolve(WebStorageHeadroom.read(getContext().getFilesDir()).details());
+            } catch (RuntimeException error) {
+                call.reject("Storage headroom unavailable");
+            }
+        });
+    }
+
+    @PluginMethod
     public void storageUsage(PluginCall call) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             call.reject("System storage statistics unavailable");

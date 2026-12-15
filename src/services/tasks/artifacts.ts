@@ -6,6 +6,7 @@ export const taskFileMime = {
   json: 'application/json',
   txt: 'text/plain',
   html: 'text/html',
+  webm: 'video/webm',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   pdf: 'application/pdf',
@@ -16,7 +17,7 @@ export const taskFileMime = {
 } as const
 export type TaskFileKind = Exclude<
   keyof typeof taskFileMime,
-  'pdf' | 'pptx' | 'zip' | 'glb' | 'stl' | 'html'
+  'pdf' | 'pptx' | 'zip' | 'glb' | 'stl' | 'html' | 'webm'
 >
 export const taskFileKind = (name: string) =>
   (Object.keys(taskFileMime) as (keyof typeof taskFileMime)[]).find((kind) =>
@@ -33,6 +34,7 @@ export const taskFileLabel = (name: string) =>
     json: 'JSON',
     txt: 'TXT',
     html: 'HTML',
+    webm: 'WebM',
     zip: 'ZIP',
     glb: 'GLB',
     stl: 'STL',
@@ -68,9 +70,9 @@ const text = (value: unknown, limit: number, required = true): string =>
     ? value
     : invalid()
 
-export const taskFileName = (value: unknown, kind: TaskFileKind | 'zip' | 'glb' | 'stl' | 'html') => {
+export const taskFileName = (value: unknown, kind: TaskFileKind | 'zip' | 'glb' | 'stl' | 'html' | 'webm') => {
   const base = text(value, 100)
-    .replace(/\.(xlsx|docx|md|csv|json|txt|zip|glb|stl|html?)$/i, '')
+    .replace(/\.(xlsx|docx|md|csv|json|txt|zip|glb|stl|webm|html?)$/i, '')
     // oxlint-disable-next-line no-control-regex -- Remove filename control characters on every runtime.
     .replace(/[\u0000-\u001F\u007F-\u009F<>:"/\\|?*]/g, '_')
     .trim()

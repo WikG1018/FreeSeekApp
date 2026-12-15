@@ -69,10 +69,13 @@ const readBytes = async (file: File, start: number, length: number) => {
 
 type ByteReader = (start: number, length: number) => Promise<Uint8Array>
 
-/** 旧 WebView 的每次 Blob 读取都要异步过桥，合并连续的小读取，最多缓存一片。 */
+/** 会话和配图常分处 ZIP 两端。各保留一小段，连续读取大文件时直接返回原始块。 */
 const cachedReader = (file: File): ByteReader => {
-  let offset = 0
-  let cached = new Uint8Array(0)
+  type Window = { start: number; bytes: Uint8Array }
+  let recent: Window | undefined
+  let other: Window | undefined
+  const contains = (window: Window | undefined, start: number, length: number) =>
+    window && start >= window.start && start + length <= window.start + window.bytes.length
   return async (start, length) => {
     if (start < 0 || length < 0 || length > file.size - start) {
       return invalid()
@@ -80,15 +83,25 @@ const cachedReader = (file: File): ByteReader => {
     if (length === 0) {
       return new Uint8Array(0)
     }
-    if (start < offset || start + length > offset + cached.length) {
-      cached = await readBytes(
-        file,
-        start,
-        Math.min(file.size - start, Math.max(READ_CHUNK_BYTES, length))
-      )
-      offset = start
+    if (length > READ_CHUNK_BYTES) {
+      return readBytes(file, start, length)
     }
-    return cached.subarray(start - offset, start - offset + length)
+    if (!contains(recent, start, length)) {
+      const previous = recent
+      if (other && contains(other, start, length)) {
+        recent = other
+      } else {
+        recent = {
+          start,
+          bytes: await readBytes(file, start, Math.min(file.size - start, READ_CHUNK_BYTES)),
+        }
+      }
+      other = previous
+    }
+    if (!recent) {
+      return invalid()
+    }
+    return recent.bytes.subarray(start - recent.start, start - recent.start + length)
   }
 }
 
@@ -496,13 +509,26 @@ export async function* readArchive(file: File, priority?: (path: string) => numb
 /** Verify and copy each chunk so attachments survive after the original ZIP is moved or deleted. */
 export const readEntry = async (
   entry: ArchiveEntry,
-  onRead?: (bytes: number, total: number) => void
+  onRead?: (bytes: number, total: number) => void,
+  mimeType: string | ((prefix: Uint8Array) => string) = ''
 ): Promise<Blob> => {
   const parts: Blob[] = []
+  let chunks: BlobPart[] = []
+  let buffered = 0
+  const prefix = new Uint8Array(typeof mimeType === 'function' ? Math.min(16, entry.size) : 0)
   let bytes = 0,
     yieldedAt = performance.now()
   for await (const chunk of entry.stream) {
-    parts.push(new Blob([chunk as Uint8Array<ArrayBuffer>]))
+    if (bytes < prefix.length) {
+      prefix.set(chunk.subarray(0, prefix.length - bytes), bytes)
+    }
+    chunks.push(chunk as Uint8Array<ArrayBuffer>)
+    buffered += chunk.length
+    if (buffered >= READ_CHUNK_BYTES) {
+      parts.push(new Blob(chunks))
+      buffered = 0
+      chunks = []
+    }
     bytes += chunk.length
     if (onRead && performance.now() - yieldedAt >= 16) {
       onRead(bytes, entry.size)
@@ -511,7 +537,9 @@ export const readEntry = async (
     }
   }
   onRead?.(bytes, entry.size)
-  return new Blob(parts)
+  return new Blob([...parts, ...chunks], {
+    type: typeof mimeType === 'string' ? mimeType : mimeType(prefix),
+  })
 }
 
 /** 不需要的条目也要读完，以校验大小与 CRC。 */

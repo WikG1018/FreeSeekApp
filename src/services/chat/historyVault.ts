@@ -1,11 +1,11 @@
 import { create } from 'zustand'
-import { showToast } from '../../components/base/toastState.js'
-import { translate } from '../../i18n/index.js'
+import { translate, type TranslationMessage } from '../../i18n/index.js'
 import { blobBase64 } from '../../utils/blobBase64.js'
 import { createId } from '../../utils/id.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import * as db from './db.js'
 import { readJsonEntry } from './history/readJson.js'
+import { jsonBlob } from './history/jsonBlob.js'
 import { planNativeArchive, remapArchivedAttachments } from './history/nativeArchive.js'
 import { BackupError } from './history/errors.js'
 import { checkDiskOriginal, removeDiskOriginals, type DiskOriginal } from './historyFiles.js'
@@ -17,11 +17,11 @@ import {
   type VaultStatus,
   type VaultOriginalEntry,
 } from './historyVaultNative.js'
-import { sessionOriginalIds } from './sessionData.js'
+import { allSessionMessages, messageFiles, sessionOriginalIds } from './sessionData.js'
 import type { Session } from './types.js'
 
 export { historyVaultAvailable }
-type Issue = 'space' | 'unreadable' | 'write' | 'changed' | 'busy'
+type Issue = 'space' | 'unreadable' | 'write' | 'changed' | 'busy' | 'unconfirmed'
 type Phase = 'checking' | 'idle' | 'protecting' | 'restoring' | 'error'
 type VaultState = {
   phase: Phase
@@ -35,6 +35,8 @@ type VaultState = {
   processed: number
   total: number
   restoreStage?: 'sessions' | 'originals' | 'commit'
+  resumeAt?: { sessions: number; originals: number }
+  recoveredNotice?: TranslationMessage
   lastVerifiedAt?: number
   issue?: Issue
 }
@@ -137,15 +139,13 @@ const failed = (error: unknown, stage: string) => {
   const { phase, restoreStage, processed, total } = useHistoryVault.getState()
   const code = (error as { code?: string } | null)?.code
   const issue: Issue =
-    code === 'NO_SPACE' || (error instanceof DOMException && error.name === 'QuotaExceededError')
+    error instanceof BackupError && error.key === 'backupUnresolvedHistory' ? 'unconfirmed'
+    : code === 'NO_SPACE' || (error instanceof DOMException && error.name === 'QuotaExceededError')
       ? 'space'
-      : code === 'UNREADABLE'
-        ? 'unreadable'
-        : code === 'CHANGED'
-          ? 'changed'
-          : code === 'BUSY'
-            ? 'busy'
-            : 'write'
+    : code === 'UNREADABLE' ? 'unreadable'
+    : code === 'CHANGED' ? 'changed'
+    : code === 'BUSY' ? 'busy'
+    : 'write'
   set({ phase: 'error', issue })
   logEvent('storage', 'history.vault-failed', {
     ...diagnosticError(error), stage, reason: issue,
@@ -217,6 +217,43 @@ const writeBlob = async (id: string, blob: Blob) => {
   }
   await NativeVault.finishEntry({ id })
 }
+
+export type MissingAttachment = { name: string; chats: string[]; voiceSample: boolean }
+type MissingDetails = Map<string, MissingAttachment>
+
+// One row per original, but searchable under every chat that refers to it.
+// Names stay in the manual check result, never in logs or persisted settings.
+const addMissing = (details: MissingDetails, id: string, item: MissingAttachment) => {
+  const existing = details.get(id)
+  if (existing) {
+    for (const chat of item.chats) {
+      existing.chats.push(chat)
+    }
+  } else {
+    details.set(id, item)
+  }
+}
+
+const collectMissing = (details: MissingDetails, session: Session, ids: string[]) => {
+  const remaining = new Set(ids)
+  for (const message of allSessionMessages(session)) {
+    for (const file of messageFiles(message)) {
+      if (remaining.delete(file.id)) {
+        addMissing(details, file.id, { name: file.name, chats: [session.title], voiceSample: false })
+      }
+    }
+    if (!remaining.size) {
+      return
+    }
+  }
+  for (const role of [...(session.voiceRoles ?? []), ...(session.inherited?.voiceRoles ?? [])]) {
+    const id = role.voiceSample?.id
+    if (id && remaining.delete(id)) {
+      addMissing(details, id, { name: '', chats: [session.title], voiceSample: true })
+    }
+  }
+}
+
 type Batch = {
   id: string
   knownSessions: number
@@ -239,8 +276,13 @@ async function* readSessionOriginals(batch: Batch, ids: readonly string[]) {
   }
 }
 
-const storeSession = async (batch: Batch, sessionId: string, savedRevision?: string) => {
-  const saved = await db.vaultSnapshot(sessionId, batch.staged, savedRevision)
+const storeSession = async (
+  batch: Batch,
+  sessionId: string,
+  savedRevision?: string,
+  details?: MissingDetails
+) => {
+  const saved = await db.vaultSnapshot(sessionId, batch.staged, savedRevision, !!details)
   if (!saved) {
     if (batch.staged) {
       throw new Error('Staged chat unavailable')
@@ -324,6 +366,9 @@ const storeSession = async (batch: Batch, sessionId: string, savedRevision?: str
   })
   await writeBlob(batch.id, saved.body)
   batch.revisions.set(sessionId, saved.revision)
+  if (details && missingIds.length && saved.describe) {
+    collectMissing(details, await saved.describe(), missingIds)
+  }
 }
 const newBatch = async (mode: 'merge' | 'replace', staged: boolean): Promise<Batch> => {
   const { generation, sessionCount } = await settledStatus()
@@ -331,7 +376,7 @@ const newBatch = async (mode: 'merge' | 'replace', staged: boolean): Promise<Bat
   return { id, generation, staged, knownSessions: sessionCount, originals: new Set(), revisions: new Map() }
 }
 const abort = (id: string) => NativeVault.cancel({ id }).catch(() => {})
-const writeCurrent = (ids: readonly string[], verifyExisting = false) =>
+const writeCurrent = (ids: readonly string[], verifyExisting = false, details?: MissingDetails) =>
   serial(async () => {
     const revisions = new Map(ids.map((id) => [id, queuedProtection.get(id)?.revision]))
     for (const id of ids) {
@@ -339,14 +384,26 @@ const writeCurrent = (ids: readonly string[], verifyExisting = false) =>
     }
     const batch = await newBatch('merge', false)
     batch.verifyExisting = verifyExisting
+    // A failed batch is retried one chat at a time. Only publish committed entries.
+    const pending = details && new Map<string, MissingAttachment>()
     try {
       for (const id of ids) {
-        await storeSession(batch, id, queuedProtection.get(id)?.revision ?? revisions.get(id))
+        await storeSession(batch, id, queuedProtection.get(id)?.revision ?? revisions.get(id), pending)
       }
       if (!batch.revisions.size) {
         await NativeVault.cancel({ id: batch.id })
       } else {
         applyStatus(await NativeVault.commit({ id: batch.id }))
+        if (pending && details) {
+          for (const id of batch.originals) {
+            details.delete(id)
+          }
+          for (const [id, item] of pending) {
+            if (!batch.originals.has(id)) {
+              addMissing(details, id, item)
+            }
+          }
+        }
       }
       for (const id of ids) {
         unsynchronized.delete(id)
@@ -424,14 +481,36 @@ export const queueChangedSession = (id: string, revision: string) => {
   scheduleProtection()
 }
 
-export const protectAllHistory = (force = true, checkMissing = false): Promise<boolean> => {
+type ScanOptions = {
+  checkMissing?: boolean
+  onCompared?: (intact: boolean) => void
+  details?: MissingDetails
+}
+
+export const protectAllHistory = (
+  force = true,
+  checkMissing = false,
+  onCompared?: ScanOptions['onCompared']
+): Promise<boolean> => scanHistory(force, { checkMissing, onCompared })
+
+export const checkHistoryBackup = async () => {
+  const details: MissingDetails = new Map()
+  if (!(await scanHistory(true, { details }))) {
+    return undefined
+  }
+  const { generation, missingOriginals } = useHistoryVault.getState()
+  return { generation, missingOriginals, attachments: Array.from(details.values()) }
+}
+
+const scanHistory = (force: boolean, options: ScanOptions): Promise<boolean> => {
+  const { checkMissing, details, onCompared } = options
   if (!historyVaultAvailable() || restore) {
     return Promise.resolve(false)
   }
   if (scan) {
     // A version-only startup pass must not satisfy a request to check the actual bytes.
-    return checkMissing || (force && !scanVerifiesOriginals)
-      ? scan.then(() => protectAllHistory(force, checkMissing)) : scan
+    return details || checkMissing || (force && !scanVerifiesOriginals)
+      ? scan.then(() => scanHistory(force, options)) : scan
   }
   scanVerifiesOriginals = force
   scan = (async () => {
@@ -455,10 +534,10 @@ export const protectAllHistory = (force = true, checkMissing = false): Promise<b
         }
         return revisions
       })
-      if (checkMissing && index.length) {
+      if (checkMissing) {
         const present = new Set(index.map(row => row.id))
         const missing = [...versions.keys()].filter(id => !present.has(id)).length
-        if (missing && (await db.vaultCommitProof()).canRestoreMissing) {
+        if (missing && index.length && (await db.vaultCommitProof()).canRestoreMissing) {
           logEvent('storage', 'history.primary-rows-missing', {
             sessionCount: present.size, protectedCount: versions.size, missingCount: missing,
           }, 'warn')
@@ -468,6 +547,8 @@ export const protectAllHistory = (force = true, checkMissing = false): Promise<b
             useChatStore.setState({ historyMissing: true, historyRecoveryReason: 'partial-loss' })
           }
         }
+        // Report even a fast or unsuccessful recovery. Don't wait for unrelated backup writes.
+        onCompared?.(missing === 0)
       }
       const work = index.filter(
         (row) => force || unsynchronized.has(row.id) || versions.get(row.id) !== row.revision
@@ -491,7 +572,7 @@ export const protectAllHistory = (force = true, checkMissing = false): Promise<b
         }
         const ids = work.slice(i, i + 16).map((row) => row.id)
         try {
-          await writeCurrent(ids, force)
+          await writeCurrent(ids, force, details)
         } catch (error) {
           const code = (error as { code?: string } | null)?.code
           if (code === 'NO_SPACE' || code === 'BUSY' || code === 'CHANGED') {
@@ -499,7 +580,7 @@ export const protectAllHistory = (force = true, checkMissing = false): Promise<b
           }
           for (const id of ids) {
             try {
-              await writeCurrent([id], force)
+              await writeCurrent([id], force, details)
             } catch (individual) {
               unsynchronized.add(id)
               failed(individual, 'protect-chat')
@@ -668,7 +749,10 @@ export const protectStagedChange = <T>(
     apply
   )
 
-type RestoreResult = { sessions: number; originals: number; kept: number; missing: number; skipped?: number }
+type RestoreResult = {
+  sessions: number; originals: number; kept: number; missing: number; skipped?: number
+  deferred?: number; lowSpace?: boolean
+}
 async function* readBody(generation: number, sessionId: string, bytes: number) {
   let offset = 0
   while (offset < bytes) {
@@ -697,6 +781,48 @@ const readVaultSession = async (generation: number, { id, size }: { id: string; 
     throw new Error('Invalid recovery conversation')
   }
   return session
+}
+
+// Old versions used the same staging marker for ZIP and native recovery.
+// Check the body against the committed native copy, not just its id or title.
+const matchesStagedChat = async (session: Session) => {
+  const previous = await db.vaultSnapshot(session.id, true)
+  if (!previous) { return false }
+  const body = jsonBlob(session)
+  if (body.size !== previous.body.size) { return false }
+  for (let start = 0; start < body.size; start += chunkSize) {
+    const [a, b] = await Promise.all([body, previous.body].map(async (file) =>
+      new Uint8Array(await file.slice(start, start + chunkSize).arrayBuffer())
+    ))
+    if (a.length !== b.length || a.some((byte, i) => byte !== b[i])) { return false }
+  }
+  return true
+}
+
+// Android checks the size and SHA-256 of an existing file before reusing it.
+// If that target is corrupt, restore to a new key without writing over it.
+const stageVaultOriginal = async (
+  generation: number, row: VaultOriginalEntry, id: string, created: string[], previous?: DiskOriginal
+) => {
+  const recover = (key: string) => NativeVault.restoreOriginal({ generation, fileId: row.id, key })
+  let key = previous?.key ?? createId()
+  let disk
+  try {
+    disk = await recover(key)
+  } catch (error) {
+    if (!previous || (error as { code?: string } | null)?.code !== 'UNREADABLE') {
+      throw error
+    }
+    key = createId()
+    disk = await recover(key)
+  }
+  if (key !== previous?.key) { created.push(key) }
+  if (disk.key !== key || disk.size !== row.size || disk.sha256 !== row.sha256) {
+    throw new Error('Incomplete recovered original')
+  }
+  if (key !== previous?.key || previous.size !== disk.size || previous.type !== disk.type) {
+    await db.saveStagingDiskFile(id, { key, size: disk.size, type: disk.type })
+  }
 }
 
 /** Export the committed native copy even if the WebView database cannot be opened. */
@@ -781,27 +907,43 @@ export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean
       }
       set({
         phase: 'restoring',
-        restoreStage: 'sessions',
+        restoreStage: undefined,
+        resumeAt: undefined,
         processed: 0,
         total: state.sessionCount + state.originalCount,
         issue: undefined,
       })
       const { mergeHistory } = await import('./store.js')
       let savedCount = 0, kept = 0, skipped = 0, originals = 0, recoveredOpen = 0
+      let deferred = 0, lowSpace = false
       const required = new Map<string, string>()
       const keptMissing = new Map<string, string | null>()
       const repairs = new Map<string, string | null>()
+      const verifiedRevisions = new Map<string, string>()
       const supplied = new Set<string>()
       const restored = await mergeHistory(
-        (reserved, openChats) =>
+        (reserved, openChats, interrupted) =>
           serial(async () => {
             // A queued write can advance the vault while mergeHistory waits for local writes.
             // Read one generation and keep it stable until all originals are staged.
             const state = await settledStatus()
-            set({ total: state.sessionCount + state.originalCount })
+            set({
+              restoreStage: 'sessions',
+              total: state.sessionCount + state.originalCount,
+              resumeAt: interrupted ? {
+                sessions: Math.min(interrupted.sessions.size, state.sessionCount),
+                originals: Math.min(interrupted.files.size, state.originalCount),
+              } : undefined,
+            })
+            if (interrupted) {
+              logEvent('storage', 'history.vault-resume-started', {
+                alternateCount: interrupted.sessions.size, fileCount: interrupted.files.size,
+                generation: state.generation, sessionCount: state.sessionCount,
+              })
+            }
             const existing = new Set((await db.vaultSessionIndex()).map((row) => row.id))
             const staged = new Set<string>()
-            const stage = async (session: Session, pending: db.StoredFile[] = []) => {
+            const stage = async (session: Session, pending: db.StoredFile[] = [], revision?: string) => {
               const mapped = new Map<string, string>()
               const localOriginals: db.StoredFile[] = []
               const byId = new Map(pending.map((file) => [file.id, file.blob]))
@@ -821,7 +963,18 @@ export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean
                 await db.saveStagingFiles(localOriginals)
                 originals += localOriginals.length
               }
-              await db.addStagingSession(remapArchivedAttachments(session, (id) => mapped.get(id) ?? id))
+              const candidate = remapArchivedAttachments(session, (id) => mapped.get(id) ?? id)
+              if (revision && candidate === session && !localOriginals.length) {
+                verifiedRevisions.set(session.id, revision)
+              }
+              if (interrupted?.sessions.has(session.id)) {
+                if (!await matchesStagedChat(candidate)) {
+                  throw new BackupError('backupUnresolvedHistory')
+                }
+                interrupted.sessions.delete(session.id)
+              } else {
+                await db.addStagingSession(candidate)
+              }
               staged.add(session.id)
             }
             for await (const row of pages(state.generation, (args) =>
@@ -872,7 +1025,7 @@ export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean
                 kept++
               } else {
                 const fromOpen = open?.session === session
-                await stage(session, fromOpen ? open.files : undefined)
+                await stage(session, fromOpen ? open.files : undefined, fromOpen ? undefined : row.revision)
                 if (fromOpen) {
                   open.restoredId = session.id
                   recoveredOpen++
@@ -883,6 +1036,9 @@ export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean
             }
             if (savedCount + kept + skipped !== state.sessionCount) {
               throw new Error('Incomplete recovery index')
+            }
+            if (interrupted?.sessions.size) {
+              throw new BackupError('backupUnresolvedHistory')
             }
             for (const open of openChats.values()) {
               if (open.restoredId) {
@@ -904,6 +1060,10 @@ export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean
             }
             let listed = 0
             set({ restoreStage: 'originals' })
+            logEvent('storage', 'history.vault-restore-bodies-checked', {
+              sessionCount: savedCount, keptCount: kept, skippedCount: skipped,
+              fileCount: state.originalCount, automatic: Boolean(automatic),
+            })
             for await (const row of pages(state.generation, (args) =>
               NativeVault.listOriginals(args)
             )) {
@@ -917,33 +1077,56 @@ export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean
                 destinations.add(row.id)
                 repairs.set(row.id, keptMissing.get(row.id) ?? null)
               }
+              let copied = false
               for (const id of destinations) {
-                const key = createId()
-                const disk = await NativeVault.restoreOriginal({
-                  generation: state.generation,
-                  fileId: row.id,
-                  key,
-                })
-                created.push(key)
-                if (disk.key !== key || disk.size !== row.size || disk.sha256 !== row.sha256) {
-                  throw new Error('Incomplete recovered original')
+                const previous = interrupted?.files.get(id)
+                // Don't repeatedly allocate more files after running out of space.
+                if (lowSpace && !previous) {
+                  deferred++
+                  continue
                 }
-                await db.saveStagingDiskFile(id, { key, size: disk.size, type: disk.type })
+                try {
+                  await stageVaultOriginal(state.generation, row, id, created, previous)
+                } catch (error) {
+                  const code = (error as { code?: string } | null)?.code
+                  if (previous || existing.size || !savedCount || destinations.size !== 1 ||
+                      (code !== 'NO_SPACE' && code !== 'UNREADABLE')) {
+                    throw error
+                  }
+                  // Never block all readable chats on a missing original. Preserve
+                  // the reference and independent copy so the file can be retried.
+                  deferred++
+                  lowSpace = code === 'NO_SPACE'
+                  continue
+                }
+                interrupted?.files.delete(id)
+                copied = true
               }
-              if (destinations.size) {
+              if (copied) {
                 originals++
                 supplied.add(row.id)
+              }
+              if (listed % 100 === 0) {
+                logEvent('storage', 'history.vault-restore-progress', {
+                  processed: listed, total: state.originalCount, fileCount: originals, skippedCount: deferred,
+                })
               }
               set({ processed: state.sessionCount + listed })
             }
             if (listed !== state.originalCount) {
               throw new Error('Incomplete original index')
             }
+            if (interrupted?.files.size) {
+              throw new BackupError('backupUnresolvedHistory')
+            }
+            if ((interrupted || deferred) && (await NativeVault.status()).generation !== state.generation) {
+              throw Object.assign(new Error('Recovery copy changed'), { code: 'CHANGED' })
+            }
             set({ restoreStage: 'commit' })
           }),
         async () => (savedCount || kept || recoveredOpen ? new Set<string>() : null),
         () => removeDiskOriginals(created),
-        repairs,
+        { originals: repairs, verifiedRevisions },
         { onlyAfterLoss: automatic }
       )
       if (!restored) {
@@ -955,7 +1138,8 @@ export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean
         sessions: restored.added,
         originals,
         kept: kept + restored.kept,
-        missing: wanted.size - supplied.size,
+        missing: wanted.size - supplied.size - deferred,
+        ...(deferred && { deferred, lowSpace }),
         ...(skipped > 0 && { skipped }),
       }
       recovered = true
@@ -965,12 +1149,20 @@ export const restoreHistoryVault = ({ automatic = false }: { automatic?: boolean
         fileCount: result.originals, missingOriginalCount: result.missing,
         automatic: Boolean(automatic), partial: automatic === 'missing',
       })
+      if (deferred) {
+        logEvent('storage', 'history.vault-originals-deferred', {
+          fileCount: deferred, reason: lowSpace ? 'space' : 'unreadable',
+        }, 'warn')
+      }
       if (automatic && (result.sessions || result.skipped)) {
-        showToast({
+        // A first-run notice can still be open after the WebView lost its settings.
+        // Let the chat screen deliver this result when the user can see it.
+        set({ recoveredNotice: {
           key: result.skipped ? 'historyVaultAutoRestoredSkipped'
-            : result.missing ? 'historyVaultAutoRestoredPartial' : 'historyVaultAutoRestored',
-          params: { count: result.sessions, missing: result.missing, skipped: result.skipped ?? 0 },
-        })
+            : deferred ? (lowSpace ? 'historyVaultAutoLowSpace' : 'historyVaultAutoUnreadableFiles')
+            : 'historyVaultAutoRestored',
+          params: { count: result.sessions, skipped: result.skipped ?? 0, deferred },
+        } })
       }
       return result
     } catch (error) {

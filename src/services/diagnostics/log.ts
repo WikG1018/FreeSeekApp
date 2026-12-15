@@ -61,6 +61,12 @@ const db = () =>
       }
       store.createIndex('level', 'level')
     },
+    terminated() {
+      // A WebView bucket eviction can invalidate the separate log database too.
+      // Use a fresh handle for subsequent events and retain this signal natively.
+      dbPromise = undefined
+      logEvent('storage', 'history.diagnostic-store-terminated', {}, 'warn')
+    },
   }).catch((error) => {
     dbPromise = undefined
     throw error

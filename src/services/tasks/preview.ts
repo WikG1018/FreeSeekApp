@@ -27,6 +27,7 @@ export type ArtifactReading =
   | { kind: 'table'; sheets: PreviewSheet[] }
   | { kind: 'text'; format: 'md' | 'json' | 'txt'; text: string }
   | { kind: 'project'; files: SourceProject }
+  | { kind: 'video'; blob: Blob }
   | { kind: 'model'; buffer: ArrayBuffer; format: 'glb' | 'stl' }
 
 const sameNamespaceChildren = (element: Element, namespace: string) =>
@@ -132,6 +133,12 @@ export const readArtifact = async (
   textOnly = false
 ): Promise<ArtifactReading> => {
   const kind = taskFileKind(file.name)
+  if (kind === 'webm') {
+    if (blob.size > 12_000_000 || new DataView(await blob.slice(0,4).arrayBuffer()).getUint32(0) !== 0x1a45dfa3) {
+      throw new Error('Invalid video')
+    }
+    return { kind: 'video', blob: blob.slice(0, blob.size, 'video/webm') }
+  }
   if (kind === 'html') {
     if (blob.size > FILE_LIMIT) {
       throw new Error('HTML exceeds the reading preview limit')

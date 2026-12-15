@@ -52,7 +52,70 @@
 
 .description { margin: 0; line-height: 1.65; }
 .startup .error { margin-top: 12px; }
-.startup .progress { margin-top: 24px; }
+.upgrade {
+  width: min(100%, 21rem);
+  padding: calc(var(--fs-safe-top, 0px) + 12px) 0 calc(var(--fs-safe-bottom, 0px) + 28px);
+  text-align: center;
+  color: var(--dsw-alias-label-primary);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.meter {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  margin: 0 auto 28px;
+}
+.meter svg, .dial {
+  grid-area: 1 / 1;
+  width: min(100%, clamp(148px, 10rem, 196px));
+  aspect-ratio: 1;
+}
+.meter svg {
+  fill: none;
+  stroke: var(--fs-accent-fill);
+  stroke-width: 5px;
+}
+.meter .track { stroke: var(--fs-accent-wash); }
+.meter circle + circle { transition: stroke-dashoffset 240ms ease-out; }
+.meter .checking { animation: checking-database 1.4s linear infinite; }
+@keyframes checking-database { to { transform: rotate(360deg); } }
+.dial {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: clamp(26px, 1.8rem, 38px);
+  line-height: 1.15;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dial img { width: 32%; height: 32%; object-fit: contain; }
+.dial small { font-size: 0.62em; margin-left: 2px; }
+.upgrade h2 { margin: 0 0 10px; font-size: 1.5rem; line-height: 1.35; }
+.explanation, .deviceHint {
+  margin: 0 auto;
+  color: var(--dsw-alias-label-secondary);
+  line-height: 1.65;
+}
+.explanation { font-size: 0.9375rem; max-width: 17em; white-space: pre-line; }
+.stage {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 8px;
+  color: var(--fs-accent-text);
+  margin: 28px auto 6px;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.deviceHint { font-size: 0.8125rem; }
+@media (prefers-reduced-motion: reduce) {
+  .meter .checking { animation: none; }
+  .meter circle + circle { transition: none; }
+}
 .progressLabel { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .progressLabel > :first-child { color: var(--dsw-alias-label-primary); }
 .count { flex: none; font-variant-numeric: tabular-nums; }

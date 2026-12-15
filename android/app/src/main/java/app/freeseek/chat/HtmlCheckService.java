@@ -26,6 +26,7 @@ public final class HtmlCheckService extends Service {
     static final long REQUEST_MS = LOAD_MS + OBSERVE_MS + 3000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView page;
+    private String job;
     private ResultReceiver reply;
     private int observed;
     private int latestStart;
@@ -39,12 +40,18 @@ public final class HtmlCheckService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         latestStart = startId;
+        if (intent != null && intent.hasExtra("cancelCapture")) {
+            if (job != null && job.equals(intent.getStringExtra("cancelCapture"))) finish("unavailable", null);
+            else if (reply == null) stopSelfResult(startId);
+            return START_NOT_STICKY;
+        }
         ResultReceiver receiver = intent == null ? null : intent.getParcelableExtra("reply");
         if (reply != null) {
             if (receiver != null) receiver.send(0, result("unavailable", null));
             return START_NOT_STICKY;
         }
         reply = receiver;
+        job = intent == null ? null : intent.getStringExtra("job");
         observed = 0;
         stage = "prepare";
         final boolean inspectMotion = intent != null && intent.getBooleanExtra("inspectMotion", false);
@@ -54,6 +61,8 @@ public final class HtmlCheckService extends Service {
             return START_NOT_STICKY;
         }
         try {
+            String options = intent.getStringExtra("scene");
+            final JSONObject scene = options == null ? null : new JSONObject(options);
             WorkspacePreviewActivity.configureStorage();
             page = new WebView(this);
             WebSettings settings = page.getSettings();
@@ -99,7 +108,13 @@ public final class HtmlCheckService extends Service {
                             if (page != view) return;
                             view.evaluateJavascript("!!document.body", value -> {
                                 if (page != view) return;
-                                if ("true".equals(value) && inspectMotion) inspectPage(view);
+                                if ("true".equals(value) && scene != null) {
+                                    stage = "render";
+                                    handler.removeCallbacks(timeout);
+                                    handler.postDelayed(timeout, 14000);
+                                    new SceneCapture(view, handler, reply, scene, () -> page == view,
+                                        () -> finish("opened", null), () -> finish("unavailable", null)).run();
+                                } else if ("true".equals(value) && inspectMotion) inspectPage(view);
                                 else finish("true".equals(value) ? "opened" : "unavailable", null);
                             });
                         }, 250);
@@ -116,11 +131,21 @@ public final class HtmlCheckService extends Service {
                     return true;
                 }
             });
-            page.layout(0, 0, 390, 640);
+            if (scene == null) {
+                page.layout(0, 0, 390, 640);
+            } else {
+                boolean landscape = scene.optBoolean("landscape");
+                int w = landscape ? 640 : 360, h = landscape ? 360 : 640;
+                page.setInitialScale(100);
+                page.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null);
+                page.measure(android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(h, android.view.View.MeasureSpec.EXACTLY));
+                page.layout(0, 0, w, h);
+            }
             stage = "load";
             handler.postDelayed(timeout, LOAD_MS);
             page.loadUrl(ENTRY);
-        } catch (RuntimeException error) {
+        } catch (RuntimeException | org.json.JSONException error) {
             finish("unavailable", null);
         }
         return START_NOT_STICKY;

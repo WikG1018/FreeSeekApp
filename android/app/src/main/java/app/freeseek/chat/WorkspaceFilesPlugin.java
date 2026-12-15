@@ -390,6 +390,17 @@ public class WorkspaceFilesPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void cancelScene(PluginCall call) {
+        String job = call.getString("job");
+        if (job != null && job.length() <= 96) {
+            try {
+                getContext().startService(new Intent(getContext(), HtmlCheckService.class).putExtra("cancelCapture", job));
+            } catch (RuntimeException ignored) { /* The isolated process has its own deadline. */ }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
     public void checkHtml(PluginCall call) {
         String html = call.getString("html");
         if (html == null || html.getBytes(StandardCharsets.UTF_8).length > MAX_FILE || Build.VERSION.SDK_INT < 28) {
@@ -399,6 +410,9 @@ public class WorkspaceFilesPlugin extends Plugin {
         Handler main = new Handler(Looper.getMainLooper());
         AtomicBoolean settled = new AtomicBoolean();
         long started = android.os.SystemClock.elapsedRealtime();
+        String scene = call.getString("scene");
+        if (scene != null && scene.length() > 4096) { call.reject("Scene too large"); return; }
+        JSArray frames = new JSArray();
         Runnable timeout = () -> {
             if (!settled.compareAndSet(false, true)) return;
             DiagnosticsLog.record(getContext(), "chat", "task.html.checked", new JSObject()
@@ -408,7 +422,15 @@ public class WorkspaceFilesPlugin extends Plugin {
         };
         android.os.ResultReceiver reply = new android.os.ResultReceiver(main) {
             @Override protected void onReceiveResult(int code, android.os.Bundle data) {
-                if (data == null || !settled.compareAndSet(false, true)) return;
+                if (data == null || settled.get()) return;
+                if (code == 1 && scene != null) {
+                    byte[] frame = data.getByteArray("frame");
+                    if (frame != null && data.getInt("index") == frames.length() && frames.length() < 120) {
+                        frames.put(android.util.Base64.encodeToString(frame, android.util.Base64.NO_WRAP));
+                    }
+                    return;
+                }
+                if (!settled.compareAndSet(false, true)) return;
                 main.removeCallbacks(timeout);
                 String status = data.getString("status", "unavailable");
                 int bits = data.getInt("observed", 0);
@@ -418,13 +440,15 @@ public class WorkspaceFilesPlugin extends Plugin {
                     new JSObject().put("status", status).put("observed", bits)
                         .put("stage", data.getString("stage", "busy"))
                         .put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started));
-                call.resolve(new JSObject().put("status", status).put("detail", data.getString("detail", "")).put("observed", facts));
+                call.resolve(new JSObject().put("status", status).put("detail", data.getString("detail", "")).put("observed", facts)
+                    .put("frames", frames));
             }
         };
         try {
-            main.postDelayed(timeout, HtmlCheckService.REQUEST_MS);
+            main.postDelayed(timeout, scene == null ? HtmlCheckService.REQUEST_MS : 23000);
             getContext().startService(new Intent(getContext(), HtmlCheckService.class)
                 .putExtra("reply", reply).putExtra("html", html)
+                .putExtra("scene", scene).putExtra("job", call.getString("job"))
                 .putExtra("inspectMotion", Boolean.TRUE.equals(call.getBoolean("inspectMotion", false))));
         } catch (RuntimeException error) {
             main.removeCallbacks(timeout);

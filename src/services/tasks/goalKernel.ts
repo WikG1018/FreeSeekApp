@@ -15,6 +15,7 @@ import { excerptEvidence, textExcerpt, textPosition } from './readerRange.js'
 import { MAX_AGENT_PLAN_STEPS, needsConfirmedRetry, recordTaskAnswer, taskQuestion, taskRequestLimit, type AgentTaskRun } from './runState.js'
 import type { TaskReadResult } from './evidence.js'
 import type { TaskArtifact, TaskPlanStep, TaskStep } from './tools.js'
+import { loadTaskTools, loadToolName, MAX_SERIAL_CALLS, MAX_TASK_CALLS, readWidth } from '../api/taskBatches.js'
 import { foregroundTools } from './creatorTools.js'
 import { addCacheCounts, normalizeProviderUsage, providerResponseModel } from '../api/providerUsage.js'
 import type { CacheCounts } from '../api/types.js'
@@ -45,9 +46,10 @@ export type GoalInput = {
 }
 type GoalEffect =
   | { kind: 'model'; body: Json }
-  | { kind: 'public'; url: string; raw?: boolean }
+  | { kind: 'public'; url: string; raw?: boolean; more?: { url: string; raw?: boolean }[] }
   | { kind: 'save'; name: string; mimeType: string; base64: string }
 type Observation = {
+  more?: Observation[]
   status?: number
   content?: string
   type?: string
@@ -62,6 +64,7 @@ type Observation = {
   artifact?: TaskArtifact
 }
 type Pending = {
+  more?: Pending[]
   token: string
   step?: TaskStep
   operation: 'model' | 'source' | 'pin' | 'write' | 'foreground' | 'question'
@@ -149,6 +152,7 @@ const inputOf = (source: unknown) => {
 }
 
 const allowedTools = new Set([
+  loadToolName,
   'ask_task_question',
   'update_task_plan',
   'verify_goal_criteria',
@@ -399,7 +403,10 @@ const suspend = (
 ) => {
   state.run = { ...state.run, status, reason }
   if (state.pending?.step) {
-    state.steps.push({ ...state.pending.step, status: 'stopped', detail: reason })
+    for (const action of [state.pending, ...(state.pending.more ?? [])]) {
+      if (action.step) { state.steps.push({ ...action.step, status: 'stopped', detail: reason }) }
+    }
+    state.steps = state.steps.slice(-240)
   }
   state.pending = undefined
 }
@@ -632,6 +639,10 @@ export const next = (json: string, now: number): string => {
       }
       const format = formatOf(call.name, args)
       const kind: TaskStep['kind'] =
+        call.name === 'phone_action' || call.name === 'assist_phone' ? 'phone' :
+        call.name === 'export_animation' ? 'animation' :
+        call.name === 'inspect_visual' ? 'visual' :
+        call.name === 'create_3d_model' ? 'model3d' :
         call.name === 'browse_github_repository'
           ? 'github'
           : call.name === 'browser_open'
@@ -668,6 +679,11 @@ export const next = (json: string, now: number): string => {
           kind: 'tool',
           detail: 'unknown-tool',
         })
+      } else if (call.name === loadToolName) {
+        outcome(state, loadTaskTools(state.definitions, args))
+      } else if (readWidth(call.name) === 1 &&
+          turn.calls.slice(0, state.outputs.length).filter(item => readWidth(item.name) === 1).length >= MAX_SERIAL_CALLS) {
+        outcome(state, failure('Not executed. Continue remaining operations in smaller batches.'), step)
       } else if (call.name === 'ask_task_question') {
         const pendingQuestion = taskQuestion(step.id, args)
         step.kind = 'clarification'
@@ -715,6 +731,26 @@ export const next = (json: string, now: number): string => {
             recordSource(state, pending, cached)
           } else {
             effect = { kind: 'public', url: request.url, raw: request.raw }
+            // Resolve every address against the pre-batch allowlist. Navigation and
+            // revision pinning change state and must not run ahead of other reads.
+            if (call.name !== 'browser_open' && !request.pin) {
+              const seen = new Set([request.url])
+              for (const next of turn.calls.slice(state.outputs.length + 1, state.outputs.length + 3)) {
+                if (next.name !== call.name) { break }
+                const input = inputOf(next.input)
+                const target = sourceRequest(state, next.name, input)
+                const key = next.name + ':' + JSON.stringify(input)
+                if (!target || target.pin || seen.has(target.url) || state.pages?.[target.url] || state.cache[key]) { break }
+                seen.add(target.url)
+                const extra: Pending = {
+                  operation: 'source', source: target.url, media: next.name, args: input, token: key,
+                  step: { ...step, id: state.run.id + '-call-' + ++state.sequence,
+                    file: text(input.path || input.url || input.repository_url).slice(0, 140) || undefined },
+                }
+                state.pending.more = [...(state.pending.more ?? []), extra]
+                effect.more = [...(effect.more ?? []), { url: target.url, raw: target.raw }]
+              }
+            }
           }
         }
       } else if (format) {
@@ -743,7 +779,7 @@ export const next = (json: string, now: number): string => {
       continue
     }
     if (turn) {
-      state.request = compactTaskResults(turn.continuation(state.outputs), state.protocol)
+      state.request = compactTaskResults(turn.continuation(state.outputs), state.protocol, state.contextBudget)
       state.response = undefined
       state.outputs = []
       state.idleRounds = state.worked ? 0 : state.idleRounds + 1
@@ -824,7 +860,7 @@ export const apply = (json: string, result: string): string => {
           suspend(state, 'output-limit')
           return JSON.stringify(state)
         }
-        if (turn && turn.calls.length > 24) {
+        if (turn && turn.calls.length > MAX_TASK_CALLS) {
           suspend(state, 'no-progress')
         } else if (!turn) {
           state.run = refreshDeliveryChecks(state.run, files, state.steps)
@@ -839,7 +875,7 @@ export const apply = (json: string, result: string): string => {
               suspend(state, gap)
             } else {
               state.deliveryReminder = true
-              state.request = compactTaskResults(continueGoalConversation(state.request, state.protocol, answer, instruction, asArray(response.output)), state.protocol)
+              state.request = compactTaskResults(continueGoalConversation(state.request, state.protocol, answer, instruction, response), state.protocol, state.contextBudget)
               state.response = undefined
             }
           } else if (state.run.criteria.length && !remaining.length) {
@@ -866,9 +902,9 @@ export const apply = (json: string, result: string): string => {
                   state.protocol,
                   answer,
                   prompt,
-                  asArray(response.output)
+                  response
                 ),
-                state.protocol
+                state.protocol, state.contextBudget
               )
               state.response = undefined
             }
@@ -906,7 +942,10 @@ export const apply = (json: string, result: string): string => {
       outcome(state, failure('The local file could not be saved.'), pending.step)
     }
   } else {
-    recordSource(state, pending, value)
+    const { more, ...first } = value
+    recordSource(state, pending, first)
+    pending.more?.forEach((read, index) =>
+      recordSource(state, read, more?.[index] ?? { error: 'read-failed' }))
   }
   return JSON.stringify(state)
 }
@@ -1028,7 +1067,11 @@ export const view = (json: string): string => {
     run,
     plan,
     artifacts,
-    steps: pending?.step ? [...steps, pending.step] : steps,
+    steps: pending?.step ? [...steps, pending.step, ...(pending.more ?? []).map(child => child.step)] : steps,
+    ...(pending?.step && pending.more && { readBatch: {
+      id: pending.step.id, total: pending.more.length + 1, completed: 0,
+      ids: [pending.step.id, ...pending.more.map(child => child.step?.id)],
+    } }),
     answer,
     usage,
     usageEntries,

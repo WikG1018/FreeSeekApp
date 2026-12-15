@@ -1,6 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
-import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
+import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import { setSessionAgent, setSessionMemoryPaused, useChatStore } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
 import { providerModelLabel, useProviders } from '../../services/providers.js'
@@ -9,6 +9,7 @@ import { Modal, closeTopModal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { Row, Section, SwitchRow } from '../settings/SettingsRows.js'
 import { openSettings } from '../settings/settingsDialogState.js'
+import { PersonaPicker } from './PersonaPicker.js'
 import styles from '../settings/AssistantSettings.module.css'
 
 export const useSessionAgent = (sessionId: string | null) => {
@@ -16,13 +17,13 @@ export const useSessionAgent = (sessionId: string | null) => {
     sessionId === null ? state.draftAgent : state.sessionCache[sessionId]?.agent
   )
   return useAssistantLibrary(({ data }) =>
-    ref && !isWindowsDesktop() ? data.agents.find(({ id }) => id === ref.id) : undefined
+    ref && !isAgentDesktop() ? data.agents.find(({ id }) => id === ref.id) : undefined
   )
 }
 
 export const useChatMode = (sessionId: string | null) =>
   useChatStore((state) =>
-    isWindowsDesktop()
+    isAgentDesktop()
       ? 'chat'
       : sessionId === null
         ? state.draftMode
@@ -51,7 +52,8 @@ export const SessionAssistant = ({
       footer={<Button onClick={closeTopModal}>{t('close')}</Button>}
     >
       <div className={styles.stack}>
-        {!isWindowsDesktop() && (agents.length > 0 || session.agent) && (
+        {!current && session.mode !== 'agent' && <PersonaPicker session={session} onManage={close} />}
+        {!isAgentDesktop() && (agents.length > 0 || session.agent) && (
           <Select
             settingRow="value"
             ariaLabel={t('assistantPick')}
@@ -74,7 +76,7 @@ export const SessionAssistant = ({
             }}
           />
         )}
-        {!isWindowsDesktop() && session.agent && !current && (
+        {!isAgentDesktop() && session.agent && !current && (
           <p className={styles.hint}>{t('assistantAgentMissing')}</p>
         )}
         {current && (

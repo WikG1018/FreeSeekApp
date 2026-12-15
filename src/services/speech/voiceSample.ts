@@ -1,5 +1,5 @@
 import { ApiError } from '../api/client.js'
-import { synthesizeMiMo, TTS_SAMPLE_RATE, type MiMoSpeechProfile } from '../api/speech.js'
+import { synthesizeMiMo, TTS_SAMPLE_RATE, type SpeechProfile } from '../api/speech.js'
 import { loadFile } from '../chat/db.js'
 import { MAX_ROLE_SAMPLE_BYTES, type RoleVoiceSample } from './roleMarkers.js'
 
@@ -7,7 +7,7 @@ const WAV_HEADER = 44
 
 /** Store a short synthetic reference as 24 kHz mono WAV, which the clone endpoint accepts. */
 export const generateRoleVoiceSample = async (
-  profile: MiMoSpeechProfile,
+  profile: SpeechProfile,
   text: string,
   description: string,
   style: string,

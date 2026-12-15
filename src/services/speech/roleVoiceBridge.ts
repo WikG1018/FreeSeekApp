@@ -5,8 +5,8 @@ import { applyParsedRoles, sessionRoles, storedSessionRoles } from './roleTable.
 import { hasRoleMarkers, MAX_ROLES, parseRoleMarkers } from './roleMarkers.js'
 import { logEvent } from '../diagnostics/log.js'
 import { beginLiveRoleReadAloud, stopReadAloud } from './readAloud.js'
-import { readyRoleSpeech } from './roleSpeech.js'
-import type { MiMoSpeechProfile } from '../api/speech.js'
+import { MAX_LIVE_PART, readyRoleSpeech } from './roleSpeech.js'
+import type { SpeechProfile } from '../api/speech.js'
 import type { VoiceRole } from './roleMarkers.js'
 
 /**
@@ -43,7 +43,7 @@ export const streamRoleVoice = (
   reply: AssistantMessage,
   roles: VoiceRole[],
   preferences: RoleVoiceSettings,
-  profile: MiMoSpeechProfile,
+  profile: SpeechProfile,
   narratorLabel: string,
   onError: (error: unknown) => void,
   resume = false
@@ -83,6 +83,12 @@ export const streamRoleVoice = (
       stopReadAloud()
       return
     }
+    // A partial word or clause cannot be read yet. Don't parse the whole story on every token.
+    const appended = text.slice(previous.length)
+    if (!terminal && text.startsWith(previous) && text.length - cursor < MAX_LIVE_PART &&
+      !/[。！？.!?\n⟧〕】］\]」』]/.test(appended)) {
+      return
+    }
     if (text !== previous || terminal) {
       const parsed = parseRoleMarkers(text, roles, {
         includeNarration: true,
@@ -97,14 +103,15 @@ export const streamRoleVoice = (
       cursor = result.cursor
       previous = text
       if (result.segments.length) {
-        const active = applyParsedRoles(roles, parsed)
+        const active = applyParsedRoles(roles, parsed, roles.length + parsed.newRoles.length)
         const speaking = new Set(result.segments.map(({ roleId }) => roleId))
         for (const role of active) {
           if (speaking.has(role.id) && !cast.has(role.id)) {
             cast.set(role.id, role)
           }
         }
-        audio.append(result.segments, [...cast.values()])
+        // Keep earlier speakers stable, but include the full cast when assigning new voices.
+        audio.append(result.segments, active.map((role) => cast.get(role.id) ?? role))
       }
     }
     if (terminal) {
@@ -139,7 +146,8 @@ export const withReplyRoles = (
   reply: AssistantMessage,
   roleVoice: RoleVoiceSettings
 ): Session => {
-  if (session.mode === 'agent' || !roleVoiceActive(roleVoice, reply.agent) || reply.status !== 'done') {
+  if (session.mode === 'agent' || !roleVoiceActive(roleVoice, reply.agent) ||
+    reply.status !== 'done' || reply.stopReason === 'refusal') {
     return session
   }
   const text = roleVoiceReplyText(reply)

@@ -1,5 +1,5 @@
 import type { MessageUsage } from '../api/types.js'
-import type { AssistantMessage, ReplyUsageEntry } from './types.js'
+import type { AssistantMessage, ReplyUsageEntry, Session } from './types.js'
 import { addCacheCounts, recordedCache } from '../api/providerUsage.js'
 
 export const usageEntries = (message: AssistantMessage): ReplyUsageEntry[] => {
@@ -13,6 +13,50 @@ export const usageEntries = (message: AssistantMessage): ReplyUsageEntry[] => {
     requestedModel: entry.requestedModel ?? (entry.providerId === undefined ||
       entry.providerId === message.connection?.providerId ? message.model ?? undefined : undefined),
   }))
+}
+
+export type UsageEntry = ReplyUsageEntry & { source?: 'memory' }
+
+const billingInputs = (usage: MessageUsage): MessageUsage => {
+  const { cache_counts, server_tool_use } = usage
+  return {
+    input_tokens: usage.input_tokens,
+    output_tokens: usage.output_tokens,
+    cache_creation_input_tokens: usage.cache_creation_input_tokens,
+    cache_read_input_tokens: usage.cache_read_input_tokens,
+    cache_counts: cache_counts && { hit: cache_counts.hit, input: cache_counts.input },
+    standalone_search_requests: usage.standalone_search_requests,
+    server_tool_use: server_tool_use && {
+      web_search_requests: server_tool_use.web_search_requests,
+      tool_search: server_tool_use.tool_search,
+      tool_fetch: server_tool_use.tool_fetch,
+      tool_image_search: server_tool_use.tool_image_search,
+    },
+  }
+}
+
+// Keep only the inputs needed to reprice a request. Never retain blocks, the
+// prompt, tool results, connection credentials or inherited branch snapshots.
+export const sessionUsageEntries = (session: Session): UsageEntry[] => {
+  const entries: UsageEntry[] = []
+  for (const message of session.messages) {
+    if (message.role !== 'assistant') {
+      continue
+    }
+    for (const { createdAt, usage, model, requestedModel, providerId } of usageEntries(message)) {
+      entries.push({ createdAt, usage: billingInputs(usage), model, requestedModel, providerId })
+    }
+  }
+  for (const charge of session.compressionUsage ?? []) {
+    entries.push({
+      createdAt: charge.createdAt,
+      usage: billingInputs(charge.usage),
+      model: charge.model,
+      providerId: charge.connection?.providerId,
+      source: charge.source,
+    })
+  }
+  return entries
 }
 
 export const sumMessageUsage = (

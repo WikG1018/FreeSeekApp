@@ -109,7 +109,14 @@ const loadIdleConversation = async (id: string) => {
 const detached = (session: Session, targetId: string): Session => {
   const contents = mapSessionMessages(session, (message) => {
     if (message.role === 'user') {
-      return { ...message, files: message.files.map((file) => ({ ...file, serverId: null })) }
+      return {
+        ...message,
+        files: message.files.map((file) => {
+          const copy = { ...file, serverId: null }
+          delete copy.imageSizeChecked
+          return copy
+        }),
+      }
     }
     if (message.status === 'pending' || message.status === 'streaming') {
       return fail('SYNC_INCOMPLETE')

@@ -23,12 +23,13 @@ import {
   setSessionMemoryPaused,
   useChatStore,
 } from '../../services/chat/store.js'
-import { usePersonas } from '../../services/personas.js'
+import { localizePersona, selectedPersona, usePersonas } from '../../services/personas.js'
+import { useSettings } from '../../services/settings.js'
 import { providerModelContextLimits, providerModelLabel, useProviders } from '../../services/providers.js'
 import { IconCloseOutline16 } from '../base/icons.js'
 import { useOptionPanel } from '../base/OptionPanel.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
-import { useSessionAgent } from '../session/SessionAssistant.js'
+import { useChatMode, useSessionAgent } from '../session/SessionAssistant.js'
 import { SwitchRow } from '../settings/SettingsRows.js'
 import styles from './ContextUsage.module.css'
 
@@ -66,9 +67,12 @@ export const ContextUsage = memo(function ContextUsage({
     stable.current = session
   }, [session])
   const inheritance = useChatStore((state) => (sessionId === null ? state.inheritFrom : null))
+  const locale = useSettings((state) => state.locale)
+  const mode = useChatMode(sessionId)
+  const draftId = useChatStore((state) => sessionId === null ? state.draftPersonaId : undefined)
   const defaultPrompt = usePersonas((state) =>
-    sessionId === null
-      ? state.personas.find((item) => item.id === state.defaultId)?.prompt
+    sessionId === null && mode !== 'agent'
+      ? localizePersona(selectedPersona(state, draftId), locale).prompt
       : undefined
   )
   const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)

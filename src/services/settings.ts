@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { diagnosticError, logEvent, registerLogSecret } from './diagnostics/log.js'
 import type { TtsVoice } from './api/speech.js'
+import { geminiSettings, type GeminiSpeechSettings } from './speech/geminiVoices.js'
 import { DEFAULT_EXTRA_VOICE, DEFAULT_NARRATOR_VOICE, MIMO_PRESET_VOICES, type MiMoPresetVoice } from './speech/roleMarkers.js'
 import { defaultAgentTools, type AgentTool, type AgentToolPolicy } from './tasks/policy.js'
 import { normalizeLocation, type UserLocation } from './location.js'
@@ -31,8 +32,11 @@ export type RoleVoiceSettings = {
    * 朗读用哪套语音服务：
    * - follow：跟随所选供应商里的小米 MiMo 配置（同一个 Key 能聊天也能朗读）
    * - custom：单独填写语音服务地址与 Key，用于只提供 TTS 的服务或想分开计费
+   * - gemini：使用 Google AI Studio 密钥，普通朗读可独立选择是否共用
    */
-  source: 'follow' | 'custom'
+  source: 'follow' | 'custom' | 'gemini'
+  plainSource: 'deepseek' | 'gemini'
+  gemini: GeminiSpeechSettings
   /** source=follow 时可选指定某个已配置的供应商；null 表示自动找 MiMo */
   providerId: string | null
   /** source=custom 时的语音服务 */
@@ -193,6 +197,8 @@ const initialThirdPartySearch = (): ThirdPartySearch => {
 const DEFAULT_ROLE_VOICE: RoleVoiceSettings = {
   enabled: false,
   source: 'follow',
+  plainSource: 'deepseek',
+  gemini: geminiSettings(),
   providerId: null,
   custom: { url: '', apiKey: '', model: '', designModel: '' },
   leadVoice: 'description',
@@ -211,9 +217,13 @@ const initialRoleVoice = (): RoleVoiceSettings => {
       if (apiKey) {
         registerLogSecret(apiKey)
       }
+      const gemini = geminiSettings(value.gemini)
+      registerLogSecret(gemini.apiKey)
       return {
         enabled: value.enabled === true,
-        source: value.source === 'custom' ? 'custom' : 'follow',
+        source: value.source === 'custom' || value.source === 'gemini' ? value.source : 'follow',
+        plainSource: value.plainSource === 'gemini' ? 'gemini' : 'deepseek',
+        gemini,
         providerId: typeof value.providerId === 'string' && value.providerId ? value.providerId : null,
         custom: {
           url: typeof custom.url === 'string' ? custom.url : '',
@@ -440,6 +450,7 @@ export const setProSearchOn = (proSearchOn: boolean) => {
 export const setRoleVoice = (patch: Partial<RoleVoiceSettings>): boolean => {
   const roleVoice = { ...useSettings.getState().roleVoice, ...patch }
   registerLogSecret(roleVoice.custom.apiKey)
+  registerLogSecret(roleVoice.gemini.apiKey)
   if (!write(KEYS.roleVoice, JSON.stringify(roleVoice))) {
     return false
   }

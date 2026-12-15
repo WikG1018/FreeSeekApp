@@ -1,3 +1,4 @@
+import { MAX_SERIAL_CALLS, MAX_TASK_CALLS, readBatchEnd, readWidth } from './taskBatches.js'
 import { ApiError } from './errorTypes.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import type { ProviderProfile } from '../providers.js'
@@ -36,16 +37,19 @@ const parameters = {
   additionalProperties: false,
 }
 export type SearchInput = { query: string; count: number }
-export type SearchOutput = { text: string; isError?: boolean; sourceUrls?: string[] }
+export type SearchOutput = { text: string; isError?: boolean; sourceUrls?: string[]; references?: string[]; images?: string[] }
 export type SearchTool = {
   execute: (input: SearchInput, timeoutMs: number) => Promise<SearchOutput>
   unavailable: () => void
 }
 
-export type ToolDefinition = { name: string; description: string; parameters: Json }
+export type ToolDefinition = { name: string; description: string; parameters: Json; deferred?: boolean }
 export type TaskToolset = {
   definitions: ToolDefinition[]
   statefulNames?: string[]
+  promptBudget?: number
+  beginReads?: (total: number) => void
+  endReads?: (processed: number, last: boolean) => Promise<void>
   execute: (name: string, input: unknown, timeoutMs: number) => Promise<SearchOutput>
   unavailable: () => void
   limited: (reason: AgentStopReason) => void
@@ -183,7 +187,6 @@ export async function* streamWithProviderSearch(
 }
 
 const TASK_ARGUMENT_LIMIT = 160_000
-const TASK_BATCH_LIMIT = 24
 const TASK_FALLBACK_ROUNDS = 40
 const TASK_TOOL_TIMEOUT_MS = 25_000
 
@@ -207,7 +210,7 @@ export async function* streamWithTaskTools(
   for (let round = 0; tools.beforeRound || round < TASK_FALLBACK_ROUNDS; round++) {
     signal.throwIfAborted()
     if (round > 1) {
-      request = compactTaskResults(request, protocol)
+      request = compactTaskResults(request, protocol, tools.promptBudget)
     }
     const blocked = await tools.beforeRound?.(request)
     if (blocked) {
@@ -218,10 +221,11 @@ export async function* streamWithTaskTools(
     let turn: ProviderToolTurn | undefined
     let outputLimited = false
     let text = ''
+    const collector = collectProviderSearchTurn(request, protocol, TASK_ARGUMENT_LIMIT)
     try {
       // The transport owns its header, byte and model-progress deadlines. A second timer
       // here can abort right before it reports a recoverable interruption.
-      const iterator = stream(request, collectProviderSearchTurn(request, protocol, TASK_ARGUMENT_LIMIT))
+      const iterator = stream(request, collector)
       try {
         for (;;) {
           const result = await iterator.next()
@@ -269,13 +273,13 @@ export async function* streamWithTaskTools(
     if (!turn) {
       const followup = await tools.followupAfterAnswer?.(text)
       if (followup) {
-        request = continueGoalConversation(request, protocol, text, followup)
+        request = continueGoalConversation(request, protocol, text, followup, collector.replay())
         continue
       }
       tools.finish?.()
       return
     }
-    if (turn.calls.length > TASK_BATCH_LIMIT) {
+    if (turn.calls.length > MAX_TASK_CALLS) {
       tools.failedCall?.('tool-batch-too-large')
       tools.limited('no-progress')
       return
@@ -290,38 +294,56 @@ export async function* streamWithTaskTools(
     }
 
     const outputs: SearchOutput[] = []
-    for (const call of turn.calls) {
+    const execute = async (call: ProviderToolTurn['calls'][number]): Promise<SearchOutput> => {
       signal.throwIfAborted()
       const raw = typeof call.input === 'string' ? call.input : JSON.stringify(call.input)
       const parsed = raw && raw.length <= TASK_ARGUMENT_LIMIT ? parseArguments(raw) : undefined
-      if (
-        !allowed.has(call.name) ||
-        !parsed ||
-        typeof parsed !== 'object' ||
-        Array.isArray(parsed)
-      ) {
+      if (!allowed.has(call.name) || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         tools.failedCall?.(allowed.has(call.name) ? 'invalid-arguments' : 'unknown-tool')
-        outputs.push({
-          isError: true,
-          text: 'This tool or its arguments are unavailable. Use an enabled tool with valid arguments.',
-        })
-        continue
+        return { isError: true, text: 'Use an enabled tool with valid arguments.' }
       }
       const key = call.name + ':' + raw
       const cached = stateful.has(call.name) ? undefined : completed.get(key)
-      if (cached) {
-        outputs.push(cached)
-        continue
-      }
+      if (cached) { return cached }
       const output = await tools.execute(call.name, parsed, TASK_TOOL_TIMEOUT_MS)
       signal.throwIfAborted()
       if (!stateful.has(call.name) && !output.isError && completed.size < 120) {
         completed.set(key, output)
       }
-      outputs.push(output)
-      if (tools.waiting?.()) {
-        return
+      return output
+    }
+
+    let serial = 0
+    let groupEnd = 0
+    for (let i = 0; i < turn.calls.length;) {
+      const end = readBatchEnd(turn.calls, i)
+      if (end === i + 1 && i >= groupEnd) {
+        outputs.push(readWidth(turn.calls[i].name) === 1 && ++serial > MAX_SERIAL_CALLS
+          ? { isError: true, text: 'Not executed. Continue remaining operations in smaller batches.' }
+          : await execute(turn.calls[i]))
+      } else {
+        if (i >= groupEnd) {
+          groupEnd = end
+          while (groupEnd < turn.calls.length && turn.calls[groupEnd].name === turn.calls[i].name) { groupEnd++ }
+          tools.beginReads?.(groupEnd - i)
+        }
+        try {
+          // Keep the order of the original IDs even when the slowest read finishes last.
+          const results = await Promise.all(turn.calls.slice(i, end).map(async call => {
+            try {
+              return await execute(call)
+            } catch {
+              return { isError: true, text: 'This read failed. Other reads are independent.' }
+            }
+          }))
+          signal.throwIfAborted()
+          outputs.push(...results)
+        } finally {
+          await tools.endReads?.(end - i, end >= groupEnd || signal.aborted || !!tools.waiting?.())
+        }
       }
+      if (tools.waiting?.()) { return }
+      i = end
     }
     request = turn.continuation(outputs)
   }

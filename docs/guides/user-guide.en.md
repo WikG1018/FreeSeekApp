@@ -54,7 +54,8 @@ Web endpoints need to accept cross-origin requests from the FreeSeek website. Us
 - Sidebar search matches titles and text in the visible conversation branch. Expand a chat to see more results and choose a match to jump to it. Reopening the sidebar restores the query and page. Switching reply versions refreshes the results. Scroll to load adjacent older or newer messages. Tap **Latest** to return to the newest messages.
 - Pin conversations from their menu. Use the sidebar sort control to group chats by time or type. Enable model and reasoning controls in Chat preferences to change them above the composer.
 - In an ordinary Flash chat, Smart search uses DeepSeek's server-side tools. For V4 Pro or a compatible custom model, configure a search service under Advanced API configuration. The model calls search when needed and can cite its sources.
-- Use the plus button to attach files, select photos, or take a photo where supported. Image and PDF support depends on the selected model and endpoint. FreeSeek can extract text from supported documents locally. Open an image to zoom or use the available file preview to read and save an original.
+- Use the plus button to attach files, select photos, or take a photo where supported. Image and PDF support depends on the selected model and endpoint. FreeSeek can extract text from supported documents locally. Tap a photo or document in the composer to check it before sending. Closing the preview keeps your draft. You can also zoom in on photos and read supported documents in chat. On the web, other files download as originals.
+- When reusing older images with DeepSeek, FreeSeek checks their dimensions and resizes the upload copy if needed. Your original stays on the device.
 
 The ring above the composer estimates how much of the model window the current request may use, including historical context and space reserved for the reply. DeepSeek lists a 1M-token window for Flash and V4 Pro. A custom model uses its configured or known limit. Conversation usage totals sum requests over time. [DeepSeek context limits](https://api-docs.deepseek.com/quick_start/pricing/)
 
@@ -104,6 +105,8 @@ Deleting a chat removes its recovery copy. Originals shared with other chats are
 2. **Move from DeepSeek.** Export chats in the DeepSeek app's data management settings. Select that ZIP from **Import chat history** in FreeSeek. Reading imported history requires no model key.
 3. **Restore or merge.** Choose a FreeSeek ZIP from the same import entry. New chats are added alongside existing history. When a conversation ID is duplicated, choose to keep the local copy or use the backup. Two separate chats with the same title remain separate.
 4. **Check before committing.** Review the counts and conflicts. Cancelling before the commit or an import validation failure preserves the existing records. If a supported archive contains some unrecoverable chats, review the skip count before importing the rest.
+
+Choose **Hide** during import to collapse the panel. Select **View progress** above the composer or in **Settings → Data management** to reopen it. Keep the app in the foreground and review any duplicate chats before merging.
 
 Supported ZIP64 archives can contain large backups. Individual decoded sessions have a 256 MiB read limit and are also subject to complexity and available space. Keep the app in the foreground while importing a large ZIP. A missing original can be supplied again from your device. Set up API keys and endpoints separately on the new device.
 

@@ -45,7 +45,8 @@ const Native = registerPlugin<{
     listener: (result: { sessionId?: string }) => void
   ): Promise<PluginListenerHandle>
   cancel(options: { id: string }): Promise<void>
-  checkHtml(options: { html: string; inspectMotion: boolean }): Promise<HtmlCheck>
+  checkHtml(options: { html: string; inspectMotion: boolean; scene?: string; job?: string }): Promise<HtmlCheck & { frames?: string[] }>
+  cancelScene(options: { job: string }): Promise<void>
   preview(options: {
     id: string
     entry: string
@@ -63,6 +64,23 @@ const Native = registerPlugin<{
 
 export const workspaceDeviceFiles = () =>
   Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('WorkspaceFiles')
+
+export const captureScene = async (html: string, options: {
+  frames?: number; seconds?: number; landscape?: boolean; actions?: unknown[]; video?: boolean
+}, signal: AbortSignal) => {
+  signal.throwIfAborted()
+  if (!workspaceDeviceFiles() || new Blob([html]).size > 256 * 1024) { return [] }
+  const job = createId()
+  const cancel = () => { void Native.cancelScene({ job }).catch(() => {}) }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const result = await Native.checkHtml({ html, inspectMotion: false, job, scene: JSON.stringify(options) })
+    signal.throwIfAborted()
+    return result.status === 'opened' ? result.frames ?? [] : []
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
 
 export const checkHtmlStartup = async (html: string, signal: AbortSignal, inspectMotion = false): Promise<HtmlCheck> => {
   if (workspaceDeviceFiles()) {

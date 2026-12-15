@@ -1,6 +1,41 @@
 import { validateProviderUrl, type ProviderProfile } from '../providers.js'
 import type { RoleVoiceSettings } from '../settings.js'
-import type { MiMoSpeechProfile } from '../api/speech.js'
+import type { SpeechProfile } from '../api/speech.js'
+import { GEMINI_SPEECH_URL, type GeminiSpeechSettings } from './geminiVoices.js'
+
+/** Only a direct Google connection can lend a key. Never forward gateway keys or chat headers. */
+export const reusableGeminiProfiles = (profiles: ReadonlyArray<ProviderProfile>) =>
+  profiles.filter((profile) => {
+    if (profile.protocol !== 'gemini' || !profile.apiKey.trim()) {
+      return false
+    }
+    try {
+      const url = new URL(profile.url)
+      return url.origin === 'https://generativelanguage.googleapis.com' &&
+        /^\/(?:v1(?:beta)?\/?)?$/.test(url.pathname) && !url.username && !url.password &&
+        !url.search && !url.hash
+    } catch {
+      return false
+    }
+  })
+
+export const geminiSpeechProfile = (
+  profiles: ReadonlyArray<ProviderProfile>, settings: GeminiSpeechSettings
+): SpeechProfile | null => {
+  const { providerId, model, voice, narrator, extra } = settings
+  const key = providerId
+    ? reusableGeminiProfiles(profiles).find((profile) => profile.id === providerId)?.apiKey
+    : settings.apiKey
+  if (!key?.trim()) {
+    return null
+  }
+  return {
+    id: providerId ?? 'gemini-speech', revision: 'gemini-speech', name: 'Google Gemini',
+    protocol: 'gemini', apiKey: key.trim(), url: GEMINI_SPEECH_URL, model,
+    models: [], modelListUrl: '', headers: {}, extraBody: {},
+    geminiSpeech: { voice, narrator, extra },
+  }
+}
 
 const usesMiMoHost = (profile: ProviderProfile) => {
   try {
@@ -26,8 +61,11 @@ export const reusableVoiceProfiles = (profiles: ReadonlyArray<ProviderProfile>) 
  */
 export const roleVoiceProfile = (
   profiles: ReadonlyArray<ProviderProfile>,
-  roleVoice: Pick<RoleVoiceSettings, 'source' | 'providerId' | 'custom'>
-): MiMoSpeechProfile | null => {
+  roleVoice: Pick<RoleVoiceSettings, 'source' | 'providerId' | 'custom' | 'gemini'>
+): SpeechProfile | null => {
+  if (roleVoice.source === 'gemini') {
+    return geminiSpeechProfile(profiles, roleVoice.gemini)
+  }
   if (roleVoice.source === 'custom') {
     const { url, apiKey, model, designModel } = roleVoice.custom
     if (!url.trim() || !apiKey.trim()) {
@@ -35,7 +73,10 @@ export const roleVoiceProfile = (
     }
     // 单独配置的语音服务不落进供应商列表：每次按需合成一个临时 profile
     try {
-      validateProviderUrl(url)
+      // An AI Studio address entered on the MiMo form must never receive MiMo references.
+      if (new URL(validateProviderUrl(url)).hostname === 'generativelanguage.googleapis.com') {
+        return null
+      }
     } catch {
       return null
     }

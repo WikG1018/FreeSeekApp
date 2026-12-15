@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { beginDiagnosticOperation, diagnosticError } from '../../services/diagnostics/log.js'
 import {
@@ -40,6 +40,9 @@ type Stats = UsageStats
 const UsageTrend = ({ days }: { days: DayUsage[] }) => {
   const t = useTranslate()
   const [index, setIndex] = useState(days.length - 1)
+  // A touch on a native range can fire input before the browser knows if
+  // the user is scrolling. Commit a tap on release, or a horizontal drag.
+  const touch = useRef<{ x: number; y: number; vertical?: boolean; pending?: number }>()
   const selected = days[index]
   const cost = displayCost(selected)
   const count = t('usageModelRequestCount', { count: formatTokens(selected.requests) })
@@ -70,12 +73,43 @@ const UsageTrend = ({ days }: { days: DayUsage[] }) => {
           ))}
           <input
             type="range"
+            data-edge-pan-y=""
             aria-label={t('usageLast14Days')}
             aria-valuetext={`${selected.date} · ${count} · ${cost}`}
             min={0}
             max={days.length - 1}
             value={index}
-            onChange={(event) => setIndex(event.currentTarget.valueAsNumber)}
+            onPointerDown={(event) => {
+              touch.current = event.pointerType === 'touch' && event.isPrimary
+                ? { x: event.clientX, y: event.clientY } : undefined
+            }}
+            onPointerMove={(event) => {
+              const start = touch.current
+              if (!start || start.vertical !== undefined) {
+                return
+              }
+              const dx = Math.abs(event.clientX - start.x)
+              const dy = Math.abs(event.clientY - start.y)
+              if (Math.max(dx, dy) >= 5) {
+                start.vertical = dy >= dx
+              }
+            }}
+            onPointerUp={() => {
+              const start = touch.current
+              if (start?.vertical === undefined && start?.pending !== undefined) {
+                setIndex(start.pending)
+              }
+              touch.current = undefined
+            }}
+            onPointerCancel={() => { touch.current = undefined }}
+            onChange={(event) => {
+              const next = event.currentTarget.valueAsNumber
+              if (touch.current && touch.current.vertical !== false) {
+                touch.current.pending = next
+              } else {
+                setIndex(next)
+              }
+            }}
           />
         </div>
       </div>
@@ -168,8 +202,14 @@ export const UsageContent = ({
   }
   if (loading) {
     return (
-      <div className={styles.content}>
-        <div className={styles.loading}>{t('sessionLoading')}</div>
+      <div className={styles.content} aria-busy="true">
+        <div className={styles.hero}>
+          <div className={styles.heroTop}>
+            <span className={styles.heroLabel}>{t('usageTotalCost')}</span>
+            {pricingLink}
+          </div>
+          <div className={styles.loading} role="status">{t('usageCalculating')}</div>
+        </div>
       </div>
     )
   }

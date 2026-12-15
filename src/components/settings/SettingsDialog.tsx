@@ -27,7 +27,7 @@ import { historyVaultAvailable, refreshHistoryVault, useHistoryVault } from '../
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
 import { hasHistoryVaultCopy, type HistoryVaultResult } from '../session/HistoryVaultRecovery.js'
 import { Button } from '../base/Button.js'
-import { Modal } from '../base/Modal.js'
+import { Modal, closeTopModal } from '../base/Modal.js'
 import { closeMobileSider } from '../sider/mobileSiderState.js'
 import { showToast } from '../base/toastState.js'
 import { releaseBackupImportSource, saveBackup } from '../../services/saveBackup.js'
@@ -78,19 +78,18 @@ import { HistoryVaultSettings } from './HistoryVaultSettings.js'
 import { StorageUsage } from './StorageUsage.js'
 import { SyncCloudPage, SyncLanPage, SyncPage } from './SyncSettings.js'
 import { AboutLinks } from './AboutLinks.js'
-import type { Persona } from '../../services/personas.js'
-import { PersonaEditor, PersonaLibrary } from '../personas/PersonaLibrary.js'
+import { isBuiltin, type Persona } from '../../services/personas.js'
+import { PersonaLibrary } from '../personas/PersonaLibrary.js'
+import { PersonaEditor } from '../personas/PersonaEditor.js'
 
 /** 构建期注入的应用版本（rspack HtmlRspackPlugin 的 application-version meta） */
 const APP_VERSION =
   document.querySelector('meta[name="application-version"]')?.getAttribute('content') ?? '—'
 const useDiagnosticExport = create(() => ({ busy: false }))
 
-/** 目录、返回及跨屏布局由 SettingsShell 管理，导入中的文件随弹窗保留。 */
+/** 导入任务跟随应用挂载。设置页可收起，原件和待确认的选择不会因切页丢失。 */
 type VaultResultProps = { onVaultResult: (result: HistoryVaultResult) => void }
 
-export const SettingsDialog = ({ onVaultResult }: VaultResultProps) =>
-  useSettingsDialog((state) => state.open) ? <SettingsRoot onVaultResult={onVaultResult} /> : null
 import type { AgentProfile } from '../../services/assistants/library.js'
 import { MemoryActivityPage } from './MemoryActivityPage.js'
 import { AgentDetailsPage, AgentToolsPage } from './AssistantWorkflowPages.js'
@@ -106,16 +105,45 @@ import {
   type AgentDraft,
 } from './AssistantSettings.js'
 
-const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
+export const SettingsDialog = ({ onVaultResult }: VaultResultProps) => {
+  const open = useSettingsDialog((state) => state.open)
+  const historyImport = useHistoryImport()
+  return (
+    <>
+      {open && <SettingsRoot onVaultResult={onVaultResult} historyImport={historyImport} />}
+      <input
+        ref={historyImport.inputRef}
+        type="file"
+        accept=".zip,application/zip,application/x-zip-compressed"
+        hidden
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          if (file) {
+            historyImport.select(file)
+          }
+        }}
+      />
+      {historyImport.file && !historyImport.minimized && (
+        <ImportConfirm key={historyImport.preview ? 'review' : historyImport.phase === 'idle' ? 'select' : 'progress'}
+          historyImport={historyImport} />
+      )}
+      {historyImport.result !== null && <ImportDone historyImport={historyImport} />}
+    </>
+  )
+}
+
+const SettingsRoot = ({ onVaultResult, historyImport }: VaultResultProps & {
+  historyImport: ReturnType<typeof useHistoryImport>
+}) => {
   const [guideOpen, setGuideOpen] = useState(
     () => !useSettings.getState().apiKey || useSettingsDialog.getState().showTutorial
   )
   const [persona, setPersona] = useState<Persona>({ id: '', name: '', prompt: '' })
+  const [personaSearch, setPersonaSearch] = useState('')
   const [agentEditor, setAgentEditor] = useState<{ initial: AgentDraft; previous?: AgentProfile }>(
     () => ({ initial: emptyAgent() })
   )
-  const historyImport = useHistoryImport(),
-    historyDelete = useHistoryDelete()
+  const historyDelete = useHistoryDelete()
   const ready = useChatStore((state) => state.ready)
   const initError = useChatStore((state) => state.initError)
   const replacing = useChatStore((state) => state.importingHistory)
@@ -146,8 +174,10 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
       : 'providerCatalog'
   return (
     <>
-      <SettingsShell backTarget={pageId === 'providerConnection' ? connectionParent : undefined}>
-        {(page, open, finish) => {
+      <SettingsShell backTarget={pageId === 'providerConnection' ? connectionParent : undefined}
+        pageTitle={pageId !== 'personaEdit' ? undefined
+          : !persona.id ? 'personaAdd' : isBuiltin(persona) ? 'personaDetails' : 'settingsEditPersona'}>
+        {(page, open, finish, actionBar) => {
           switch (page) {
             case 'account':
               return (
@@ -247,11 +277,16 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
             case 'providerSpeech':
             case 'chatSpeech':
               return <ProviderSpeechPage onDone={() => finish()} />
+            case 'plainSpeech':
+              return <ProviderSpeechPage plain onDone={() => finish()} />
             case 'chat':
-              return <ChatPreferencesPage openSpeech={() => open('chatSpeech')} />
+              return <ChatPreferencesPage openSpeech={() => open('chatSpeech')}
+                openPlain={() => open('plainSpeech')} />
             case 'personas':
               return (
                 <PersonaLibrary
+                  search={personaSearch}
+                  setSearch={setPersonaSearch}
                   onEdit={(value) => {
                     setPersona(value)
                     open('personaEdit')
@@ -259,7 +294,13 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
                 />
               )
             case 'personaEdit':
-              return <PersonaEditor persona={persona} onDone={() => finish()} />
+              return <PersonaEditor key={persona.id} persona={persona} onCopy={setPersona} actionBar={actionBar}
+                onDone={(saved) => {
+                  if (saved && !persona.id) {
+                    setPersonaSearch('')
+                  }
+                  finish('personas')
+                }} />
             case 'appearance':
               return <AppearancePage />
             case 'assistantSettings':
@@ -376,8 +417,6 @@ const SettingsRoot = ({ onVaultResult }: VaultResultProps) => {
           }
         }}
       </SettingsShell>
-      {historyImport.file && <ImportConfirm historyImport={historyImport} />}
-      {historyImport.result !== null && <ImportDone historyImport={historyImport} />}
       {historyDelete.opened && <DeleteAllConfirm historyDelete={historyDelete} />}
     </>
   )
@@ -668,7 +707,14 @@ const AboutInfoPage = () => {
         <p className={styles.paragraph}>{t('settingsPrivacyText')}</p>
       </Section>
       <Section title={t('settingsPrivacyServicesTitle')}>
-        <p className={styles.paragraph}>{t('settingsPrivacyServices')}</p>
+        <dl className={styles.privacyServices}>
+          {(['Chat', 'Search', 'Speech', 'Sync', 'Updates'] as const).map(service => (
+            <div key={service}>
+              <dt>{t(`settingsPrivacy${service}`)}</dt>
+              <dd>{t(`settingsPrivacy${service}Help`)}</dd>
+            </div>
+          ))}
+        </dl>
       </Section>
       <Section title={t('settingsPrivacyReportsTitle')}>
         <p className={styles.paragraph}>{t('settingsPrivacyReports')}</p>
@@ -921,20 +967,7 @@ const ImportConfirm = ({
   const reselect = errorKey !== null && needsAnotherBackup.has(errorKey)
   const legacyStaging = errorKey === 'backupLegacyStaging'
   const unresolved = errorKey === 'backupUnresolvedHistory'
-  const percent =
-    progress && progress.total > 0
-      ? Math.min(
-          100,
-          Math.round(
-            ((progress.processed +
-              (progress.reading && progress.reading.total > 0
-                ? progress.reading.bytes / progress.reading.total
-                : 0)) /
-              progress.total) *
-              100
-          )
-        )
-      : null
+  const { percent, progressLabel } = historyImport
   const title = preview
     ? hasConflicts
       ? 'historyImportConflictsTitle'
@@ -961,23 +994,16 @@ const ImportConfirm = ({
     <Modal
       title={t(title)}
       centered
-      dismissible={!showingProgress}
-      onClose={historyImport.cancel}
+      onClose={showingProgress ? historyImport.minimize : historyImport.cancel}
       footer={
         <div className={styles.importFooter}>
           {showingProgress ? (
             <div className={styles.importBusy} role="status">
               <span className={styles.importSpinner} aria-hidden />
-              <span>
-                {phase === 'checking'
-                  ? t('historyImportChecking')
-                  : phase === 'reading' && progress && progress.processed < progress.total
-                    ? t('historyImportProgress', {
-                        processed: progress.processed,
-                        total: progress.total,
-                      })
-                    : t('historyImportWriting')}
-              </span>
+              <span>{progressLabel}</span>
+              <Button variant="outlined" size="s" onClick={closeTopModal}>
+                {t('historyImportMinimize')}
+              </Button>
             </div>
           ) : (
             <>
@@ -1037,6 +1063,9 @@ const ImportConfirm = ({
                 total: (progress.reading.total / 1024 / 1024).toFixed(1),
               })}
             </div>
+          )}
+          {progress?.sessions && (
+            <div className={styles.importProgressHint}>{t('historyImportSessions', progress.sessions)}</div>
           )}
           <div className={styles.importProgressHint}>{t('historyImportNoClose')}</div>
         </div>
@@ -1114,6 +1143,14 @@ const statusText = (t: ReturnType<typeof useTranslate>, status: Status): string 
   status ? t(status.key, status.reason ? { message: t(status.reason) } : status.params) : ''
 
 const useHistoryImport = () => {
+  const t = useTranslate()
+  const minimized = useSettingsDialog((state) => state.importMinimized)
+  const minimize = () => {
+    if (importing.current && !pendingChoice.current) {
+      useSettingsDialog.setState({ importMinimized: true })
+    }
+  }
+  const expand = () => useSettingsDialog.setState({ importMinimized: false })
   const inputRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [status, setStatus] = useState<Status>(null)
@@ -1123,6 +1160,7 @@ const useHistoryImport = () => {
     processed: number
     total: number
     reading?: { bytes: number; total: number }
+    sessions?: { processed: number; total: number }
   } | null>(null)
   const [errorKey, setErrorKey] = useState<TranslationKey | null>(null)
   const [preview, setPreview] = useState<HistoryImportPreview | null>(null)
@@ -1210,12 +1248,18 @@ const useHistoryImport = () => {
     setErrorKey(null)
     setProgress(null)
     setPhase('checking')
+    let nextPaint = 0
     try {
       const result = await importHistory(
         file,
-        (processed, total, reading) => {
+        (processed, total, reading, sessions) => {
+          const now = performance.now()
+          if (processed < total && now < nextPaint) {
+            return
+          }
+          nextPaint = now + 80
           setPhase(processed < total ? 'reading' : 'writing')
-          setProgress({ processed, total, reading })
+          setProgress({ processed, total, reading, sessions })
         },
         (preview) =>
           new Promise((resolve) => {
@@ -1223,6 +1267,8 @@ const useHistoryImport = () => {
               resolve(null)
               return
             }
+            // 有重复项或缺少原件时必须等用户选择，不能静默覆盖。
+            expand()
             pendingChoice.current = resolve
             setUseBackup(new Set())
             setPreview(preview)
@@ -1233,7 +1279,11 @@ const useHistoryImport = () => {
       if (result) {
         const { added, kept, replaced } = result
         setStatus({ key: 'historyImportDoneBody', params: { added, kept, replaced } })
-        setResult(result)
+        if (useSettingsDialog.getState().importMinimized) {
+          showToast({ key: 'historyImportDoneBody', params: { added, kept, replaced } })
+        } else {
+          setResult(result)
+        }
       }
     } catch (error) {
       const key = error instanceof BackupError ? error.key : 'historyImportFailed'
@@ -1241,6 +1291,7 @@ const useHistoryImport = () => {
       setStatus({ key, error: true })
     } finally {
       importing.current = false
+      expand()
       if (!mounted.current) {
         releaseSource()
       }
@@ -1248,7 +1299,18 @@ const useHistoryImport = () => {
     }
   }
 
+  const percent = progress && progress.total > 0
+    ? Math.min(phase === 'writing' ? 100 : 99, Math.round(100 * (
+        progress.processed + (progress.reading?.total ? progress.reading.bytes / progress.reading.total : 0)
+      ) / progress.total))
+    : null
+  const progressLabel = phase === 'checking'
+    ? t('historyImportChecking')
+    : phase === 'reading' && progress
+      ? t('historyImportProgress', { processed: progress.processed, total: progress.total })
+      : t('historyImportWriting')
   return {
+    minimized, minimize, expand, percent, progressLabel,
     inputRef,
     openPicker: () => {
       const input = inputRef.current
@@ -1277,6 +1339,7 @@ const useHistoryImport = () => {
       logEvent('backup', 'import.file-selected', { bytes: next.size })
       setErrorKey(null)
       setStatus(null)
+      expand()
       setProgress(null)
       setFile(next)
     },
@@ -1306,26 +1369,26 @@ const ImportHistory = ({
       <Row
         icon={<IconUploadOutline14 />}
         label={t('historyImport')}
-        description={t('guideFileType')}
-        disabled={disabled}
+        description={historyImport.minimized ? historyImport.progressLabel : t('guideFileType')}
+        value={historyImport.minimized ? t('historyImportExpand') : undefined}
+        target={historyImport.minimized ? 'import-progress' : undefined}
+        disabled={disabled && !historyImport.minimized}
         onClick={() => {
-          if (!disabled) {
+          if (historyImport.minimized && historyImport.file) {
+            historyImport.expand()
+          } else if (!disabled) {
             historyImport.openPicker()
           }
         }}
       />
-      <input
-        ref={historyImport.inputRef}
-        type="file"
-        accept=".zip,application/zip,application/x-zip-compressed"
-        hidden
-        onChange={(event) => {
-          const file = event.target.files?.[0]
-          if (file) {
-            historyImport.select(file)
-          }
-        }}
-      />
+      {historyImport.minimized && historyImport.file && (
+        <div className={styles.importSourceProgress}>
+          <ImportProgressBar label={t('historyImportBusyTitle')} percent={historyImport.percent} />
+          {historyImport.progress?.sessions && (
+            <div className={styles.importProgressHint}>{t('historyImportSessions', historyImport.progress.sessions)}</div>
+          )}
+        </div>
+      )}
       {!historyImport.file && historyImport.preparing && (
         <div className={styles.importSourceProgress}>
           <div className={styles.importSourceLine}>

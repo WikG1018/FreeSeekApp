@@ -1,0 +1,4 @@
+<resources>
+    <string name="phone_assist_name">FreeSeek · 跨应用协助</string>
+    <string name="phone_assist_description">你选好应用并确认后，FreeSeek 会查看这个应用的可见内容，帮你搜索、查找文字或翻页。必要时会短暂核对搜索框的回车键用途。你可以随时停止。页面内容留在手机上，模型只收到执行状态。</string>
+</resources>

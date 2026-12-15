@@ -12,6 +12,7 @@ import {
 import { sessionOriginalIds } from './sessionData.js'
 import type { PendingSend, PendingSendMove, PendingSendRecord } from './pendingSend.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
+import { useStorageHeadroom } from '../storageHeadroom.js'
 import { blobChunks, jsonBlob } from './history/jsonBlob.js'
 import {
   browserHistoryLocks,
@@ -27,6 +28,7 @@ import { readLocalCheckpoint, readPreviousHistory, recordHistoryCheckpoint } fro
 import { createId } from '../../utils/id.js'
 import type { StartupPagePreference } from '../settings.js'
 import { historyVaultAvailable } from './historyVaultNative.js'
+import { sessionUsageEntries, type UsageEntry } from './usage.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
 const DB_VERSION = 15
@@ -39,11 +41,14 @@ export type StoredFile = {
   blob: Blob
 }
 type ArchivedFile = (StoredFile | { id: string; disk: DiskOriginal }) & { revision?: string }
-const originalRevision = (file?: ArchivedFile): string | null => {
+type FileHeader = { id: string; bytes: number; disk?: DiskOriginal; revision?: string }
+const fileHeaders = (files: object): Promise<FileHeader[]> | undefined =>
+  'fileHeaders' in files && typeof files.fileHeaders === 'function' ? files.fileHeaders() : undefined
+const originalRevision = (file?: ArchivedFile | FileHeader): string | null => {
   if (!file) {
     return null
   }
-  return file.revision ?? ('disk' in file ? 'disk:' + file.disk.key : 'original-inline')
+  return file.revision ?? ('disk' in file && file.disk ? 'disk:' + file.disk.key : 'original-inline')
 }
 
 /** 文件引用留在摘要中，删除会话时通过索引判断原件是否仍被引用。 */
@@ -100,10 +105,11 @@ type CompressionRecord = {
 }
 type WorkspaceImportReceipt = { id: string; keep: string[] }
 type HistoryState = boolean | StartupPagePreference |
+  { usageIndex: UsageIndexRow } |
   { activeChat: string | null } | { vaultCommit: string } | { workspaceImport: WorkspaceImportReceipt } | CompressionRecord |
   { pendingSend: PendingSendRecord } | { pendingOriginal: Blob }
 
-interface ChatDB extends DBSchema {
+export interface ChatDB extends DBSchema {
   /** Each pair can be active or staging. IndexedDB commits the selection with the chat list. */
   sessions: { key: string; value: StoredSession }
   files: { key: string; value: ArchivedFile }
@@ -132,6 +138,8 @@ const WORKSPACE_IMPORT_KEY = 'historyWorkspaceImport'
 const INCOMPLETE_FILE_REFERENCES_KEY = 'incompleteFileReferences'
 const compressionKey = (id: string) => 'compression:' + id
 const compressionKeys = () => IDBKeyRange.bound('compression:', 'compression;', false, true)
+const usageKey = (id: string) => 'usage-v1:' + id
+const usageKeys = () => IDBKeyRange.bound('usage-v1:', 'usage-v1;', false, true)
 const compressionRecord = (state?: HistoryState) =>
   state && typeof state === 'object' && 'compression' in state ? state.compression : undefined
 const pendingSendKey = (id: string) => 'pendingSend:' + id
@@ -334,6 +342,7 @@ const abortTransaction = (tx: { abort(): void }) => {
 
 // 每个操作拿到连接后立即创建事务；IndexedDB 按创建顺序执行范围重叠的事务，读取总能看到之前发起的写入。
 const openHistory = () => {
+  const openedAt = performance.now()
   let previousVersion: number | undefined
   let blockedTimer: ReturnType<typeof setTimeout> | undefined
   let abandoned = false
@@ -369,7 +378,9 @@ const openHistory = () => {
       if (dbPromise === opening) {
         dbPromise = null
       }
-      logEvent('storage', 'history.connection-terminated', {}, 'warn')
+      logEvent('storage', 'history.connection-terminated', {
+        elapsedMs: Math.round(performance.now() - openedAt),
+      }, 'warn')
       // 连接被系统中断后，内存里的会话列表可能已经与库对不上（库被清空时会只剩幽灵条目）。
       // 通知上层重新读一次列表，别让用户对着已经不存在的会话点来点去。
       try {
@@ -508,7 +519,33 @@ const openHistory = () => {
     })
   return opening
 }
-const getDB = () => (dbPromise ??= openHistory())
+const getDB = () => {
+  if (dbPromise) {
+    return dbPromise
+  }
+  if (Capacitor.getPlatform() !== 'android' || !Capacitor.isPluginAvailable('ChatDatabase')) {
+    return (dbPromise = openHistory())
+  }
+  let old: ReturnType<typeof openHistory> | undefined
+  const opening = import('./androidHistory.js')
+    .then(({ openAndroidHistory }) =>
+      openAndroidHistory(() => (old = openHistory()), HISTORY_STORES, DB_VERSION)
+    )
+    .then(async (database) => {
+      // The legacy connection's close handler compares its own opening promise.
+      if (old && database === (await old) && dbPromise === opening) {
+        dbPromise = old
+      }
+      return database
+    })
+    .catch((error: unknown) => {
+      if (dbPromise === opening) {
+        dbPromise = null
+      }
+      throw error
+    })
+  return (dbPromise = opening)
+}
 
 // The WebView can be killed after a chat is committed but before localStorage flushes.
 // A stored null preserves an explicitly opened home screen across the same interruption.
@@ -799,6 +836,20 @@ const checkEmptyHistory = async (
   }
   const previous = await readPreviousHistory()
   const expected = previous.present || (previousSelection && !previous.confirmedEmpty)
+  // A killed Android restore can leave all of the bodies in the inactive bank.
+  // Only try recovery for a known history. A cancelled first-time ZIP import
+  // on a new installation must not block an otherwise empty home page.
+  if (expected && index.interruptedImport && historyVaultAvailable() &&
+      (await vaultCommitProof()).canResumeRestore) {
+    logEvent('storage', 'history.recovery-interrupted', {
+      activeCount: index.activeCount, alternateCount: index.alternateCount,
+      indexCount: index.indexCount, previousSessionCount: previous.sessionCount,
+    }, 'warn')
+    if (forReplacement) {
+      throw new BackupError('backupUnresolvedHistory')
+    }
+    throw new HistoryMissingError('empty-after-known-history', false)
+  }
   const canStartFresh = index.indexCount === 0 && index.alternateCount === 0
   if (!expected && previous.timedOut && !allowEmpty) {
     logEvent('storage', 'history.checkpoint-read-timed-out', {
@@ -1216,30 +1267,71 @@ export const loadSession = async (id: string): Promise<Session | undefined> => {
 
 export type VaultReceipt = { id: string; revisions: Map<string, string>; knownSessions?: number }
 const VAULT_COMMIT_KEY = 'lastCommittedRecoveryBatch'
-export const vaultCommitProof = async () => {
-  const view = await historyTransaction('readonly')
-  const [marker, active, alternate, index, empty, interrupted] = await Promise.all([
+const inspectVaultCommit = async (view: HistoryView) => {
+  const [marker, active, alternate, index, empty, interrupted, files, project] = await Promise.all([
     view.state.get(VAULT_COMMIT_KEY), view.sessions.count(), view.stagingSessions.count(),
     view.summaries.count(), view.state.get(CONFIRMED_EMPTY_KEY),
-    view.state.get(INCOMPLETE_STAGING_KEY), view.tx.done,
+    view.state.get(INCOMPLETE_STAGING_KEY), view.files.count(), view.state.get(WORKSPACE_IMPORT_KEY),
   ])
   const allEmpty = active === 0 && alternate === 0 && index === 0
   const emptyAfterLoss = allEmpty && empty !== true
+  // Only the native recovery reader can reconcile this state. Never treat it
+  // as permission to switch banks, export staging, or start an empty history.
+  const canResumeRestore = historyVaultAvailable() && interrupted === true && view.selectionConfirmed &&
+    active === 0 && index === 0 && files === 0 && empty !== true && project === undefined
   return {
     id: marker && typeof marker === 'object' && 'vaultCommit' in marker ? marker.vaultCommit : undefined,
     confirmedEmpty: allEmpty && empty === true,
     emptyAfterLoss,
-    canRestoreAutomatically: emptyAfterLoss && !view.selectionConflict && interrupted !== true,
+    canResumeRestore,
+    canRestoreAutomatically: canResumeRestore || (emptyAfterLoss && !view.selectionConflict && interrupted !== true),
     canRestoreMissing: active > 0 && index === active && alternate === 0 && empty !== true &&
       view.selectionConfirmed && interrupted !== true,
   }
+}
+
+export const vaultCommitProof = async () => {
+  const view = await historyTransaction('readonly')
+  const proof = await inspectVaultCommit(view)
+  await view.tx.done
+  return proof
+}
+
+export type InterruptedRecovery = { sessions: Set<string>; files: Map<string, DiskOriginal> }
+
+/** Called under the history replacement lock. Keep unverified work intact. */
+export const interruptedRecovery = async (): Promise<InterruptedRecovery | undefined> => {
+  const view = await historyTransaction('readonly')
+  if (!(await inspectVaultCommit(view)).canResumeRestore) {
+    await view.tx.done
+    return
+  }
+  const [keys, count, originals, fileCount] = await Promise.all([
+    view.stagingSessions.getAllKeys(), view.stagingSessions.count(),
+    view.stagingFiles.getAll(), view.stagingFiles.count(), view.tx.done,
+  ])
+  const files = new Map<string, DiskOriginal>()
+  for (const original of originals) {
+    if (!('disk' in original) || !original.disk?.key) {
+      throw new BackupError('backupUnresolvedHistory')
+    }
+    files.set(original.id, original.disk)
+  }
+  if (keys.length !== count || files.size !== fileCount) {
+    throw new BackupError('backupIncomplete')
+  }
+  return { sessions: new Set(keys), files }
 }
 const vaultRevision = (summary: StoredSessionSummary) =>
   summary.vaultRevision ?? summary.revision ?? 'legacy-' + summary.createdAt + '-' + summary.updatedAt
 
 // 附件可在正文不变时重新选取，另一个窗口也可能在同步途中更新原件。
-const syncRevision = async (files: HistoryView['files'], row: StoredSessionSummary) => {
-  const originals = await Promise.all(row.fileIds.map(async (id) => originalRevision(await files.get(id))))
+const syncRevision = async (
+  files: HistoryView['files'], row: StoredSessionSummary, headers?: Map<string, FileHeader>
+) => {
+  const originals = headers
+    ? row.fileIds.map(id => originalRevision(headers.get(id)))
+    : await Promise.all(row.fileIds.map(async (id) => originalRevision(await files.get(id))))
   return JSON.stringify([row.revision, vaultRevision(row), row.updatedAt, row.pinned, originals])
 }
 
@@ -1250,11 +1342,13 @@ export const syncHistoryIndex = async () => {
   if (!index.current || view.selectionConflict || historySelectionUnresolved(view, index)) {
     throw new BackupError('sessionListLoadFailed')
   }
+  const metadata = await fileHeaders(view.files)
+  const headers = metadata && new Map(metadata.map(file => [file.id, file]))
   const rows = await Promise.all(index.stored.map(async (row) => ({
     id: row.id,
     title: row.title,
     updatedAt: row.updatedAt,
-    revision: await syncRevision(view.files, row),
+    revision: await syncRevision(view.files, row, headers),
   })))
   await view.tx.done
   if (!rows.length) {
@@ -1317,7 +1411,12 @@ export const vaultSession = async (id: string, staging: boolean) => {
   }
 }
 
-export const vaultSnapshot = async (id: string, staging: boolean, savedRevision?: string) => {
+export const vaultSnapshot = async (
+  id: string,
+  staging: boolean,
+  savedRevision?: string,
+  includeSession = false
+) => {
   const saved = await readVaultRecord(id, staging)
   if (!saved) {
     return undefined
@@ -1326,10 +1425,17 @@ export const vaultSnapshot = async (id: string, staging: boolean, savedRevision?
   // Only reuse JSON encoded and committed by this running client at the exact revision.
   // Existing or restored records still go through the usual parse and validation path.
   if (!compression && isPacked(record) && revision === savedRevision && record.summary.revision === savedRevision) {
-    return { body: record.payload, fileIds: record.summary.fileIds, revision }
+    return {
+      body: record.payload, fileIds: record.summary.fileIds, revision,
+      // A manual check only needs to decode the chat if a referenced file is missing.
+      describe: includeSession ? () => unpackSession(record) : undefined,
+    }
   }
   const session = withCompressionRecord(await unpackSession(record), compression)
-  return { body: jsonBlob(session), fileIds: sessionOriginalIds(session), revision }
+  return {
+    body: jsonBlob(session), fileIds: sessionOriginalIds(session), revision,
+    describe: includeSession ? () => session : undefined,
+  }
 }
 
 export const vaultOriginal = async (id: string, staging: boolean) => {
@@ -1405,46 +1511,243 @@ export const loadAllSessions = async (): Promise<Session[]> => {
   return all
 }
 
-/** 用游标逐个处理会话，统计时只保留当前会话的内容。 */
-export const visitStoredSessions = async (
-  visit: (session: Session) => void,
-  signal?: AbortSignal
-): Promise<void> => {
+type UsageIndexRow = {
+  id: string
+  revision: string
+  vaultRevision?: string
+  entries: UsageEntry[]
+}
+
+type UsageRow = Pick<UsageIndexRow, 'id' | 'entries'> & { title: string }
+type UsagePage = (ids: string[]) => Promise<{ count: number; records: Session[] }>
+const usageRows = new Map<string, UsageIndexRow>()
+const usageMatches = (
+  row: UsageIndexRow | undefined,
+  summary?: StoredSessionSummary
+): row is UsageIndexRow =>
+  !!summary?.revision &&
+  row?.revision === summary.revision &&
+  row.vaultRevision === summary.vaultRevision
+
+// On Android a cold read of large conversations has to pass through the WebView
+// in chunks. Save a disposable projection separately, never in the chat-list
+// records or in the critical path of a chat save. Other platforms use RAM only.
+const pendingUsage = new Map<string, UsageIndexRow>()
+const forgetUsage = (id: string) => {
+  pendingUsage.delete(id)
+  usageRows.delete(id)
+}
+let writingUsage = false
+const flushUsage = async () => {
+  if (writingUsage) {
+    return
+  }
+  writingUsage = true
+  try {
+    while (pendingUsage.size) {
+      // Yield between short batches so interactive saves can get the database.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const disk = useStorageHeadroom.getState().sample
+      if (disk && disk.storageFreeBytes < disk.reserveBytes) {
+        pendingUsage.clear()
+        return
+      }
+      const batch: UsageIndexRow[] = []
+      for (const [id, row] of pendingUsage) {
+        pendingUsage.delete(id)
+        batch.push(row)
+        if (batch.length === 12) {
+          break
+        }
+      }
+      const view = await historyTransaction('readwrite')
+      try {
+        if (!('usagePage' in view.sessions)) {
+          pendingUsage.clear()
+          await view.tx.done
+          return
+        }
+        for (const row of batch) {
+          // A delete, replacement or background sync may have won the race.
+          if (usageMatches(row, await view.summaries.get(row.id))) {
+            await view.state.put({ usageIndex: row }, usageKey(row.id))
+          }
+        }
+        await view.tx.done
+      } catch (error) {
+        abortTransaction(view.tx)
+        throw error
+      }
+    }
+  } catch (error) {
+    pendingUsage.clear()
+    logEvent('usage', 'index.write-failed', diagnosticError(error), 'warn')
+  } finally {
+    writingUsage = false
+  }
+}
+
+// On every visit check the small committed list against the actual active
+// keys. A compression or memory charge can change vaultRevision alone.
+export const readUsageRows = (signal?: AbortSignal) => readUsageSnapshot(signal, true)
+
+const readUsageSnapshot = async (
+  signal: AbortSignal | undefined,
+  accelerated: boolean
+): Promise<UsageRow[]> => {
   signal?.throwIfAborted()
-  const { sessions, state, tx } = await historyTransaction('readonly')
-  const progressKeys = new Set(await state.getAllKeys(compressionKeys()))
-  const packed: { value: PackedSession; compression?: CompressionRecord['compression'] }[] = []
+  const started = performance.now()
+  const view = await historyTransaction('readonly')
+  const { state, summaries, sessions, tx } = view
   const stop = () => abortTransaction(tx)
   signal?.addEventListener('abort', stop, { once: true })
+  const native = sessions as typeof sessions & { usagePage?: UsagePage }
+  const result = new Map<string, UsageRow>()
+  const packed: { value: PackedSession; compression?: CompressionRecord['compression'] }[] = []
+  const fresh: UsageIndexRow[] = []
+  let readingIndex = false
+  let fullReads = 0
   try {
-    await Promise.all([
-      (async () => {
-        try {
-          signal?.throwIfAborted()
-          for (let cursor = await sessions.openCursor(); cursor; cursor = await cursor.continue()) {
-            const value = cursor.value
-            const key = compressionKey(value.id)
-            const compression = progressKeys.has(key)
-              ? compressionRecord(await state.get(key)) : undefined
-            if (isPacked(value)) {
-              packed.push({ value, compression })
-            } else {
-              visit(withCompressionRecord(value, compression))
-            }
-          }
-        } catch (error) {
-          stop()
-          throw error
+    const [list, ids] = await Promise.all([summaries.getAll(), sessions.getAllKeys()])
+    signal?.throwIfAborted()
+    const index = new Map(list.map((summary) => [summary.id, summary]))
+    const active = new Set(ids)
+    for (const id of usageRows.keys()) {
+      if (!active.has(id)) {
+        usageRows.delete(id)
+      }
+    }
+    const reuse = (row: UsageIndexRow | undefined, summary: StoredSessionSummary | undefined) => {
+      if (summary && usageMatches(row, summary)) {
+        result.set(summary.id, { id: summary.id, title: summary.title, entries: row.entries })
+        return true
+      }
+      return false
+    }
+    for (const id of ids) {
+      reuse(usageRows.get(id), index.get(id))
+    }
+    if (accelerated && native.usagePage && !usageRows.size && result.size < ids.length) {
+      readingIndex = true
+      for (const stored of await state.getAll(usageKeys())) {
+        if (!stored || typeof stored !== 'object' || !('usageIndex' in stored)) {
+          continue
         }
-      })(),
-      tx.done,
-    ])
+        const row = stored.usageIndex
+        if (
+          row &&
+          active.has(row.id) &&
+          Array.isArray(row.entries) &&
+          row.entries.every((e) => e?.usage && Number.isFinite(e.createdAt)) &&
+          reuse(row, index.get(row.id))
+        ) {
+          usageRows.set(row.id, row)
+        }
+      }
+      readingIndex = false
+    }
+    const missing = ids.filter((id) => !result.has(id))
+    const collect = (session: Session) => {
+      const { id, title } = session
+      const entries = sessionUsageEntries(session)
+      const summary = index.get(id)
+      result.set(id, { id, title: summary?.title ?? title, entries })
+      if (summary?.revision) {
+        const row = {
+          id,
+          revision: summary.revision,
+          vaultRevision: summary.vaultRevision,
+          entries,
+        }
+        fresh.push(row)
+      }
+    }
+    if (missing.length) {
+      const progressKeys = new Set(await state.getAllKeys(compressionKeys()))
+      const read = async (value: StoredSession) => {
+        const key = compressionKey(value.id)
+        const compression = progressKeys.has(key)
+          ? compressionRecord(await state.get(key))
+          : undefined
+        if (isPacked(value)) {
+          packed.push({ value, compression })
+        } else {
+          collect(withCompressionRecord(value, compression))
+        }
+      }
+      if (accelerated && native.usagePage) {
+        for (let start = 0; start < missing.length; ) {
+          signal?.throwIfAborted()
+          const keys = missing.slice(start, start + 32)
+          readingIndex = true
+          const { count, records } = await native.usagePage(keys)
+          readingIndex = false
+          const projected = new Map(records.map((record) => [record.id, record]))
+          for (const id of keys.slice(0, count)) {
+            if (!projected.has(id)) {
+              fullReads++
+            }
+            const value = projected.get(id) ?? (await sessions.get(id))
+            if (!value) {
+              throw new Error('Missing usage source')
+            }
+            await read(value)
+          }
+          start += count
+        }
+      } else if (missing.length === ids.length) {
+        for (let cursor = await sessions.openCursor(); cursor; cursor = await cursor.continue()) {
+          signal?.throwIfAborted()
+          await read(cursor.value)
+        }
+      } else {
+        for (const id of missing) {
+          signal?.throwIfAborted()
+          const value = await sessions.get(id)
+          if (!value) {
+            throw new Error('Missing usage source')
+          }
+          await read(value)
+        }
+      }
+    }
+    await tx.done
     for (const { value, compression } of packed) {
       signal?.throwIfAborted()
-      const session = await unpackSession(value)
-      signal?.throwIfAborted()
-      visit(withCompressionRecord(session, compression))
+      collect(withCompressionRecord(await unpackSession(value), compression))
     }
+    signal?.throwIfAborted()
+    const rows = ids.map((id) => {
+      const row = result.get(id)
+      if (!row) {
+        throw new Error('Incomplete usage list')
+      }
+      return row
+    })
+    for (const row of fresh) {
+      usageRows.set(row.id, row)
+      if (native.usagePage && row.entries.length <= 256 && JSON.stringify(row).length <= 65536) {
+        pendingUsage.set(row.id, row)
+      }
+    }
+    if (pendingUsage.size) {
+      void flushUsage()
+    }
+    logEvent('usage', 'index.read', {
+      sessionCount: ids.length,
+      reusedCount: result.size - missing.length,
+      fullReads: native.usagePage && accelerated ? fullReads : missing.length,
+      elapsedMs: Math.round(performance.now() - started),
+    })
+    return rows
+  } catch (error) {
+    stop()
+    if (readingIndex && !signal?.aborted) {
+      // A damaged optional cache or an older native reader must not hide usage.
+      logEvent('usage', 'index.read-failed', diagnosticError(error), 'warn')
+      return readUsageSnapshot(signal, false)
+    }
+    throw error
   } finally {
     signal?.removeEventListener('abort', stop)
   }
@@ -1755,6 +2058,7 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
         const incomplete = await state.get(INCOMPLETE_FILE_REFERENCES_KEY)
         await sessions.delete(sessionId)
         await summaries.delete(sessionId)
+        if ('usagePage' in sessions) {await state.delete(usageKey(sessionId))}
         await state.delete(compressionKey(sessionId))
         await deletePendingSends(state, sessionId)
         if (receipt) {
@@ -1785,6 +2089,7 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
     })(),
     tx.done,
   ])
+  forgetUsage(sessionId)
   if (sessionCount !== undefined) {
     recordHistoryCheckpoint(Boolean(remainingKnown), remainingKnown, 'delete')
     logEvent('storage', 'history.delete-committed', { sessionCount })
@@ -1798,7 +2103,10 @@ const putFiles = async (staging: boolean, files: ArchivedFile[]) => {
   const history = await historyTransaction('readwrite')
   const store = staging ? history.stagingFiles : history.files
   try {
-    await Promise.all(files.map((file) => store.put('disk' in file ? file : { ...file, revision: createId() })))
+    // Capture synchronous quota/clone errors as well as asynchronous aborts of earlier requests.
+    await Promise.all(files.map(async (file) =>
+      store.put('disk' in file ? file : { ...file, revision: createId() })
+    ))
     if (staging && files.length) {
       await history.state.put(true, INCOMPLETE_STAGING_KEY)
     } else if (historyVaultAvailable()) {
@@ -1877,11 +2185,11 @@ const diskKeys = async (files: {
   if (!historyFilesAvailable()) {
     return undefined
   }
-  const [records, count] = await Promise.all([files.getAll(), files.count()])
+  const [records, count] = await Promise.all([fileHeaders(files) ?? files.getAll(), files.count()])
   if (records.length !== count) {
     throw new Error('Incomplete list of saved attachments')
   }
-  return records.flatMap((file) => ('disk' in file ? [file.disk.key] : []))
+  return records.flatMap((file) => ('disk' in file && file.disk ? [file.disk.key] : []))
 }
 
 /** 清空导入暂存：开始导入前清除上次中断（如关闭页面）遗留的数据，导入失败后清除本次写入。 */
@@ -1922,11 +2230,27 @@ export const clearStaging = async ({
   }
 }
 
-export const addStagingSession = async (session: Session): Promise<void> => {
-  const record = sessionRecord(session)
+/** 同一批会话和中断标记一起提交。序列化可能很慢，必须在打开事务之前完成。 */
+export const addStagingSessions = async (sessions: Session[]): Promise<void> => {
+  if (!sessions.length) {
+    return
+  }
+  const records = sessions.map((session) => sessionRecord(session))
   const { stagingSessions, state, tx } = await historyTransaction('readwrite')
-  await Promise.all([stagingSessions.add(record), state.put(true, INCOMPLETE_STAGING_KEY), tx.done])
+  try {
+    await Promise.all([
+      state.put(true, INCOMPLETE_STAGING_KEY),
+      // 申请写入也可能同步失败。确保此前已入队的请求回滚时都有接收错误的处理器。
+      ...records.map(async (record) => stagingSessions.add(record)),
+      tx.done,
+    ])
+  } catch (error) {
+    abortTransaction(tx)
+    throw error
+  }
 }
+
+export const addStagingSession = (session: Session) => addStagingSessions([session])
 
 export const saveStagingFiles = (files: StoredFile[]): Promise<void> => putFiles(true, files)
 
@@ -2091,6 +2415,7 @@ const commitStagedRecords = async (allowEmpty: boolean, receipt?: VaultReceipt):
       history.state.delete(INCOMPLETE_STAGING_KEY),
       history.state.delete(INCOMPLETE_FILE_REFERENCES_KEY),
       history.state.delete(compressionKeys()),
+      'usagePage' in history.sessions && history.state.delete(usageKeys()),
       history.state.delete(pendingSendKeys()),
       history.state.delete(allPendingOriginalKeys()),
       history.sessions.clear(),
@@ -2101,6 +2426,8 @@ const commitStagedRecords = async (allowEmpty: boolean, receipt?: VaultReceipt):
     abortTransaction(history.tx)
     throw error
   }
+  usageRows.clear()
+  pendingUsage.clear()
   recordHistoryCheckpoint(imported.length > 0, imported.length, 'replace')
   if (imported.length) { committedForSync() }
   logEvent('storage', 'history.replacement-committed', {
@@ -2121,6 +2448,11 @@ export type HistoryImportPreview = {
 }
 
 export type ExpectedConversation = { id: string; revision: string | null; background?: AbortSignal }
+export type VaultRepairs = {
+  originals: ReadonlyMap<string, string | null>
+  verifiedRevisions: ReadonlyMap<string, string>
+  resuming?: boolean
+}
 
 export const prepareHistoryMerge = async (discardLegacyStaging = false) => {
   await reconcileHistoryWorkspaces()
@@ -2197,7 +2529,7 @@ const sameConversationVersion = (
 export const commitHistoryMerge = async (
   preview: HistoryImportPreview,
   useBackup: ReadonlySet<string>,
-  repairs?: ReadonlyMap<string, string | null>,
+  repairs?: VaultRepairs,
   workspacesBySession?: ReadonlyMap<string, readonly string[]>,
   expected?: ExpectedConversation
 ) => {
@@ -2219,7 +2551,7 @@ const commitMergedRecords = async (
   preview: HistoryImportPreview,
   useBackup: ReadonlySet<string>,
   receipt?: VaultReceipt,
-  repairs?: ReadonlyMap<string, string | null>,
+  repairs?: VaultRepairs,
   workspacesBySession?: ReadonlyMap<string, readonly string[]>,
   expected?: ExpectedConversation
 ) => {
@@ -2240,13 +2572,16 @@ const commitMergedRecords = async (
     if (!history.selectionConfirmed || history.useStagingStores !== preview.usingStagingStores) {
       throw new BackupError('backupMergeChanged')
     }
+    if (repairs?.resuming && !(await inspectVaultCommit(history)).canResumeRestore) {
+      throw new BackupError('backupMergeChanged')
+    }
     originalCount = await sessions.count()
     const current = originalCount ? await summaries.getAll() : []
     if (current.length !== originalCount) {
       throw new BackupError('backupMergeChanged')
     }
     const locals = new Map(current.map((summary) => [summary.id, summary]))
-    for (const [id, expectedKey] of repairs ?? []) {
+    for (const [id, expectedKey] of repairs?.originals ?? []) {
       const prior = await files.get(id)
       const staged = await stagingFiles.get(id)
       if (!staged) {
@@ -2292,6 +2627,10 @@ const commitMergedRecords = async (
         current.goalRunIds?.forEach((run) => replacedRuns.add(run))
       }
       const summary = { ...recordSummary(cursor.value), revision: receipt?.revisions.get(id) ?? createId() }
+      // Retain the native version separately from the new local write token.
+      // Otherwise a successful restore immediately rewrites the entire backup.
+      const verified = repairs?.verifiedRevisions.get(id)
+      if (verified) { summary.vaultRevision = verified }
       if (expected) {
         // 远端只更新标题等信息时，已核对并保留的本机任务无需清理。
         summary.goalRunIds?.forEach((run) => replacedRuns.delete(run))
@@ -2340,6 +2679,7 @@ const commitMergedRecords = async (
           await summaries.add(summary)
         }
         await state.delete(compressionKey(summary.id))
+        if ('usagePage' in sessions) {await state.delete(usageKey(summary.id))}
         await deletePendingSends(state, summary.id)
       }
       if (expected && replacedFiles.size && !await state.get(INCOMPLETE_FILE_REFERENCES_KEY)) {
@@ -2350,7 +2690,7 @@ const commitMergedRecords = async (
         }
       }
       // Concurrent edits can make a staged original unnecessary.
-      if (kept || repairs?.size || replacedFiles.size) {
+      if (kept || repairs?.originals.size || replacedFiles.size) {
         keep = await diskKeys(files)
       }
       await Promise.all([state.delete(CONFIRMED_EMPTY_KEY), stagingSessions.clear(), stagingFiles.clear()])
@@ -2404,6 +2744,7 @@ const commitMergedRecords = async (
       for (const summary of imported) {
         await summaries.put(summary)
         await state.delete(compressionKey(summary.id))
+        if ('usagePage' in sessions) {await state.delete(usageKey(summary.id))}
         await deletePendingSends(state, summary.id)
       }
       keep = await diskKeys(stagingFiles)
@@ -2434,6 +2775,7 @@ const commitMergedRecords = async (
     throw error
   }
   if (imported.length) {
+    for (const summary of imported) {forgetUsage(summary.id)}
     recordHistoryCheckpoint(true, merged.length)
     if (!expected && imported.length) { committedForSync() }
   }
@@ -2469,6 +2811,7 @@ export const getStorageSummary = async () => {
     fileCount,
     indexCount,
     alternateSessionCount,
+    alternateFileCount,
     confirmedEmpty,
     interruptedImport,
     incompleteFileReferences,
@@ -2477,14 +2820,20 @@ export const getStorageSummary = async () => {
     files.count(),
     summaries.count(),
     stagingSessions.count(),
+    view.stagingFiles.count(),
     state.get(CONFIRMED_EMPTY_KEY),
     state.get(INCOMPLETE_STAGING_KEY),
     state.get(INCOMPLETE_FILE_REFERENCES_KEY),
   ])
   let originalBytes = 0
-  for (let cursor = await files.openCursor(); cursor; cursor = await cursor.continue()) {
-    const value = cursor.value
-    originalBytes += 'disk' in value ? value.disk.size : value.blob.size
+  const metadata = await fileHeaders(files)
+  if (metadata) {
+    originalBytes = metadata.reduce((total, item) => total + item.bytes, 0)
+  } else {
+    for (let cursor = await files.openCursor(); cursor; cursor = await cursor.continue()) {
+      const value = cursor.value
+      originalBytes += 'disk' in value ? value.disk.size : value.blob.size
+    }
   }
   await tx.done
   return {
@@ -2494,6 +2843,7 @@ export const getStorageSummary = async () => {
     originalBytes,
     indexCount,
     alternateSessionCount,
+    alternateFileCount,
     useStagingStores: view.useStagingStores,
     selectionConfirmed: view.selectionConfirmed,
     selectionConflict: view.selectionConflict,

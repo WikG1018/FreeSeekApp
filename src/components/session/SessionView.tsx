@@ -24,7 +24,8 @@ import { sessionRoles } from '../../services/speech/roleTable.js'
 import { roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
 import { describeReadAloudError, previewRoleVoice } from '../../services/speech/readAloud.js'
 import { showToast } from '../base/toastState.js'
-import { RoleVoiceButton } from './RoleVoice.js'
+import { RoleVoiceButton, type RoleEdit } from './RoleVoice.js'
+import { RoleVoiceDialog } from './RoleVoiceDialog.js'
 import { conversationRounds, sessionArtifacts } from '../../services/tasks/sessionArtifacts.js'
 import { IconLinkOutline16, IconNewChatOutline20 } from '../base/icons.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
@@ -118,8 +119,12 @@ export const SessionView = ({
     }
   }, [session.id])
   const activeShare = share?.sessionId === session.id ? share : undefined
+  // The two headers replace one another on rotation. Keep the editor and its unsaved samples in the conversation.
+  const [roleEdit, setRoleEdit] = useState<RoleEdit & { sessionId: string }>()
+  const editing = roleEdit?.sessionId === session.id ? roleEdit : undefined
   useLayoutEffect(() => {
     setShare((value) => value?.sessionId === session.id ? value : undefined)
+    setRoleEdit((value) => value?.sessionId === session.id ? value : undefined)
   }, [session.id])
   const { artifacts, rounds } = useMemo(() => {
     if (
@@ -135,7 +140,7 @@ export const SessionView = ({
   const artifactsButton = artifacts.length > 0 && (
     <SessionArtifactsButton key={session.id} files={artifacts} sessionId={session.id} />
   )
-  // 角色配音：开关开且本会话已有角色时才出现，和成果按钮同一槽位
+  // Allow auto-reading to be enabled before the first named character appears.
   const hasVoice = roleVoice.enabled && session.mode !== 'agent'
   const roles = hasVoice ? sessionRoles(session) : []
   const roleProfile = hasVoice ? roleVoiceProfile(profiles, roleVoice) : null
@@ -158,14 +163,16 @@ export const SessionView = ({
       (error) => showToast(describeReadAloudError(error))
     )
   }
-  const roleVoiceButton = hasVoice && (roles.length > 0 || session.roleVoiceLive) && (
+  const roleVoiceButton = hasVoice && (roles.length > 0 || session.roleVoiceLive ||
+    (roleProfile && session.messages.length > 0)) && (
     <RoleVoiceButton
       key={session.id}
       roles={roles}
       live={!!session.roleVoiceLive}
       onLiveChange={(enabled) => setConversationRoleVoiceLive(session.id, enabled)}
       onPreview={previewRole}
-      onSave={(next, sample) => saveSessionVoiceRole(session.id, next, sample)}
+      editing={editing}
+      onEdit={(selection) => setRoleEdit({ sessionId: session.id, ...selection })}
     />
   )
   const agentName = agent?.name ?? session.agent?.name
@@ -266,6 +273,17 @@ export const SessionView = ({
             </button>
           </div>
         </div>
+      )}
+      {editing && hasVoice && (
+        <RoleVoiceDialog
+          role={editing.role}
+          roles={roles}
+          profile={roleProfile}
+          extraVoice={roleVoice.extraVoice}
+          extrasShareVoice={roleVoice.extrasShareVoice}
+          onClose={() => setRoleEdit(undefined)}
+          onSave={(next, sample) => saveSessionVoiceRole(session.id, next, sample)}
+        />
       )}
       <MessageList
         session={session}

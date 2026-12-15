@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { runGeminiSpeechCases } from './gemini-speech-cases.mjs'
+import { runStoryPlaybackCases } from './story-playback-cases.mjs'
+import { runRoleEditorCases } from './role-editor-cases.mjs'
 
 /** 回归覆盖角色配音标记、语音输入与对话内朗读。 */
 export const runRoleVoiceCases = async (run) => {
@@ -2405,6 +2408,10 @@ export const runRoleVoiceCases = async (run) => {
       },
       { replyText, roles }
     )
+
+  await runGeminiSpeechCases(run, { seedReply, named, chatRoute })
+  await runStoryPlaybackCases(run, { seedReply, named, chatRoute })
+  await runRoleEditorCases(run, { seedReply, named })
 
   await run('role voice sample is auditioned once and reused after backup and restore', async (page) => {
     await page.setViewportSize({ width: 360, height: 800 })

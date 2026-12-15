@@ -29,6 +29,7 @@ declare const styles: {
   readonly attachment: string
   readonly remove: string
   readonly uploading: string
+  readonly previewImage: string
   readonly attachmentFailed: string
   readonly failed: string
   readonly failedStatic: string

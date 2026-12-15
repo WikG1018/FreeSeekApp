@@ -1,4 +1,5 @@
 import { readMessageEvent } from '../../api/parseEvent.js'
+import { isGeminiVoice } from '../../speech/geminiVoices.js'
 import type { MessageUsage } from '../../api/types.js'
 import type { FileAttachment, Message, ReplyBlock, Session } from '../types.js'
 import { readReplyTiming } from '../replyTiming.js'
@@ -388,6 +389,9 @@ const taskProgress = (value: unknown): TaskProgress => {
         kind !== 'script' &&
         kind !== 'model3d' &&
         kind !== 'delegate' &&
+        kind !== 'phone' &&
+        kind !== 'visual' &&
+        kind !== 'animation' &&
         kind !== 'integration') ||
       (status !== 'working' && status !== 'done' && status !== 'failed' && status !== 'stopped') ||
       (file && file.length > 140)
@@ -402,6 +406,7 @@ const taskProgress = (value: unknown): TaskProgress => {
       ...(isTaskWebError(step.failure) && { failure: step.failure }),
       source: publicWebUrl(step.source)?.href,
       blockIndex: optional(step.blockIndex, number),
+      parallelGroup: optional(step.parallelGroup, id),
       detail: optional(step.detail, string)?.slice(0, 200),
       output: optional(step.output, string)?.slice(0, 8_000),
       projectAction: step.projectAction === 'read' || step.projectAction === 'edit' || step.projectAction === 'import' || step.projectAction === 'export'
@@ -434,7 +439,7 @@ const taskProgress = (value: unknown): TaskProgress => {
       /[\p{Cc}<>:"/\\|?*]/u.test(file.name) ||
       !Number.isSafeInteger(file.size) ||
       file.size >
-        (kind === 'pdf' ? 128 : kind === 'pptx' || kind === 'docx' || kind === 'xlsx' ? 32 : 2) *
+        (kind === 'pdf' ? 128 : kind === 'webm' ? 12 : kind === 'pptx' || kind === 'docx' || kind === 'xlsx' ? 32 : 2) *
           1024 *
           1024
     ) {
@@ -862,6 +867,7 @@ const voiceRole = (value: unknown): VoiceRole => {
       return text && text.length <= MAX_ROLE_NAME ? text : invalid()
     }).slice(0, MAX_ROLE_ALIASES),
     ...(preset !== undefined && { preset }),
+    ...(isGeminiVoice(raw.geminiVoice) && { geminiVoice: raw.geminiVoice }),
     ...(description !== undefined && { description }),
     ...(reference && { voiceSample: { id: id(reference.id), size: sampleSize } }),
     ...((raw.voiceGender === 'female' || raw.voiceGender === 'male') && { voiceGender: raw.voiceGender }),

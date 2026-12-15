@@ -19,6 +19,7 @@ export type GoalWire = {
 
 export type GoalSnapshot = Required<Pick<TaskProgress, 'plan' | 'steps' | 'artifacts'>> & {
   run: AgentTaskRun
+  readBatch?: TaskProgress['readBatch']
   answer?: string
   blocks?: { type: 'text'; text: string }[]
   blockCount?: number

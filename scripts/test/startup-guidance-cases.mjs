@@ -187,6 +187,19 @@ export const runStartupGuidanceCases = async ({ run }) => {
     false
   )
 
+  await run('a restore takes priority over an upgrade introduction already open', async page => {
+    await note(page).waitFor()
+    await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ phase: 'restoring' }))
+    await page.locator('section[aria-label="正在找回你的聊天"]').waitFor()
+    await note(page).waitFor({ state: 'detached' })
+    await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ phase: 'idle' }))
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    assert.equal(await note(page).count(), 0)
+    assert.equal(await noteSeen(page), null)
+    await page.reload()
+    await note(page).waitFor()
+  }, context => context.addInitScript(previousInstall))
+
   await run(
     'Android notification permission waits for startup guidance and composer focus',
     async (page) => {

@@ -73,6 +73,9 @@ const kinds: Record<TaskStep['kind'], TranslationKey> = {
   model3d: 'agentStepModel',
   delegate: 'projectDelegateStep',
   integration: 'projectIntegrationStep',
+  phone: 'agentPhoneStep',
+  animation: 'agentVideoStep',
+  visual: 'agentInspectVisual',
 }
 const runtimeLabels = {
   preparing: 'agentRuntimePreparing',
@@ -100,6 +103,9 @@ const stepLabel = (step: TaskStep): TranslationKey =>
         : kinds[step.kind]
 
 const liveStepLabel = (step: TaskStep): TranslationKey => {
+  if (step.kind === 'phone' && step.detail === 'phone-running') { return 'agentPhoneRunning' }
+  if (step.kind === 'animation') { return 'agentRecordingVideo' }
+  if (step.kind === 'visual') { return 'agentCapturingVisual' }
   if (step.runtimeStage === 'verifying' && step.projectAction === 'export') {
     return 'agentPreviewingPage'
   }
@@ -193,6 +199,27 @@ const webFailures = {
 
 const stepDetails: Partial<Record<string, TranslationKey>> = {
   'read-budget': 'agentStepReadBudget',
+  'phone-results': 'agentPhoneResults',
+  'phone-empty': 'agentPhoneEmpty',
+  'phone-found': 'agentPhoneFound',
+  'phone-scrolled': 'agentPhoneScrolled',
+  'phone-stopped': 'agentPhoneStop',
+  'phone-permission': 'agentPhoneNotGranted',
+  'phone-sensitive': 'agentPhoneSensitive',
+  'phone-occupied': 'agentPhoneOccupied',
+  'phone-no-search': 'agentPhoneNoSearch',
+  'phone-manual-search': 'agentPhoneManualSearch',
+  'phone-left': 'agentPhoneLeft',
+  'phone-not-found': 'agentPhoneNotFound',
+  'phone-end': 'agentPhoneEnd',
+  'phone-unchanged': 'agentPhoneUnchanged',
+  'phone-timeout': 'agentPhoneTimeout',
+  'phone-unverified': 'agentPhoneUnverified',
+  'phone-unsupported': 'agentPhoneUnsupported',
+  'phone-cancelled': 'agentPhoneCancelled',
+  'phone-unavailable': 'agentPhoneUnavailable',
+  'capture-failed': 'agentCaptureUnavailable',
+  'animation-static': 'agentNoVideo',
   'invalid-arguments': 'agentStepArguments',
   'empty-range': 'agentStepEmptyRange',
   'unverified-revision': 'agentStepRevision',
@@ -372,7 +399,9 @@ const ToolStep = ({
   const kind = t(stepLabel(step))
   const failureText = stepMessage(step, t)
   const state = t(
-    step.detail === 'waiting-approval' ? 'agentWaitingToolApproval' : labels[step.status]
+    step.detail === 'waiting-approval' ? 'agentWaitingToolApproval'
+      : step.kind === 'phone' && step.status === 'done' && !step.detail ? 'agentPhoneHandedOff'
+      : labels[step.status]
   )
   const hasEvidence = Boolean(step.evidence?.length)
   const previewSource = step.kind === 'browser' || !hasEvidence ? step.source : undefined
@@ -543,23 +572,29 @@ export const AgentInlineToolSteps = ({ steps }: { steps: TaskStep[] }) => {
 /** Live work and its failure reason belong to the reply that produced them. */
 export const AgentProcessAction = ({
   step,
+  batch,
+  readings,
   phase,
   failed,
   children,
 }: {
   step?: TaskStep
+  batch?: { id: string; total: number; completed: number }
+  readings?: TaskStep[]
   phase: TranslationKey
   failed?: boolean
   children?: ReactNode
 }) => {
   const t = useTranslate()
   const [openFor, setOpenFor] = useState<string>()
-  const actionId = step?.id ?? phase
+  const actionId = batch?.id ?? step?.id ?? phase
   const open = openFor === actionId
   const [source, setSource] = useState<string>()
   const id = useId()
   let caption = t(phase)
-  if (step && failed) {
+  if (batch && readings) {
+    caption = t('agentBatchReading', { count: batch.completed + readings.filter(s => s.status !== 'working').length, total: batch.total })
+  } else if (step && failed) {
     caption =
       step.detail === 'project-html-invalid'
         ? t('agentStepHtmlInvalid')
@@ -573,7 +608,7 @@ export const AgentProcessAction = ({
     <>
       {failed ? <IconWarningOutline16 /> : <span aria-hidden="true" className={styles.actionDot} />}
       <span className={styles.actionVerb}>{caption}</span>
-      {step?.file && (
+      {!batch && step?.file && (
         <span className={styles.actionFile} title={step.file}>
           {step.file}
         </span>
@@ -588,7 +623,7 @@ export const AgentProcessAction = ({
       data-testid={failed ? 'agent-action-error' : 'agent-live-step'}
       data-phase={phase}
     >
-      {step || children ? (
+      {step || batch || children ? (
         <button
           className={styles.actionLine}
           type="button"
@@ -613,7 +648,11 @@ export const AgentProcessAction = ({
           {!failed && step?.projectAction === 'export' && step.runtimeStage === 'verifying' && (
             <p className={styles.stepDetail}>{t('agentPageCheckingStartup')}</p>
           )}
-          {step && (
+          {batch && readings ? (
+            <ol className={styles.stepList}>
+              {readings.map(item => <ToolStep key={item.id} step={item} onPreview={setSource} />)}
+            </ol>
+          ) : step && (
             <ol className={styles.stepList}>
               <ToolStep step={step} onPreview={setSource} detailOnly />
             </ol>

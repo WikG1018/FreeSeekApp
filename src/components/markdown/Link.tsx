@@ -1,21 +1,14 @@
 import type { Image, Link as LinkNode } from 'mdast'
 import { memo, type ReactNode } from 'react'
+import { httpLink } from '../../utils/webUrl.js'
 
-const sanitizeUrl = (url: string) => {
-  // 如果URL没有协议，添加默认的https协议
-  if (url && !url.match(/^[a-zA-Z]+:\/\//) && !url.startsWith('mailto:')) {
-    url = `https://${url}`
+const sanitizeUrl = (value: string) => {
+  const url = value.trim()
+  // 仅为省略协议的域名补全 HTTPS，不能把其他协议改写成可点击的网址。
+  if (/^(?:[\w-]+\.)+[\w-]+(?::\d+)?(?:[/?#]|$)/u.test(url)) {
+    return httpLink('https://' + url)
   }
-
-  try {
-    const parsedUrl = new URL(url)
-    if (['http:', 'https:', 'mailto:'].includes(parsedUrl.protocol)) {
-      return parsedUrl.toString()
-    }
-    return undefined
-  } catch {
-    return undefined
-  }
+  return httpLink(url.startsWith('//') ? 'https:' + url : url)
 }
 
 export const Link = memo(function Link({
@@ -25,19 +18,11 @@ export const Link = memo(function Link({
   node: LinkNode
   children: ReactNode
 }) {
-  // 页内锚点显示链接文字。
-  if (node.url.startsWith('#')) {
+  if (node.url.startsWith('#') || node.url.startsWith('mailto:')) {
     return children
   }
-
-  // 邮件地址显示链接文字。
-  if (node.url.startsWith('mailto:')) {
-    return children
-  }
-
-  // URL 解析失败时 href 为空，链接文字仍可显示。
+  // 流式生成未完成时保留标签位置，地址校验通过后才可点击。
   const href = sanitizeUrl(node.url)
-
   return (
     <a href={href} title={node.title || undefined} target="_blank" rel="noreferrer">
       {children}
@@ -48,6 +33,9 @@ export const Link = memo(function Link({
 /** Markdown 图片显示为指向图片地址的链接 */
 export function ImageAsLink({ node }: { node: Image }) {
   const url = sanitizeUrl(node.url)
+  if (!url) {
+    return node.alt ?? null
+  }
   return (
     <a href={url} title={node.title ?? ''} target="_blank" rel="noreferrer">
       {url}

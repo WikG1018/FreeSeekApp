@@ -292,10 +292,10 @@ export const importHistory = (
             }
             return next
           }
-          const parsed = await importArchive(file, mapFileId, (processed, total, reading) => {
+          const parsed = await importArchive(file, mapFileId, (processed, total, reading, sessions) => {
             details.processedEntries = processed
             details.entryCount = total
-            onProgress?.(processed, total, reading)
+            onProgress?.(processed, total, reading, sessions)
           })
           settings = parsed.settings
           skipped = parsed.skipped

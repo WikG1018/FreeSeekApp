@@ -3,17 +3,22 @@ import type { TranslationMessage } from '../../i18n/index.js'
 import { ApiError } from '../api/client.js'
 import { classifyApiError } from '../api/errors.js'
 import { synthesize, synthesizeMiMo, TTS_SAMPLE_RATE } from '../api/speech.js'
+import { GEMINI_SPEECH_LIMIT, geminiTranscript, synthesizeGemini } from '../api/geminiSpeech.js'
+import { useProviders } from '../providers.js'
+import { geminiSpeechProfile } from './roleVoiceProfile.js'
+import { geminiCast, geminiRoleVoice } from './geminiVoices.js'
 import { useSettings } from '../settings.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { playTimeline, type TimelineOptions, type TimelineSegment } from './timeline.js'
 import { styleInstruction, effectiveVoice } from './roleTable.js'
 import {
   DEFAULT_NARRATOR_VOICE,
+  isNarratorRole,
   type MiMoPresetVoice,
   type VoiceRole,
   type VoiceSegment,
 } from './roleMarkers.js'
-import type { MiMoSpeechProfile } from '../api/speech.js'
+import type { SpeechProfile } from '../api/speech.js'
 import { splitSpeechText } from './speechText.js'
 import { hasActiveRecording } from './recorder.js'
 import { loadRoleVoiceSample, roleVoiceDataUrl, voiceSamplePcm } from './voiceSample.js'
@@ -64,11 +69,13 @@ const canRetrySpeech = (error: unknown) => error instanceof ApiError && (
   error.kind === 'network' || error.kind === 'interrupted' || [502, 503, 504].includes(error.status ?? 0)
 )
 
+type Recovery = 'retry' | 'skip' | 'description'
 type Playback = {
   controller: AbortController
   context: AudioContext
   pause?: { done: Promise<void>; release: () => void; status: 'loading' | 'playing' }
-  recover?: (action: 'retry' | 'skip') => void
+  recover?: (action: Recovery) => void
+  missingSamples?: Set<string>
 }
 
 let current: Playback | null = null
@@ -114,6 +121,11 @@ export const describeReadAloudError = (error: unknown): TranslationMessage => {
       key === 'ttsInterrupted' ||
       key === 'ttsServiceTimeout' ||
       key === 'ttsAudioUnavailable' ||
+      key === 'ttsGeminiNeedsSetup' ||
+      key === 'ttsGeminiBlocked' ||
+      key === 'ttsGeminiModel' ||
+      key === 'ttsGeminiRequest' ||
+      key === 'ttsGeminiQuota' ||
       key === 'ttsRecordingActive' ||
       key === 'roleVoiceSampleMissing' ||
       key === 'roleVoiceSampleTooLong' ||
@@ -168,7 +180,10 @@ export const prepareSpeechOutput = () => {
   return context
 }
 
-const begin = (messageId: string, onError: (error: unknown) => void, prepared?: AudioContext, roleReply = false) => {
+const begin = (
+  messageId: string, onError: (error: unknown) => void, prepared?: AudioContext,
+  roleReply = false, profile?: SpeechProfile | null
+) => {
   if (hasActiveRecording()) {
     void prepared?.close().catch(() => {})
     onError(new ApiError('protocol', { key: 'ttsRecordingActive' }))
@@ -189,6 +204,22 @@ const begin = (messageId: string, onError: (error: unknown) => void, prepared?: 
   }
   const playback: Playback = { controller, context }
   current = playback
+  // Do not keep requesting new lines after the user removes the borrowed key.
+  const borrowed = profile && useProviders.getState().profiles.find((entry) => entry.id === profile.id)
+  if (borrowed) {
+    const unsubscribe = useProviders.subscribe((state, previous) => {
+      if (state.profiles === previous.profiles || current !== playback) {
+        return
+      }
+      const connection = state.profiles.find((entry) => entry.id === borrowed.id)
+      if (!connection || connection.apiKey !== borrowed.apiKey || connection.url !== borrowed.url ||
+        connection.protocol !== borrowed.protocol || connection.revision !== borrowed.revision) {
+        stopReadAloud()
+        logEvent('speech', 'playback.connection-changed')
+      }
+    })
+    controller.signal.addEventListener('abort', unsubscribe, { once: true })
+  }
   useReadAloud.setState({ ...idlePlayback, messageId, status: 'loading', roleReply })
   return playback
 }
@@ -226,7 +257,7 @@ export const toggleReadAloudPause = (messageId: string) => {
   })
 }
 
-export const recoverRoleSpeech = (messageId: string, action: 'retry' | 'skip') => {
+export const recoverRoleSpeech = (messageId: string, action: Recovery) => {
   if (current && useReadAloud.getState().messageId === messageId) {
     current.recover?.(action)
   }
@@ -279,23 +310,32 @@ export const toggleReadAloud = (
   if (reading === messageId) {
     return
   }
-  const parts = splitSpeechText(text, DEEPSEEK_SPEECH_LIMIT)
+  const { apiKey, ttsVoice, roleVoice } = useSettings.getState()
+  const google = roleVoice.plainSource === 'gemini'
+  const profile = google ? geminiSpeechProfile(useProviders.getState().profiles, roleVoice.gemini) : null
+  if (google && !profile) {
+    onError(new ApiError('protocol', { key: 'ttsGeminiNeedsSetup' }))
+    return
+  }
+  const parts = google
+    ? splitSpeechText(geminiTranscript(text), GEMINI_SPEECH_LIMIT)
+    : splitSpeechText(text, DEEPSEEK_SPEECH_LIMIT)
   if (!parts.length) {
     onError(new ApiError('protocol', { key: 'ttsUnavailable' }))
     return
   }
-  const session = begin(messageId, onError)
+  const session = begin(messageId, onError, undefined, false, profile)
   if (!session) {
     return
   }
-  logEvent('speech', 'playback.requested')
-  // 音色在开始朗读时读取，设置中切换后下一次朗读生效
-  const { apiKey, ttsVoice } = useSettings.getState()
+  logEvent('speech', 'playback.requested', { service: roleVoice.plainSource, segments: parts.length })
   let announced = false
   void run(
     session,
     parts.map((part) => ({
-      open: (signal) => synthesize(apiKey ?? '', part, ttsVoice, signal),
+      open: (signal) => profile
+        ? synthesizeGemini(profile, part, roleVoice.gemini.voice, '', signal)
+        : synthesize(apiKey ?? '', part, ttsVoice, signal),
       onStart: () => {
         useReadAloud.setState({ status: 'playing' })
         if (!announced) {
@@ -311,7 +351,7 @@ export const toggleReadAloud = (
 
 type RolePlaybackTarget = {
   messageId: string
-  profile: MiMoSpeechProfile
+  profile: SpeechProfile
   extrasShareVoice: boolean
   extraVoice: MiMoPresetVoice
   narratorVoice?: MiMoPresetVoice
@@ -324,6 +364,9 @@ export type RoleReadAloudInput = RolePlaybackTarget & {
   roles: ReadonlyArray<VoiceRole>
 }
 
+const geminiStyle = (role: VoiceRole | undefined, tone: string) =>
+  Array.from([tone, role?.description, role?.nature].filter(Boolean).join('。')).slice(0, 240).join('')
+
 const roleTimeline = (
   input: RolePlaybackTarget,
   playback: Playback,
@@ -332,23 +375,29 @@ const roleTimeline = (
   offset = 0
 ): TimelineSegment[] => {
   const byId = new Map(roles.map((role) => [role.id, role]))
+  const narrator = roles.find((role) => role.source === 'user' && isNarratorRole(role))
+  const gemini = input.profile.geminiSpeech
+  const voices = gemini && geminiCast(gemini, roles, input.extrasShareVoice)
   let sequence = offset
   return pieces.flatMap((piece) => {
-    const role = piece.roleId === null ? undefined : byId.get(piece.roleId)
+    const role = piece.roleId === null ? narrator : byId.get(piece.roleId)
     const voice = role
       ? effectiveVoice(role, {
           extrasShareVoice: input.extrasShareVoice,
           extraVoice: input.extraVoice,
+          narratorVoice: input.narratorVoice,
         })
       : { preset: input.narratorVoice ?? DEFAULT_NARRATOR_VOICE }
     const style = styleInstruction(role, piece.tone)
-    const sample = voice.description ? role?.voiceSample : undefined
+    const googleVoice = role && voices?.get(role.id)
+    const sample = !gemini && voice.description ? role?.voiceSample : undefined
     const sound = sample ? 'reference' : voice.description ? 'described' : 'preset'
     const speaker = role?.name ?? input.narratorLabel ?? null
-    const parts = splitSpeechText(
-      piece.text,
-      sample ? ROLE_CLONE_LIMIT : voice.description ? ROLE_DESIGN_LIMIT : ROLE_SPEECH_LIMIT
-    )
+    const parts = gemini
+      ? splitSpeechText(piece.text, GEMINI_SPEECH_LIMIT)
+      : splitSpeechText(
+        piece.text, sample ? ROLE_CLONE_LIMIT : voice.description ? ROLE_DESIGN_LIMIT : ROLE_SPEECH_LIMIT
+      )
     return parts.map((text, index): TimelineSegment => {
       const part = ++sequence
       let requestedAt = 0
@@ -357,7 +406,12 @@ const roleTimeline = (
         gapAfter: index === parts.length - 1 ? ROLE_GAP_SECONDS : 0,
         open: async (signal) => {
           requestedAt = performance.now()
-          const reference = sample ? await roleVoiceDataUrl(sample, signal) : undefined
+          if (gemini) {
+            return synthesizeGemini(input.profile, text,
+              googleVoice ?? gemini.narrator, geminiStyle(role, piece.tone), signal)
+          }
+          const reference = sample && !playback.missingSamples?.has(sample.id)
+            ? await roleVoiceDataUrl(sample, signal) : undefined
           return synthesizeMiMo({
             profile: input.profile,
             text,
@@ -394,11 +448,15 @@ const roleTimeline = (
           return new Promise((resolve) => {
             playback.recover = (action) => {
               playback.recover = undefined
+              if (sample && action === 'description') {
+                playback.missingSamples ??= new Set()
+                playback.missingSamples.add(sample.id)
+              }
               if (current === playback) {
                 useReadAloud.setState({ failure: null, speakingRole: null, speakingText: null })
                 logEvent('speech', 'playback.segment-recovered', { replyId: input.messageId, part, action })
               }
-              resolve(action)
+              resolve(action === 'description' ? 'retry' : action)
             }
             useReadAloud.setState({
               status: 'loading', failure: describeReadAloudError(error), retrying: false,
@@ -417,7 +475,7 @@ export const beginLiveRoleReadAloud = (
   onError: (error: unknown) => void
 ) => {
   stopReadAloud()
-  const playback = begin(input.messageId, onError, input.context, true)
+  const playback = begin(input.messageId, onError, input.context, true, input.profile)
   if (!playback) {
     return null
   }
@@ -465,7 +523,7 @@ export const toggleRoleReadAloud = (
   if (reading === input.messageId || !input.segments.some(({ text }) => text.trim())) {
     return false
   }
-  const session = begin(input.messageId, onError, input.context, true)
+  const session = begin(input.messageId, onError, input.context, true, input.profile)
   if (!session) {
     return false
   }
@@ -491,7 +549,7 @@ export const previewRoleVoice = (
     role: VoiceRole
     text: string
     messageId: string
-    profile: MiMoSpeechProfile
+    profile: SpeechProfile
     extrasShareVoice: boolean
     extraVoice: MiMoPresetVoice
     context?: AudioContext
@@ -507,8 +565,9 @@ export const previewRoleVoice = (
   const voice = effectiveVoice(role, {
     extrasShareVoice: input.extrasShareVoice,
     extraVoice: input.extraVoice,
+    narratorVoice: useSettings.getState().roleVoice.narratorVoice,
   })
-  const session = begin(input.messageId, onError, input.context)
+  const session = begin(input.messageId, onError, input.context, false, input.profile)
   if (!session) {
     return
   }
@@ -521,6 +580,11 @@ export const previewRoleVoice = (
     [
       {
         open: async (signal) => {
+          const gemini = input.profile.geminiSpeech
+          if (gemini) {
+            return synthesizeGemini(input.profile, input.text,
+              geminiRoleVoice(gemini, role, input.extrasShareVoice), geminiStyle(role, ''), signal)
+          }
           if (role.voiceSample && voice.description) {
             return voiceSamplePcm(await loadRoleVoiceSample(role.voiceSample))
           }

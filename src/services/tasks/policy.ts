@@ -10,6 +10,8 @@ export const defaultAgentTools = {
   code: true,
   model3d: true,
   review: true,
+  phone: false,
+  phoneAssist: false,
 }
 
 export type AgentTool = keyof typeof defaultAgentTools
@@ -25,12 +27,18 @@ const ordered: AgentTool[] = [
   'code',
   'model3d',
   'review',
+  'phone',
+  'phoneAssist',
 ]
 
 export const agentToolMask = (policy: AgentToolPolicy) =>
   ordered.reduce((mask, name, index) => mask + (policy[name] ? 1 << index : 0), 0)
 
 export const agentToolAllowed = (policy: AgentToolPolicy, name: string) => {
+  if (name === 'assist_phone') { return policy.phoneAssist }
+  if (name === 'phone_action') { return policy.phone }
+  if (name === 'export_animation') { return policy.output && policy.code }
+  if (name === 'inspect_visual') { return policy.web || (policy.code && policy.output) }
   if (name === 'create_office_report') {
     return policy.output && policy.table && policy.attachment
   }

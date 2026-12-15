@@ -1,58 +1,15 @@
 import clsx from 'clsx'
-import { Capacitor } from '@capacitor/core'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useUploads } from '../../services/attachments.js'
-import { loadFile } from '../../services/chat/db.js'
+import { useAttachmentImage } from '../files/useAttachmentImage.js'
 import type { FileAttachment } from '../../services/chat/types.js'
-import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
-import { saveBackup } from '../../services/saveBackup.js'
-import { taskFileKind } from '../../services/tasks/artifacts.js'
-import { openTaskOriginal, type SessionArtifact } from '../../services/tasks/sessionArtifacts.js'
-import { ArtifactPreview } from '../session/SessionArtifacts.js'
-import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
+import { AttachmentDocument } from '../files/AttachmentDocument.js'
+import { logEvent } from '../../services/diagnostics/log.js'
 import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
-import { showToast } from '../base/toastState.js'
-import { FileCard } from '../files/FileCard.js'
-import { releaseMessageFileUrl, showImageViewer } from './imageViewerState.js'
+import { showImageViewer } from './imageViewerState.js'
 import styles from './MessageFile.module.css'
-
-/** 原件从 IndexedDB 读出并生成本地地址；undefined 表示加载中，null 表示原件缺失。 */
-const useFileUrl = (id: string, lazy: boolean) => {
-  const [fileUrl, setFileUrl] = useState<{ id: string; url: string | null } | null>(null)
-  useEffect(() => {
-    // 还没滚动到附件附近：先不读原件，避免整屏附件同时解码撑爆内存。
-    if (lazy) {
-      return
-    }
-    let objectUrl: string | null = null
-    let cancelled = false
-    void loadFile(id)
-      .then((blob) => {
-        if (!cancelled) {
-          objectUrl = blob ? URL.createObjectURL(blob) : null
-          if (!blob) {
-            logEvent('storage', 'attachment.preview.missing', { fileId: id })
-          }
-          setFileUrl({ id, url: objectUrl })
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          logEvent('storage', 'attachment.preview.read-failed', diagnosticError(error), 'warn')
-          setFileUrl({ id, url: null })
-        }
-      })
-    return () => {
-      cancelled = true
-      if (objectUrl) {
-        releaseMessageFileUrl(objectUrl)
-      }
-    }
-  }, [id, lazy])
-  return fileUrl?.id === id ? fileUrl.url : undefined
-}
 
 /** 历史或失效附件的补传状态：只在还没有 serverId 时显示 */
 const useUploadState = (file: FileAttachment) =>
@@ -86,11 +43,9 @@ export const MessageFile = ({
   lazy?: boolean
 }) => {
   const t = useTranslate()
-  const url = useFileUrl(file.id, lazy)
+  const url = useAttachmentImage(file.id, file.name, file.isImage, lazy)
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const [document, setDocument] = useState<SessionArtifact>()
-  const opening = useRef(false)
   const upload = useUploadState(file)
   const uploading = upload?.status === 'uploading'
   const failed = upload?.status === 'error'
@@ -98,44 +53,7 @@ export const MessageFile = ({
   const errorText = failed ? t(upload.error.key, upload.error.params) : undefined
 
   const retry = retryable ? onRetry : null
-  const openFile = async () => {
-    const kind = taskFileKind(file.name)
-    if (kind && ['docx', 'xlsx', 'pptx', 'pdf', 'txt', 'md', 'csv', 'json'].includes(kind)) {
-      setDocument({ ...file, createdAt })
-      return
-    }
-    if (Capacitor.getPlatform() !== 'android' && !isWindowsDesktop()) {
-      if (url) {
-        window.open(url, '_blank', 'noopener,noreferrer')
-      }
-      return
-    }
-    if (opening.current) {
-      return
-    }
-    opening.current = true
-    try {
-      const blob = await loadFile(file.id)
-      if (!blob) {
-        showToast({ key: 'taskFileMissing' })
-        return
-      }
-      const opened = await openTaskOriginal(file.name, blob).catch((error) => {
-        logEvent('storage', 'attachment.open-failed', { fileId: file.id, ...diagnosticError(error) }, 'warn')
-        return false
-      })
-      if (!opened && (await saveBackup(file.name, blob, 'chat'))) {
-        showToast({ key: 'taskOutputSaved' })
-      }
-    } catch (error) {
-      logEvent('storage', 'attachment.open-or-save-failed', { fileId: file.id, ...diagnosticError(error) }, 'warn')
-      showToast({ key: 'taskOutputSaveFailed' })
-    } finally {
-      opening.current = false
-    }
-  }
-
-  if (file.isImage && url !== null) {
+  if (file.isImage && url !== null && (!url || failedUrl !== url || failed || uploading)) {
     const preview = url ? (
       failedUrl === url ? (
         <span className={styles.failedIcon} role="img" aria-label={file.name}>
@@ -237,24 +155,15 @@ export const MessageFile = ({
   }
 
   return (
-    <>
-      <FileCard
-        name={file.name}
-        size={file.size}
-        status={uploading ? 'uploading' : failed ? 'error' : 'done'}
-        error={errorText}
-        onRetry={retry ?? undefined}
-        onOpen={url && !upload ? () => void openFile() : undefined}
-        progress={upload?.status === 'uploading' ? upload.progress : undefined}
-        processing={upload?.status === 'uploading' && upload.processing}
-      />
-      {document && (
-        <ArtifactPreview
-          file={document}
-          sessionId={sessionId}
-          close={() => setDocument(undefined)}
-        />
-      )}
-    </>
+    <AttachmentDocument
+      file={file}
+      sessionId={sessionId}
+      createdAt={createdAt}
+      status={uploading ? 'uploading' : failed ? 'error' : 'done'}
+      error={errorText}
+      onRetry={retry ?? undefined}
+      progress={upload?.status === 'uploading' ? upload.progress : undefined}
+      processing={upload?.status === 'uploading' && upload.processing}
+    />
   )
 }

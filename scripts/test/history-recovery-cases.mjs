@@ -30,7 +30,8 @@ const vaultFixture = (context, checkpoint = false, withRecoveredChat = false) =>
     window.__vaultStatusReads = 0
     window.__vaultSavedIds = new Set()
     window.__vaultNoSpace = false
-    window.__vaultExternalCopy = checkpoint && withRecoveredChat
+    const startup = sessionStorage.getItem('startup-backup')
+    window.__vaultExternalCopy = (checkpoint && withRecoveredChat) || startup === 'partial'
     let recoveredChat
     const status = () => {
       const sessionCount = window.__vaultExternalCopy ? 1 : checkpoint ? 3 : window.__vaultSavedIds.size
@@ -54,6 +55,19 @@ const vaultFixture = (context, checkpoint = false, withRecoveredChat = false) =>
         { name: 'Diagnostics', methods: ['checkHistory', 'retainClientEvents'].map((name) => ({ name, rtype: 'promise' })) },
       ],
       nativePromise: async (plugin, method, args) => {
+        if (plugin === 'HistoryVault' && startup) {
+          if (method === 'status' && startup === 'unknown') throw new Error('backup unavailable')
+          if (method === 'listSessions' && startup === 'failure') throw new Error('comparison failed')
+          if (method === 'listSessions' && startup === 'partial' && !window.releaseList) {
+            await new Promise(resolve => { window.releaseList = resolve })
+          }
+          if (method === 'readSession' && startup === 'partial' && !window.releaseRead) {
+            await new Promise(resolve => { window.releaseRead = resolve })
+          }
+          if (method === 'putSession' && startup === 'intact' && !window.releaseWrite) {
+            await new Promise(resolve => { window.releaseWrite = resolve })
+          }
+        }
         if (plugin === 'HistoryVault' && method === 'status') {
           window.__vaultStatusReads++
           return status()
@@ -120,18 +134,38 @@ export const runHistoryRecoveryCases = async (run) => {
     await page.getByText('备份里有 3 个对话', { exact: true }).waitFor()
     const metric = (label) => page.locator('dl > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd')
     assert.equal(await metric('已备份的附件').innerText(), '5')
-    await page.getByText('还有 1 份附件未备份。', { exact: true }).waitFor()
+    await page.getByText('1 份附件缺少原文件', { exact: true }).waitFor()
     assert.equal(await metric('占用空间').innerText(), '16 MB')
     assert.equal(await metric('当前对话数').count(), 0)
     assert.equal(await page.getByRole('button', { name: '检查备份', exact: true }).count(), 0)
 
-    await display({ totalSessions: 8 })
-    await page.getByText('已备份 3/8 个对话', { exact: true }).waitFor()
+    await display({
+      totalSessions: 300, protectedSessions: 300, protectedOriginals: 1012,
+      missingOriginals: 314, protectedBytes: 194 * 1024 * 1024,
+    })
+    await page.getByText('已备份 300 个对话', { exact: true }).waitFor()
+    await page.getByText('314 份附件缺少原文件', { exact: true }).waitFor()
+    assert.equal(await metric('已备份的附件').innerText(), '1,012')
+    assert.equal(await metric('占用空间').innerText(), '194 MB')
+    const help = page.getByRole('button', { name: '哪些内容能找回？' })
+    assert.equal(await help.getAttribute('aria-expanded'), 'false')
+    if (process.env.FREESEEK_VAULT_UI_PROOF) {
+      await page.getByRole('dialog').screenshot({
+        path: process.env.FREESEEK_VAULT_UI_PROOF + '/backup-overview.png', animations: 'disabled',
+      })
+    }
+    await help.click()
+    await page.getByText(/自己删掉的对话/).waitFor()
+    await help.click()
+    await display({ missingOriginals: 0 })
+    assert.equal(await page.getByText(/份附件缺少原文件/).count(), 0)
+    await display({ totalSessions: 8, protectedSessions: 3, protectedOriginals: 5, missingOriginals: 1, protectedBytes: 16 * 1024 * 1024 })
+    await page.getByText('共 8 个对话，已备份 3 个', { exact: true }).waitFor()
     const protect = page.getByRole('button', { name: '检查备份', exact: true })
     const restore = page.getByRole('button', { name: '找回聊天和附件', exact: true })
     assert.equal(await protect.count(), 1)
     assert.equal(await restore.count(), 1)
-    await page.getByText('从备份补回缺少的内容，保留现在的聊天。', { exact: true }).waitFor()
+    await page.getByText('只找回备份里有的内容，保留现有聊天。', { exact: true }).waitFor()
     if (process.env.FREESEEK_VAULT_UI_PROOF) {
       await page.getByRole('dialog').screenshot({
         path: process.env.FREESEEK_VAULT_UI_PROOF + '/history-vault-data-' + page.viewportSize().width + '-zh.png',
@@ -150,7 +184,7 @@ export const runHistoryRecoveryCases = async (run) => {
     assert.equal(await page.getByRole('button', { name: '重新检查备份', exact: true }).count(), 0)
     await page.evaluate(() => window.__audit.settings.setLocale('en-US'))
     await page.getByRole('heading', { name: 'On-device chat backup', exact: true }).waitFor()
-    await page.getByText('Chats backed up · 3/8', { exact: true }).waitFor()
+    await page.getByText('3 of 8 chats backed up', { exact: true }).waitFor()
     await page.getByText('Device storage is low. Free some space and try again.', { exact: true }).waitFor()
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 320, height: 700 })
@@ -158,6 +192,7 @@ export const runHistoryRecoveryCases = async (run) => {
       window.__audit.settings.setThemePreference('dark')
       window.__audit.settings.setFontScale(1.2)
     })
+    await page.getByText('1 attachment without its original file', { exact: true }).waitFor()
     const check = page.getByRole('button', { name: 'Retry backup', exact: true })
     const recover = page.getByRole('button', { name: 'Recover chats and attachments', exact: true })
     await recover.waitFor()
@@ -187,9 +222,9 @@ export const runHistoryRecoveryCases = async (run) => {
     })
     await page.getByRole('button', { name: '本机聊天备份', exact: true }).click()
     await page.getByRole('button', { name: '找回聊天和附件', exact: true }).click()
-    const result = page.getByRole('dialog', { name: '已找回备份中可用的内容', exact: true })
+    const result = page.getByRole('dialog', { name: '已从备份找回', exact: true })
     await result.getByText('找回 1 个对话。', { exact: true }).waitFor()
-    await result.getByText('备份里缺少 1 份附件。', { exact: true }).waitFor()
+    assert.doesNotMatch(await result.innerText(), /备份里缺少/)
   }, (context) => vaultFixture(context, false, true))
 
   await run('on-device recovery protection can retry low storage without losing the original chats', async (page) => {
@@ -215,7 +250,7 @@ export const runHistoryRecoveryCases = async (run) => {
     await page.evaluate(() => { window.__vaultNoSpace = false })
     await page.getByRole('button', { name: '重试备份', exact: true }).click()
     await protect.waitFor()
-    await page.getByText('已备份 2/2 个对话', { exact: true }).waitFor()
+    await page.getByText('已备份 2 个对话', { exact: true }).waitFor()
     assert.equal(await page.getByText('手机空间不足。腾出空间后可以重试。', { exact: true }).count(), 0)
   }, (context) => vaultFixture(context))
 
@@ -300,16 +335,23 @@ export const runHistoryRecoveryCases = async (run) => {
     }))
     const progress = main.getByRole('progressbar', { name: '读取对话', exact: true })
     await progress.waitFor()
-    assert.equal(await progress.getAttribute('value'), '4')
-    assert.equal(await progress.getAttribute('max'), '90')
+    assert.equal(await progress.getAttribute('aria-valuenow'), '3')
+    assert.equal(await progress.getAttribute('aria-valuetext'), '3% · 4 / 90')
     assert.equal(await main.locator('section button').count(), 0)
     if (process.env.FREESEEK_VAULT_UI_PROOF) {
       await page.screenshot({ path: process.env.FREESEEK_VAULT_UI_PROOF + '/recovering-' + page.viewportSize().width + '-zh.png' })
     }
     await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ restoreStage: 'originals', processed: 94 }))
     const attachments = main.getByRole('progressbar', { name: '检查附件', exact: true })
-    assert.equal(await attachments.getAttribute('value'), '4')
-    assert.equal(await attachments.getAttribute('max'), '37')
+    assert.equal(await attachments.getAttribute('aria-valuenow'), '74')
+    assert.equal(await attachments.getAttribute('aria-valuetext'), '74% · 4 / 37')
+    await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({
+      resumeAt: { sessions: 90, originals: 18 },
+    }))
+    const resumed = main.getByRole('progressbar', { name: '核对上次找回的附件' })
+    assert.equal(await resumed.getAttribute('aria-valuetext'), '85% · 4 / 18')
+    await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ processed: 109 }))
+    assert.equal(await attachments.getAttribute('aria-valuetext'), '85% · 19 / 37')
     const viewport = page.viewportSize()
     await page.setViewportSize({ width: 320, height: 640 })
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
@@ -325,7 +367,7 @@ export const runHistoryRecoveryCases = async (run) => {
     await page.setViewportSize(viewport)
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' })
     await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ restoreStage: 'commit', processed: 127 }))
-    assert.equal(await main.getByRole('progressbar', { name: '正在更新聊天列表' }).getAttribute('value'), null)
+    assert.equal(await main.getByRole('progressbar', { name: '正在更新聊天列表' }).getAttribute('aria-valuenow'), '99')
     await page.evaluate(() => window.__audit.historyVault.useHistoryVault.setState({ phase: 'idle' }))
     await restore.click()
     await main.getByRole('alert').getByText(/没能从备份找回聊天/).waitFor()
@@ -341,9 +383,73 @@ export const runHistoryRecoveryCases = async (run) => {
     }).count(), 0)
   }, (context) => vaultFixture(context, true), false)
 
-  await run('on-device recovery automatically restores chats at startup and reports missing attachments', async (page) => {
+  await run('startup does not mark introductions read if the chat list is empty and backup status is unknown', async page => {
+    await page.evaluate(() => {
+      for (const key of ['author-note-seen', 'theme-intro-seen', 'role-voice-intro-seen', 'notice-version', 'onboarded']) {
+        localStorage.removeItem('freeseek:' + key)
+      }
+      sessionStorage.setItem('startup-backup', 'unknown')
+    })
+    await page.reload()
+    await page.getByTestId('chat-composer').waitFor()
     await page.locator('#fs-startup').waitFor({ state: 'hidden' })
-    await page.getByText('已自动找回 1 个对话，备份里缺少 1 份附件。', { exact: true }).waitFor()
+    assert.deepEqual(await page.evaluate(() => ['author-note-seen', 'theme-intro-seen', 'role-voice-intro-seen']
+      .map(key => localStorage.getItem('freeseek:' + key))), [null, null, null])
+  }, context => vaultFixture(context))
+
+  for (const scenario of ['partial', 'failure']) {
+    await run('startup defers the author note until a healthy launch after ' +
+      (scenario === 'partial' ? 'partial recovery' : 'a backup check failure'), async page => {
+      const note = page.getByRole('dialog', { name: '作者寄语', exact: true })
+      const unread = async () => {
+        assert.equal(await note.count(), 0)
+        assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:author-note-seen')), null)
+      }
+      await page.evaluate(async mode => {
+        const { db, fixtures } = window.__audit
+        await db.saveSession(fixtures.session({
+          id: 'existing', title: '原有聊天', messages: [fixtures.user('q', '原有正文')],
+        }))
+        localStorage.setItem('freeseek:notice-version', '1')
+        localStorage.removeItem('freeseek:author-note-seen')
+        sessionStorage.setItem('startup-backup', mode)
+      }, scenario)
+      await page.reload()
+      await page.locator('#fs-startup').waitFor({ state: 'hidden' })
+      await page.getByTestId('chat-composer').waitFor()
+      if (scenario === 'partial') {
+        await page.waitForFunction(() => !!window.releaseList)
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+        await unread()
+        assert.equal(await page.getByTestId('chat-composer').locator('textarea').first().isEnabled(), true)
+        await page.evaluate(() => window.releaseList())
+        await page.waitForFunction(() => !!window.releaseRead)
+        await page.locator('section[aria-label="正在找回你的聊天"]').waitFor()
+        await unread()
+        await page.evaluate(() => window.releaseRead())
+        await page.getByText('已自动找回 1 个对话。', { exact: true }).waitFor()
+        assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().sessions.length), 2)
+      } else {
+        await page.waitForFunction(() => window.__audit.store.useChatStore.getState().startupHistoryCheck === 'attention')
+      }
+      await unread()
+      await page.evaluate(() => sessionStorage.setItem('startup-backup', 'intact'))
+      await page.reload()
+      // A clean comparison may show the note even if copying a new chat takes much longer.
+      await page.waitForFunction(() => !!window.releaseWrite)
+      await note.waitFor()
+      assert.equal(await note.count(), 1)
+      await page.evaluate(() => window.releaseWrite())
+      await note.getByRole('button', { name: '继续使用' }).click()
+      await note.waitFor({ state: 'detached' })
+      assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:author-note-seen')), '1')
+    }, context => vaultFixture(context, false, true))
+  }
+
+  await run('on-device recovery reports restored chats without listing files already absent from the backup', async (page) => {
+    await page.locator('#fs-startup').waitFor({ state: 'hidden' })
+    await page.getByText('已自动找回 1 个对话。', { exact: true }).waitFor()
+    assert.equal(await page.getByText(/备份里缺少/).count(), 0)
     await page.getByTestId('chat-composer').waitFor()
     assert.equal(await page.getByRole('dialog', { name: '作者寄语', exact: true }).count(), 0)
     assert.equal(await page.evaluate(() => localStorage.getItem('freeseek:author-note-seen')), null)

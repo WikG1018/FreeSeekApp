@@ -53,7 +53,8 @@ export const assertJsonStructure = (value: unknown): number => {
 export type ImportProgress = (
   processed: number,
   total: number,
-  reading?: { bytes: number; total: number }
+  reading?: { bytes: number; total: number },
+  sessions?: { processed: number; total: number }
 ) => void
 
 export const readJsonEntry = async (

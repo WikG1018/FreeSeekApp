@@ -16,10 +16,12 @@ import { useSettings, type RoleVoiceSettings } from '../../services/settings.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import { parseRoleMarkers, stripRoleMarkers } from '../../services/speech/roleMarkers.js'
+import { hasSpokenWords, speakableText } from '../../services/speech/speechText.js'
 import { applyParsedRoles, sessionRoles } from '../../services/speech/roleTable.js'
 import { roleVoiceActive, roleVoiceReplyText } from '../../services/speech/roleVoiceBridge.js'
+import { geminiSpeechProfile } from '../../services/speech/roleVoiceProfile.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
-import type { MiMoSpeechProfile } from '../../services/api/speech.js'
+import type { SpeechProfile } from '../../services/api/speech.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 
 const reportError = (error: unknown) => showToast(describeReadAloudError(error))
@@ -27,9 +29,8 @@ const reportError = (error: unknown) => showToast(describeReadAloudError(error))
 export const playReplyRoles = (
   sessionId: string,
   message: AssistantMessage,
-  profile: MiMoSpeechProfile,
-  preferences: RoleVoiceSettings,
-  fallback: string
+  profile: SpeechProfile,
+  preferences: RoleVoiceSettings
 ) => {
   const session = useChatStore.getState().sessionCache[sessionId]
   if (!session || session.mode === 'agent' || message.task) {
@@ -51,12 +52,10 @@ export const playReplyRoles = (
     now: message.createdAt,
   })
   const segments = parsed.segments
-    .map((piece) => ({ ...piece, text: stripRoleMarkers(piece.text) }))
-    .filter(({ text }) => text.trim())
-  if (!segments.length && fallback.trim()) {
-    segments.push({ roleId: null, tone: '', text: fallback })
-  }
+    .map((piece) => ({ ...piece, text: speakableText(stripRoleMarkers(piece.text)) }))
+    .filter(({ text }) => hasSpokenWords(text))
   if (!segments.length) {
+    showToast({ key: 'roleVoiceNoSpeech' })
     return
   }
   toggleRoleReadAloud({
@@ -73,7 +72,7 @@ export const playReplyRoles = (
 
 /**
  * 普通朗读可在合成或播放时暂停，并从同一进度继续。
- * 角色配音模式由选定的语音服务播放人物和旁白。Agent 和备用朗读使用 DeepSeek 音色。
+ * 角色配音模式由选定的语音服务播放人物和旁白。Agent 使用普通朗读。
  */
 export const ReadAloudButton = ({
   message,
@@ -92,7 +91,8 @@ export const ReadAloudButton = ({
   const hasDeepSeekKey = useSettings((state) => Boolean(state.apiKey?.trim()))
   const mode = useChatStore((state) => state.sessionCache[sessionId]?.mode)
   const characters = mode !== 'agent' && !message.task && roleVoiceActive(roleVoice, message.agent)
-  if (custom && !characters && !hasDeepSeekKey && status === 'idle') {
+  const google = roleVoice.plainSource === 'gemini'
+  if (custom && !characters && !google && !hasDeepSeekKey && status === 'idle') {
     return null
   }
   return (
@@ -113,7 +113,17 @@ export const ReadAloudButton = ({
             toggleReadAloudPause(messageId)
             return
           }
-          if (!hasDeepSeekKey) {
+          if (characters && roleVoice.source === 'gemini') {
+            showToast({ key: 'ttsGeminiNeedsSetup' })
+            openSettings('chatSpeech', { backToConversation: true })
+            return
+          }
+          if (google && !geminiSpeechProfile(useProviders.getState().profiles, roleVoice.gemini)) {
+            showToast({ key: 'ttsGeminiNeedsSetup' })
+            openSettings('plainSpeech', { backToConversation: true })
+            return
+          }
+          if (!google && !hasDeepSeekKey) {
             showToast({ key: characters ? 'settingsRoleVoiceNeedKey' : 'ttsNeedDeepSeek' })
             if (characters) {
               openSettings('chatSpeech', { backToConversation: true })

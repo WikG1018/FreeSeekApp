@@ -40,7 +40,8 @@ import { saveThirdPartySearch, setRoleVoice, useSettings } from '../../services/
 import { useProviders } from '../../services/providers.js'
 import { MIMO_TTS_MODEL, MIMO_TTS_DESIGN_MODEL } from '../../services/api/speech.js'
 import { describeReadAloudError, previewRoleVoice, stopReadAloud, useReadAloud } from '../../services/speech/readAloud.js'
-import { reusableVoiceProfiles, roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
+import { reusableGeminiProfiles, reusableVoiceProfiles, roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
+import { GEMINI_TTS_MODELS, geminiVoiceOptions, type GeminiSpeechSettings } from '../../services/speech/geminiVoices.js'
 import { openExternal } from '../../utils/openExternal.js'
 import { Button } from '../base/Button.js'
 import {
@@ -1117,6 +1118,7 @@ const SPEECH_SETUP_STEPS = [
 ] as const
 const MIMO_KEYS_PAGE = 'https://platform.xiaomimimo.com/#/console/api-keys'
 const MIMO_PLAN_KEYS_PAGE = 'https://platform.xiaomimimo.com/#/console/plan-manage'
+const GEMINI_KEYS_PAGE = 'https://aistudio.google.com/apikey'
 const SPEECH_ACCESS_URLS = {
   api: MIMO_API_BASE_URL,
   tokenPlan: MIMO_TOKEN_PLAN_BASE_URL,
@@ -1139,11 +1141,28 @@ const speechAccessFromUrl = (url: URL | undefined): SpeechAccess => {
   return 'custom'
 }
 
-const SpeechSetupGuide = ({ defaultOpen }: { defaultOpen: boolean }) => {
+const SpeechSetupGuide = ({ defaultOpen, google }: { defaultOpen: boolean; google: boolean }) => {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
   const voiceDocs = `https://mimo.mi.com/docs/${locale}/quick-start/usage-guide/audio/speech-synthesis-v2.5`
   const planDocs = `https://mimo.mi.com/docs/${locale}/tokenplan/Token%20Plan/subscription`
+  if (google) {
+    return (
+      <SettingsDisclosure guide title={t('geminiSpeechGuide')} icon={<IconBookOutline16 />} defaultOpen={defaultOpen}>
+        <TutorialSteps steps={['geminiSpeechGuideKey', 'geminiSpeechGuideModel', 'geminiSpeechGuideListen']} />
+        <div className={settingsStyles.tutorialActions}>
+          <button className={settingsStyles.tutorialButton} type="button"
+            onClick={() => void openExternal(GEMINI_KEYS_PAGE)}>
+            {t('providerGetKey')}<IconRightUpOutline14 />
+          </button>
+          <button className={settingsStyles.tutorialButton} type="button"
+            onClick={() => void openExternal('https://ai.google.dev/gemini-api/docs/speech-generation')}>
+            {t('providerSpeechGuideOpenDocs')}<IconRightUpOutline14 />
+          </button>
+        </div>
+      </SettingsDisclosure>
+    )
+  }
   return (
     <SettingsDisclosure
       guide
@@ -1189,14 +1208,16 @@ const SPEECH_PREVIEWS = {
 } as const
 type SpeechPreview = keyof typeof SPEECH_PREVIEWS
 
-/** The connection page manages service settings. Voices are configured in chat preferences. */
-export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
+/** Plain reading and character voices share one Gemini key/model, with separate voice selections. */
+export const ProviderSpeechPage = ({ onDone, plain = false }: { onDone: () => void; plain?: boolean }) => {
   const t = useTranslate()
   const settings = useSettings((state) => state.roleVoice)
   const profiles = useProviders((state) => state.profiles)
   const initial = {
-    source: settings.source,
+    source: plain ? 'gemini' as const : settings.source,
     providerId: settings.providerId,
+    gemini: settings.gemini,
+    plainSource: settings.plainSource,
     custom: {
       ...settings.custom,
       designModel: settings.custom.designModel ?? (
@@ -1211,14 +1232,23 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
   const loadingAudio = useReadAloud((state) => state.status === 'loading')
   const leave = useSettingsLeave(JSON.stringify(form) !== JSON.stringify(initial))
   const available = reusableVoiceProfiles(profiles)
+  const google = form.source === 'gemini'
+  const geminiProfiles = reusableGeminiProfiles(profiles)
+  const missingGoogle = form.gemini.providerId && !geminiProfiles.some((p) => p.id === form.gemini.providerId)
+  const removingKey = google && !form.gemini.providerId && !form.gemini.apiKey.trim() &&
+    Boolean(settings.gemini.apiKey)
+  const english = useSettings((state) => state.locale === 'en-US')
+  const geminiVoice = plain ? form.gemini.voice : form.gemini.narrator
+  const characterVoice = geminiVoice === 'Aoede' ? 'Sulafat' : 'Aoede'
   const endpoint = speechEndpoint(form.custom.url)
+  const wrongProtocol = form.source === 'custom' && endpoint?.hostname === 'generativelanguage.googleapis.com'
   const keyFromAnotherAddress = Boolean(keyOrigin && keyOrigin !== endpoint?.origin && form.custom.apiKey)
   const key = keyFromAnotherAddress ? '' : form.custom.apiKey
   const profile = roleVoiceProfile(profiles, { ...form, custom: { ...form.custom, apiKey: key } })
   const speechAccess = speechAccessFromUrl(endpoint)
-  const canSave = form.source === 'follow'
-    ? Boolean(profile)
-    : Boolean(form.custom.url.trim() && key.trim())
+  const canSave = form.source !== 'custom'
+    ? Boolean(profile) || removingKey
+    : !wrongProtocol && Boolean(form.custom.url.trim() && key.trim())
   const previewStatus = t(loadingAudio ? 'ttsPreparing' : 'providerSpeechStopPreview')
 
   const stopPreview = () => {
@@ -1243,6 +1273,8 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
     }
     patch({ custom: { ...form.custom, [field]: value } })
   }
+  const patchGemini = (change: Partial<GeminiSpeechSettings>) =>
+    patch({ gemini: { ...form.gemini, ...change } })
 
   const selectSource = (source: typeof form.source) => {
     patch({
@@ -1255,6 +1287,16 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
 
   const save = () => {
     const url = form.custom.url.trim()
+    if (removingKey) {
+      if (!setRoleVoice({ gemini: { ...settings.gemini, apiKey: '' } })) {
+        setError({ text: t('providerErrorStorage') })
+        return
+      }
+      stopReadAloud()
+      showToast({ key: 'geminiSpeechRemoved' })
+      onDone()
+      return
+    }
     if (form.source === 'custom') {
       if (!url || !key.trim()) {
         setError({ text: t('providerSpeechMissingCustom') })
@@ -1271,15 +1313,26 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
         return
       }
     }
-    if (!setRoleVoice({ ...form, custom: {
-      url,
-      apiKey: key.trim(),
-      model: form.custom.model.trim(),
-      designModel: form.custom.designModel.trim(),
-    } })) {
+    const gemini = {
+      ...form.gemini,
+      apiKey: form.gemini.providerId ? '' : form.gemini.apiKey.trim(),
+    }
+    const saved = google
+      ? setRoleVoice(plain ? { gemini, plainSource: 'gemini' } : {
+          gemini, source: 'gemini', plainSource: form.plainSource,
+        })
+      : setRoleVoice({
+          source: form.source, providerId: form.providerId,
+          custom: {
+            url, apiKey: key.trim(), model: form.custom.model.trim(),
+            designModel: form.custom.designModel.trim(),
+          },
+        })
+    if (!saved) {
       setError({ text: t('providerErrorStorage') })
       return
     }
+    stopReadAloud()
     showToast({ key: 'providerSaved' })
     onDone()
   }
@@ -1294,6 +1347,7 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
       role: {
         id: SPEECH_PREVIEWS[voice],
         name: t(described ? 'providerSpeechPreviewCharacter' : 'roleVoiceNarrator'),
+        ...(google && { geminiVoice: described ? characterVoice : geminiVoice }),
         ...(described
           ? { description: t('providerSpeechPreviewDescription') }
           : { preset: settings.narratorVoice }),
@@ -1316,9 +1370,9 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
 
   return (
     <div className={styles.page}>
-      <SpeechSetupGuide defaultOpen={!profile} />
+      <SpeechSetupGuide key={String(google)} google={google} defaultOpen={!profile} />
       <Section>
-        <Select
+        {!plain && <Select
           ariaLabel={t('providerSpeechSource')}
           settingRow="value"
           compactMenu
@@ -1326,11 +1380,61 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
           value={form.source}
           options={[
             { value: 'follow', label: t('providerSpeechFollow'), detail: t('providerSpeechFollowHint') },
+            { value: 'gemini', label: 'Google Gemini', detail: t('providerCatalogGemini') },
             { value: 'custom', label: t('providerSpeechCustom'), detail: t('providerSpeechCustomHint') },
           ]}
           onChange={selectSource}
-        />
-        {form.source === 'follow' ? (
+        />}
+        {google ? (
+          <>
+            {(geminiProfiles.length > 0 || missingGoogle) && (
+              <Select
+                ariaLabel={t('geminiSpeechConnection')}
+                settingRow="value"
+                compactMenu
+                value={form.gemini.providerId ?? ''}
+                placeholder={t('geminiSpeechMissing')}
+                options={[
+                  { value: '', label: t('geminiSpeechSeparate') },
+                  ...geminiProfiles.map((entry) => ({ value: entry.id, label: entry.name })),
+                ]}
+                onChange={(providerId) => patchGemini({ providerId: providerId || null })}
+              />
+            )}
+            {missingGoogle && <p className={styles.insetHint} role="alert">{t('ttsGeminiNeedsSetup')}</p>}
+            {!form.gemini.providerId && (
+              <div className={styles.formFields}>
+                <KeyField label={t('geminiSpeechKey')} value={form.gemini.apiKey}
+                  change={(apiKey) => patchGemini({ apiKey })} />
+              </div>
+            )}
+            <Select
+              ariaLabel={t('geminiSpeechModel')}
+              settingRow="value"
+              compactMenu
+              value={form.gemini.model}
+              options={[...GEMINI_TTS_MODELS]}
+              onChange={(model) => patchGemini({ model })}
+            />
+            <Select
+              ariaLabel={t(plain ? 'settingsTtsVoice' : 'settingsRoleVoiceNarrator')}
+              settingRow="value"
+              compactMenu
+              value={geminiVoice}
+              options={geminiVoiceOptions(english)}
+              onChange={(voice) => patchGemini(plain ? { voice } : { narrator: voice })}
+            />
+            {!plain && (
+              <SwitchRow label={t('geminiSpeechPlainAlso')}
+                checked={form.plainSource === 'gemini'}
+                change={(checked) => patch({ plainSource: checked ? 'gemini' : 'deepseek' })} />
+            )}
+            {!plain && !settings.enabled && form.plainSource !== 'gemini' && !removingKey && (
+              <div className={settingsStyles.rowNote}>{t('geminiSpeechRoleHint')}</div>
+            )}
+            <div className={settingsStyles.rowNote}>{t(removingKey ? 'geminiSpeechRemoveHint' : 'geminiSpeechNote')}</div>
+          </>
+        ) : form.source === 'follow' ? (
           <>
             {available.length > 0 && (
               <Select
@@ -1374,6 +1478,7 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
                   value={form.custom.url} placeholder="https://example.com/v1"
                   onChange={(event) => patchCustom('url', event.target.value)} />
               </Field>
+              {wrongProtocol && <p className={styles.error} role="alert">{t('geminiSpeechUseGoogle')}</p>}
               <KeyField
                 label={t('providerKey')}
                 value={key}
@@ -1399,22 +1504,22 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
         )}
       </Section>
       {profile && (
-        <Section title={t('providerSpeechAudition')}>
+        <Section title={plain ? undefined : t('providerSpeechAudition')}>
           <Row
-            label={t('providerSpeechPreviewNarrator')}
+            label={t(plain ? 'roleVoiceAudition' : 'providerSpeechPreviewNarrator')}
             icon={previewing === SPEECH_PREVIEWS.preset ? <IconStopFill16 /> : <IconPlayMediaOutline16 />}
-            value={previewing === SPEECH_PREVIEWS.preset ? previewStatus : t('settingsLeadVoicePreset')}
+            value={previewing === SPEECH_PREVIEWS.preset ? previewStatus : google ? geminiVoice : t('settingsLeadVoicePreset')}
             onClick={() => audition('preset')}
           />
           {error?.preview === 'preset' && (
             <p className={`${styles.error} ${styles.insetHint}`} role="alert">{error.text}</p>
           )}
-          <Row
+          {!plain && <Row
             label={t('providerSpeechPreviewLead')}
             icon={previewing === SPEECH_PREVIEWS.description ? <IconStopFill16 /> : <IconPlayMediaOutline16 />}
-            value={previewing === SPEECH_PREVIEWS.description ? previewStatus : t('settingsLeadVoiceDescribed')}
+            value={previewing === SPEECH_PREVIEWS.description ? previewStatus : google ? characterVoice : t('settingsLeadVoiceDescribed')}
             onClick={() => audition('description')}
-          />
+          />}
           {error?.preview === 'description' && (
             <p className={`${styles.error} ${styles.insetHint}`} role="alert">{error.text}</p>
           )}
@@ -1422,7 +1527,9 @@ export const ProviderSpeechPage = ({ onDone }: { onDone: () => void }) => {
       )}
       {error && !error.preview && <p className={styles.error} role="alert">{error.text}</p>}
       <div className={styles.footer} data-provider-actions="">
-        <Button block disabled={!canSave} onClick={save}>{t('providerSpeechSave')}</Button>
+        <Button block disabled={!canSave} variant={removingKey ? 'danger' : undefined} onClick={save}>
+          {t(removingKey ? 'geminiSpeechRemove' : plain ? 'geminiSpeechSave' : 'providerSpeechSave')}
+        </Button>
       </div>
       {leave.dialog}
     </div>

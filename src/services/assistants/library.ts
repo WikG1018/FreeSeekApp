@@ -186,6 +186,7 @@ export const containsCredential = (text: string) => {
   const keys = [
     settings.apiKey,
     settings.roleVoice.custom.apiKey,
+    settings.roleVoice.gemini.apiKey,
     thirdPartySearchKey(settings),
     ...useProviders.getState().profiles.flatMap((profile) => [
       profile.apiKey,

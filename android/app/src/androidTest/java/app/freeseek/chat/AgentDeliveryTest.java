@@ -51,6 +51,100 @@ public class AgentDeliveryTest {
         assertEquals(expected, result.getInt("observed", -1));
     }
 
+    @Test public void phoneProposalsNeverDialOrSendDirectly() throws Exception {
+        assertTrue(ShareFiles.isDocumentName("演示.webm"));
+        assertEquals("video/webm", ShareFiles.typeOf("演示.webm"));
+        assertFalse(ShareFiles.isDocumentName("../演示.webm"));
+        var dial = PhoneActionsPlugin.describe(new JSONObject().put("action", "dial").put("text", "12345"), true);
+        assertEquals(Intent.ACTION_DIAL, dial.intent().getAction());
+        assertEquals("tel:12345", dial.intent().getDataString());
+        var share = PhoneActionsPlugin.describe(new JSONObject().put("action", "share_text").put("text", "示例"), true);
+        assertEquals(Intent.ACTION_CHOOSER, share.intent().getAction());
+        for (String invalid : new String[]{"intent", "call", "send", "dial", "timer", "alarm"}) {
+            try {
+                PhoneActionsPlugin.describe(new JSONObject().put("action", invalid).put("text", "*123#"), false);
+                org.junit.Assert.fail("Accepted " + invalid);
+            } catch (IllegalArgumentException expected) { /* Rejected before dispatch. */ }
+        }
+    }
+
+    @Test public void assistanceIsBoundedAndCannotIssueArbitraryCommands() throws Exception {
+        JSONObject input = new JSONObject().put("action","search").put("app","示例书店").put("query","历史");
+        PhoneFlow flow = PhoneFlow.parse(input);
+        assertEquals(6, flow.pages);
+        assertTrue(flow.preview(true).contains("历史"));
+        for (String bad : new String[]{"tap","password","scroll","shell","submit","type","login"}) {
+            try {
+                PhoneFlow.parse(new JSONObject(input.toString()).put("action",bad));
+                org.junit.Assert.fail("Unexpected action " + bad);
+            } catch (IllegalArgumentException expected) { /* local flows only */ }
+        }
+        for (var invalid : new JSONObject[]{
+            new JSONObject(input.toString()).put("query","支付密码"),
+            new JSONObject(input.toString()).put("pages",7),
+            new JSONObject(input.toString()).put("pages",2.5),
+            new JSONObject(input.toString()).put("package","com.example"),
+            new JSONObject(input.toString()).put("action","tap"),
+            new JSONObject(input.toString()).put("query","one\ntwo")
+        }) {
+            try { PhoneFlow.parse(invalid); org.junit.Assert.fail("Unsafe arguments"); }
+            catch (IllegalArgumentException expected) { /* expected */ }
+        }
+        assertTrue(PhoneFlow.restricted("com.android.settings","Settings"));
+        assertTrue(PhoneFlow.restricted("com.android.permissioncontroller","Permissions"));
+        assertTrue(PhoneFlow.restricted("com.bank.app","App"));
+        assertTrue(PhoneFlow.privateText("请输入短信验证码"));
+        assertTrue(PhoneFlow.privateText("Sign in to your account"));
+        assertFalse(PhoneFlow.privateText("示例书店"));
+        var sms = PhoneActionsPlugin.describe(new JSONObject().put("action","sms_draft")
+            .put("number","12345").put("text","Hello"),true);
+        assertEquals(Intent.ACTION_SENDTO, sms.intent().getAction());
+        assertEquals("smsto:12345", sms.intent().getDataString());
+        assertEquals("Hello", sms.intent().getStringExtra("sms_body"));
+    }
+
+    private java.util.List<byte[]> scene(String source, String config) throws Exception {
+        var frames = new java.util.ArrayList<byte[]>();
+        var done = new ArrayBlockingQueue<Bundle>(1);
+        var callback = new ResultReceiver(new Handler(Looper.getMainLooper())) {
+            @Override protected void onReceiveResult(int code, Bundle data) {
+                if (code == 1) frames.add(data.getByteArray("frame"));
+                else done.offer(data);
+            }
+        };
+        Parcel parcel = Parcel.obtain();
+        ResultReceiver remote;
+        try {
+            callback.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            remote = ResultReceiver.CREATOR.createFromParcel(parcel);
+        } finally { parcel.recycle(); }
+        app.startService(new Intent(app, HtmlCheckService.class).putExtra("html", source)
+            .putExtra("reply", remote).putExtra("scene", config).putExtra("job","test"));
+        Bundle result = done.poll(24, TimeUnit.SECONDS);
+        assertTrue("No result", result != null);
+        assertEquals(result.toString(), "opened", result.getString("status"));
+        return frames;
+    }
+
+    @Test public void capturesRealPixelsAndRecordsChangingFrames() throws Exception {
+        if (Build.VERSION.SDK_INT < 28) return;
+        String page = "<html><body style='margin:0;background:red'><button style='width:100vw;height:100vh;background:red' "
+            + "onclick=\"this.style.background='blue'\">click</button></body></html>";
+        var frames = scene(page, "{\"actions\":[{\"kind\":\"tap\",\"x\":100,\"y\":100}]}");
+        assertEquals(1, frames.size());
+        var image = android.graphics.BitmapFactory.decodeByteArray(frames.get(0), 0, frames.get(0).length);
+        assertEquals(360, image.getWidth());
+        int color = image.getPixel(30, 30);
+        assertTrue("Expected blue after tap: " + color, android.graphics.Color.blue(color) > 190 && android.graphics.Color.red(color) < 40);
+        image.recycle();
+        var video = scene("<html><body><script>let n=0;setInterval(()=>document.body.style.background=(n++%2?'blue':'red'),100)</script></body></html>",
+            "{\"video\":true,\"seconds\":1,\"landscape\":true}");
+        assertEquals(15, video.size());
+        assertEquals("WEBP", new String(video.get(0),8,4,java.nio.charset.StandardCharsets.US_ASCII));
+        assertTrue("Static recording",video.stream().anyMatch(bytes -> !java.util.Arrays.equals(bytes, video.get(0))));
+    }
+
     @Test public void packagedPageProbeChecksMotionAndTheEffectOfEachClick() throws Exception {
         String scene = "<html><body><div id='wheel' style='width:30px;height:30px;background:blue'></div>" +
             "<button id='control'>Pause</button><script>let moving=true,x=0;" +
@@ -67,6 +161,44 @@ public class AgentDeliveryTest {
         assertObserved(working, 7);
         assertObserved(scene.replace("TOGGLE", "void 0"), 1);
         assertObserved("<html><body><button>Pause</button></body></html>", 0);
+    }
+
+    @Test public void packagedGoalKernelResumesParallelReadsInOrderAfterAnError() throws Exception {
+        AgentGoalKernel kernel = new AgentGoalKernel(app);
+        JSONObject run = new JSONObject().put("id", "parallel").put("status", "running")
+            .put("criteria", new JSONArray()).put("met", new JSONArray()).put("startedAt", 1)
+            .put("totalRequests", 0).put("segmentRequests", 0).put("budgetRequests", 40);
+        JSONArray links = new JSONArray();
+        JSONArray calls = new JSONArray();
+        for (int i = 0; i < 3; i++) {
+            String url = "https://example.com/" + i;
+            links.put(url);
+            calls.put(new JSONObject().put("type", "tool_use").put("id", "call" + i)
+                .put("name", "read_web_page").put("input", new JSONObject().put("url", url)));
+        }
+        JSONObject input = new JSONObject().put("run", run).put("protocol", "anthropic")
+            .put("body", new JSONObject().put("messages", new JSONArray()))
+            .put("files", new JSONArray()).put("links", links)
+            .put("definitions", new JSONArray().put(new JSONObject().put("name", "read_web_page")
+                .put("description", "read").put("parameters", new JSONObject())));
+        JSONObject start = new JSONObject(kernel.call("next", kernel.call("create", input.toString()), 2));
+        String reply = new JSONObject().put("type", "message").put("content", calls).toString();
+        String received = kernel.call("apply", start.getJSONObject("state").toString(),
+            new JSONObject().put("confirmed", true).put("content", reply).toString());
+        JSONObject group = new JSONObject(kernel.call("next", received, 3));
+        assertEquals(2, group.getJSONObject("effect").getJSONArray("more").length());
+        String state = group.getJSONObject("state").toString();
+        assertEquals(3, new JSONObject(kernel.call("view", state)).getJSONObject("readBatch").getInt("total"));
+        String outcomes = new JSONObject().put("content", "first").put("more", new JSONArray()
+            .put(new JSONObject().put("error", "timeout")).put(new JSONObject().put("content", "third"))).toString();
+        JSONObject sent = new JSONObject(kernel.call("next", kernel.call("apply", state, outcomes), 4));
+        JSONArray steps = sent.getJSONObject("state").getJSONArray("steps");
+        JSONArray messages = sent.getJSONObject("effect").getJSONObject("body").getJSONArray("messages");
+        JSONArray results = messages.getJSONObject(messages.length()-1).getJSONArray("content");
+        for (int i = 0; i < 3; i++) {
+            assertEquals(i == 1 ? "failed" : "done", steps.getJSONObject(i).getString("status"));
+            assertEquals("call" + i, results.getJSONObject(i).getString("tool_use_id"));
+        }
     }
 
     @Test public void packagedGoalKernelRechecksAnOldDeliveryClaim() throws Exception {

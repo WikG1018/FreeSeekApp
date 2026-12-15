@@ -12,6 +12,7 @@ import type {
   Session,
   UserMessage,
 } from '../types.js'
+import { httpLink } from '../../../utils/webUrl.js'
 import { BackupError, fail } from './errors.js'
 import type { ChatMessage, FileEntry, Fragment, SessionFile } from './format.js'
 import { sessionFilesDir } from './paths.js'
@@ -32,15 +33,6 @@ export class BranchImportError extends BackupError {
 }
 
 const time = (value: string) => Date.parse(value)
-
-/** 链接会渲染成 href，只接受 HTTP / HTTPS。 */
-const isWebUrl = (value: string) => {
-  try {
-    return ['http:', 'https:'].includes(new URL(value).protocol)
-  } catch {
-    return false
-  }
-}
 
 const toFile = (file: FileEntry): FileAttachment => ({
   id: file.id,
@@ -151,14 +143,14 @@ const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
                   item.status === 'FAILED'
                     ? [{ type: 'web_search_tool_result_error', error_code: 'unavailable' }]
                     : item.results
-                        .filter((result) => isWebUrl(result.url))
+                        .filter((result) => httpLink(result.url))
                         .map((result) => ({
                           type: 'web_search_result',
                           url: result.url,
                           title: result.title,
                           snippet: result.snippet,
                           site_icon:
-                            result.site_icon && isWebUrl(result.site_icon)
+                            result.site_icon && httpLink(result.site_icon)
                               ? result.site_icon
                               : null,
                           site_name: result.site_name,
@@ -168,7 +160,7 @@ const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
               }
         )
       case 'TOOL_OPEN':
-        if (!item.url || !isWebUrl(item.url)) {
+        if (!item.url || !httpLink(item.url)) {
           return []
         }
         return toolBlocks(
@@ -195,7 +187,7 @@ const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
         )
       case 'READ_LINK':
         return item.results.flatMap((result, resultIndex) => {
-          const url = result.url && isWebUrl(result.url) ? result.url : ''
+          const url = result.url && httpLink(result.url) ? result.url : ''
           if (!url && !result.signature.trim()) {
             return []
           }
@@ -250,7 +242,7 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
 
 /** 根据父节点引用还原消息树。编号只用于分支排序和选择默认版本。 */
 const buildTree = (file: SessionFile) => {
-  const sorted = file.messages.toSorted((a, b) => a.id - b.id)
+  const sorted = [...file.messages].sort((a, b) => a.id - b.id)
   const byId = new Map<number, Message>()
   const messages = sorted.map((message) => {
     const { id, parent_id } = message

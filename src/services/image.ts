@@ -1,6 +1,7 @@
 import { logEvent } from './diagnostics/log.js'
 import { abortReason } from '../utils/abort.js'
 
+const MAX_IMAGE_EDGE = 4096
 export const imagePolicy = { decodeTimeoutMs: 30_000 }
 export class ImageDecodeTimeoutError extends Error {
   constructor() {
@@ -148,24 +149,28 @@ const decodeWithImg = (blob: Blob, signal?: AbortSignal): Promise<HTMLImageEleme
     image.src = url
   })
 
-const drawToPng = (
+const resizeForUpload = async (
   source: CanvasImageSource,
   width: number,
-  height: number
+  height: number,
+  actual: string | null
 ): Promise<Blob | null> => {
-  // 接口对超大图会拒收，最长边限制在 4096
-  const scale = Math.min(1, 4096 / Math.max(width, height))
+  const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(width, height))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))
-  const context = canvas.getContext('2d')
-  if (!context) {
-    return Promise.resolve(null)
+  try {
+    const context = canvas.getContext('2d')
+    if (!context) {
+      return null
+    }
+    context.drawImage(source, 0, 0, canvas.width, canvas.height)
+    // 照片缩放后避免转成体积更大的 PNG。以浏览器实际编码的类型命名。
+    const type = actual === 'image/jpeg' || actual === 'image/webp' ? actual : 'image/png'
+    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.96))
+  } finally {
+    canvas.width = canvas.height = 0
   }
-  context.drawImage(source, 0, 0, canvas.width, canvas.height)
-  return new Promise((resolve) => {
-    canvas.toBlob((png) => resolve(png), 'image/png')
-  })
 }
 
 /** 图片尺寸从轻量文件头读取，JPEG 等在解码时直接缩小，避免同时展开多张巨图。 */
@@ -225,6 +230,24 @@ const readDimensions = (bytes: Uint8Array): { width: number; height: number } | 
   }
   return null
 }
+/** 旧上传记录优先只读文件头。缺少尺寸信息时才解码，用户停止生成也会停止检查。 */
+export const isOversizedUpload = async (blob: Blob, signal: AbortSignal): Promise<boolean> => {
+  signal.throwIfAborted()
+  const header = new Uint8Array(await blob.slice(0, 32).arrayBuffer())
+  signal.throwIfAborted()
+  // 常用位图尺寸都在开头。JPEG 尺寸可能跟在相机元数据后面。
+  const bytes = sniffImageMime(header) === 'image/jpeg'
+    ? new Uint8Array(await blob.slice(0, 256 * 1024).arrayBuffer())
+    : header
+  signal.throwIfAborted()
+  const dimensions = readDimensions(bytes)
+  if (dimensions) {
+    return Math.max(dimensions.width, dimensions.height) > MAX_IMAGE_EDGE
+  }
+  const image = await decodeWithImg(blob, signal)
+  return Math.max(image.naturalWidth, image.naturalHeight) > MAX_IMAGE_EDGE
+}
+
 export class ImageDimensionsError extends UnsupportedImageError {
   constructor() {
     super()
@@ -239,7 +262,7 @@ const normalize = async (file: File, signal?: AbortSignal): Promise<File> => {
   if (dimensions && dimensions.width * dimensions.height > 100_000_000) {
     throw new ImageDimensionsError()
   }
-  const scale = dimensions ? Math.min(1, 4096 / Math.max(dimensions.width, dimensions.height)) : 1
+  const scale = dimensions ? Math.min(1, MAX_IMAGE_EDGE / Math.max(dimensions.width, dimensions.height)) : 1
   let source: ImageBitmap | HTMLImageElement, width: number, height: number
   try {
     source = await boundedDecode(
@@ -281,22 +304,23 @@ const normalize = async (file: File, signal?: AbortSignal): Promise<File> => {
   }
   try {
     signal?.throwIfAborted()
-    if (actual && SUPPORTED.has(actual) && scale === 1 && Math.max(width, height) <= 4096) {
+    if (actual && SUPPORTED.has(actual) && scale === 1 && Math.max(width, height) <= MAX_IMAGE_EDGE) {
       return file.type === actual ? file : new File([file], file.name, { type: actual })
     }
-    const png = await drawToPng(source, width, height)
-    if (!png) {
+    const output = await resizeForUpload(source, width, height, actual)
+    if (!output) {
       throw new UnsupportedImageError()
     }
     signal?.throwIfAborted()
     logEvent('upload', 'image.normalized', {
       inputBytes: file.size,
-      outputBytes: png.size,
+      outputBytes: output.size,
       originalWidth: dimensions?.width,
       originalHeight: dimensions?.height,
       resized: scale < 1,
     })
-    return new File([png], replaceExt(file.name, 'png'), { type: 'image/png' })
+    const ext = output.type === 'image/jpeg' ? 'jpg' : output.type === 'image/webp' ? 'webp' : 'png'
+    return new File([output], replaceExt(file.name, ext), { type: output.type, lastModified: file.lastModified })
   } finally {
     if ('close' in source) {
       source.close()

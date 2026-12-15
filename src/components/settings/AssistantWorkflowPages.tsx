@@ -6,6 +6,8 @@ import type { AgentRunMode } from '../../services/tasks/runState.js'
 import { Row, Section, SwitchRow } from './SettingsRows.js'
 import styles from './AssistantSettings.module.css'
 import type { SettingsPageId } from './settingsDialogState.js'
+import { phoneAvailable } from '../../services/tasks/phone.js'
+import { PhoneAssistSetting } from './PhoneAssistSetting.js'
 import { deviceRuntimeAvailable } from '../../services/tasks/deviceRuntime.js'
 import { useDeviceRuntimeInfo, runtimeStateLabel } from './DeviceRuntimePage.js'
 
@@ -84,6 +86,17 @@ export const AgentToolsPage = ({ open }: { open: (page: SettingsPageId) => void 
           ))}
         </Section>
       ))}
+      {phoneAvailable() && (
+        <Section title={t('agentPhoneSection')}>
+          <SwitchRow
+            label={t('agentPhoneEnable')}
+            description={t('agentPhoneHelp')}
+            checked={tools.phone}
+            change={value => setFailed(!setAgentTool('phone', value))}
+          />
+          <PhoneAssistSetting />
+        </Section>
+      )}
       <Section>
         <Row
           label={t('projectExtensions')}

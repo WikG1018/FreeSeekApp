@@ -1,6 +1,6 @@
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import { API_ORIGIN } from '../../services/api/client.js'
-import { isWindowsDesktop } from '../../services/api/windowsTransport.js'
+import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { modelInputLabel } from '../../i18n/modelInputs.js'
 import {
@@ -122,7 +122,7 @@ export const AssistantSettingsPage = ({ open }: { open: (page: SettingsPageId) =
           onClick={() => open('memoryDetails')}
         />
       </Section>
-      {!isWindowsDesktop() && (
+      {!isAgentDesktop() && (
         <Section title="Agent">
           <SwitchRow
             label={t('assistantAskMode')}

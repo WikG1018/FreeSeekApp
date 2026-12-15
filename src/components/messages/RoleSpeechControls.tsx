@@ -7,6 +7,7 @@ import {
   useReadAloud,
 } from '../../services/speech/readAloud.js'
 import { Button } from '../base/Button.js'
+import { openSettings } from '../settings/settingsDialogState.js'
 import {
   IconPauseOutline16,
   IconPlayMediaOutline16,
@@ -135,9 +136,12 @@ const useSpeakingHighlight = (root: RefObject<HTMLDivElement>, text: string | nu
     if (!host || !text || !highlights || typeof Highlight !== 'function') {
       return
     }
+    let range: Range | null | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
     const refresh = () => {
+      timer = undefined
       const body = host.querySelector('.ds-assistant-message-main-content')
-      const range = body && highlightLine(body, text)
+      range = body && highlightLine(body, text)
       if (range) {
         highlights.set('freeseek-speaking', new Highlight(range))
       } else {
@@ -145,10 +149,17 @@ const useSpeakingHighlight = (root: RefObject<HTMLDivElement>, text: string | nu
       }
     }
     refresh()
-    const observer = new MutationObserver(refresh)
+    const observer = new MutationObserver(() => {
+      // Revealing the trailing characters should not rescan a long story every frame.
+      if (timer || (range && host.contains(range.commonAncestorContainer) && range.toString() === text)) {
+        return
+      }
+      timer = setTimeout(refresh, 100)
+    })
     observer.observe(host, { childList: true, characterData: true, subtree: true })
     return () => {
       observer.disconnect()
+      clearTimeout(timer)
       highlights.delete('freeseek-speaking')
     }
   }, [root, text])
@@ -161,12 +172,20 @@ export const RoleSpeechDetails = ({
   messageId: string
   root: RefObject<HTMLDivElement>
 }) => {
-  const t = useTranslate()
-  const { speakingRole, speakingText, failure, retrying } = useReadAloud()
+  const { speakingText, failure, retrying } = useReadAloud()
   useSpeakingHighlight(root, failure || retrying ? null : speakingText)
-  if (!failure) {
+  return failure ? <RoleSpeechRecovery messageId={messageId} /> : null
+}
+
+export const RoleSpeechRecovery = ({ messageId }: { messageId: string }) => {
+  const t = useTranslate()
+  const { messageId: current, speakingRole, speakingText, failure } = useReadAloud()
+  if (!failure || messageId !== current) {
     return null
   }
+  const setup = ['apiKeyInvalidRetry', 'ttsServiceDenied', 'ttsGeminiNeedsSetup', 'ttsGeminiModel',
+    'ttsGeminiRequest'].includes(failure.key)
+  const missing = failure.key === 'roleVoiceSampleMissing'
   return (
     <div className={styles.recovery}>
       <div className={styles.error} role="alert">
@@ -175,9 +194,18 @@ export const RoleSpeechDetails = ({
       </div>
       {speakingText && <q className={styles.quote}>{speakingText}</q>}
       <div className={styles.buttons}>
-        <Button size="s" variant="outlined" onClick={() => recoverRoleSpeech(messageId, 'retry')}>
-          {t('roleVoiceRetryLine')}
-        </Button>
+        {failure.key !== 'ttsGeminiBlocked' && (
+          <Button size="s" variant="outlined" onClick={() => {
+            if (setup) {
+              stopReadAloud()
+              openSettings('chatSpeech', { backToConversation: true })
+            } else {
+              recoverRoleSpeech(messageId, missing ? 'description' : 'retry')
+            }
+          }}>
+            {t(setup ? 'roleVoiceCheckService' : missing ? 'roleVoiceReadDescription' : 'roleVoiceRetryLine')}
+          </Button>
+        )}
         <Button size="s" variant="outlined" onClick={() => recoverRoleSpeech(messageId, 'skip')}>
           {t('roleVoiceSkipLine')}
         </Button>

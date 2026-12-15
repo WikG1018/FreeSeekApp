@@ -277,7 +277,7 @@ export const Modal = ({
         {children ? (
           <div
             className={clsx(styles.main, mainClassName)}
-            data-scroll-edge={scrollEdgeFeedback ? '' : undefined}
+            data-scroll-edge=""
           >
             {scrollEdgeFeedback ? <div data-scroll-edge-content="">{children}</div> : children}
           </div>

@@ -1,331 +1,205 @@
-import { useDeferredValue, useRef, useState } from 'react'
+import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
-  addPersona,
-  exportPersonas,
-  importPersonas,
-  isBuiltin,
-  localizePersona,
-  PersonaError,
-  removePersona,
-  setDefaultPersona,
-  updatePersona,
-  usePersonas,
-  type Persona,
+  exportPersonas, importPersonas, isBuiltin, localizePersona, removePersona,
+  setDefaultPersona, usablePersona, usePersonas, type Persona,
 } from '../../services/personas.js'
-import { setSessionPersona, useChatStore } from '../../services/chat/store.js'
+import { personaBusy, setSessionPersona, useChatStore } from '../../services/chat/store.js'
 import { saveBackup } from '../../services/saveBackup.js'
 import { useSettings } from '../../services/settings.js'
 import { Menu } from '../base/Menu.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
-import { useSettingsLeave } from '../settings/useSettingsLeave.js'
-import { showToast } from '../base/toastState.js'
+import { Select } from '../base/Select.js'
 import {
-  IconAddOutline16,
-  IconCheckOutline16,
-  IconEditOutline16,
-  IconEllipsisOutline16,
-  IconCopyOutline16,
-  IconUploadOutline14,
-  IconDownloadOutline16,
-  IconSearchOutline16,
-  IconTrashOutline16,
+  IconAddOutline16, IconCheckOutline16, IconEditOutline16, IconEllipsisOutline16,
+  IconCopyOutline16, IconUploadOutline14, IconDownloadOutline16, IconSearchOutline16,
+  IconTrashOutline16, IconStarOutline16, IconCloseOutline16,
 } from '../base/icons.js'
+import { copyOf, followNewDefault } from './PersonaEditor.js'
+import { matchesSnapshot, PersonaMark, personaMatches, personaSummary, personaFailure } from './PersonaIdentity.js'
 import styles from './PersonaManager.module.css'
 
-const report = (error: unknown) =>
-  showToast({
-    key:
-      error instanceof PersonaError && error.reason === 'invalid'
-        ? 'personaInvalid'
-        : 'personaSaveFailed',
-    type: 'error',
-  })
-export const PersonaEditor = ({ persona, onDone }: { persona: Persona; onDone: () => void }) => {
-  const t = useTranslate(),
-    [name, setName] = useState(persona.name),
-    [prompt, setPrompt] = useState(persona.prompt)
-  const dirty = name !== persona.name || prompt !== persona.prompt
-  const leave = useSettingsLeave(dirty)
-  const cancel = () => leave.request(onDone)
-  const save = () => {
-    try {
-      if (persona.id) {
-        updatePersona(persona.id, name, prompt)
-      } else {
-        addPersona(name, prompt)
-      }
-      onDone()
-    } catch (error) {
-      report(error)
-    }
-  }
-  return (
-    <div className={styles.editor}>
-      <label className={styles.field} htmlFor="persona-name">
-        <span className={styles.fieldLabel}>{t('personaNameLabel')}</span>
-        <input
-          id="persona-name"
-          className={styles.input}
-          value={name}
-          maxLength={80}
-          autoFocus
-          placeholder={t('personaNamePlaceholder')}
-          onChange={(e) => setName(e.target.value)}
-        />
-      </label>
-      <label className={styles.field} htmlFor="persona-prompt">
-        <span className={styles.fieldLabel}>{t('personaPromptLabel')}</span>
-        <span className={styles.promptArea}>
-          <textarea
-            id="persona-prompt"
-            className={styles.textarea}
-            value={prompt}
-            maxLength={100000}
-            rows={1}
-            placeholder={t('personaPromptPlaceholder')}
-            onChange={(e) => setPrompt(e.target.value)}
-          />
-          <span className={styles.promptMirror} aria-hidden="true">
-            {prompt}
-            {'\u200b'}
-          </span>
-        </span>
-      </label>
-      <p className={styles.hint}>
-        {t('personaLimits')} · {prompt.length.toLocaleString()}
-      </p>
-      <div className={styles.editorActions}>
-        <Button variant="outlined" onClick={cancel}>
-          {t('cancel')}
-        </Button>
-        <Button disabled={!name.trim()} onClick={save}>
-          {t('personaSave')}
-        </Button>
-      </div>
-      {leave.dialog}
-    </div>
-  )
+type Props = {
+  onEdit: (persona: Persona) => void
+  search: string
+  setSearch: (value: string) => void
 }
 
-export const PersonaLibrary = ({ onEdit }: { onEdit: (persona: Persona) => void }) => {
-  const t = useTranslate(),
-    { personas, defaultId } = usePersonas()
-  const locale = useSettings((state) => state.locale)
-  const [confirmDelete, setConfirmDelete] = useState<Persona | null>(null)
-  const [search, setSearch] = useState(''),
-    [busy, setBusy] = useState(false)
-  const query = useDeferredValue(search.trim().toLocaleLowerCase()),
-    picker = useRef<HTMLInputElement>(null),
-    importing = useRef(false)
-  const activeId = useChatStore((state) => state.activeId),
-    replacing = useChatStore((state) => state.importingHistory)
-  const streaming = useChatStore((state) => (activeId ? Boolean(state.streaming[activeId]) : false))
-  const current = useChatStore((state) => (activeId ? state.sessionCache[activeId] : undefined))
-  const visible = personas.filter((persona) => {
-    const { name, prompt } = localizePersona(persona, locale)
-    return (
-      !query ||
-      name.toLocaleLowerCase().includes(query) ||
-      prompt.toLocaleLowerCase().includes(query)
-    )
-  })
-  const run = (action: () => void) => {
+export const PersonaLibrary = ({ onEdit, search, setSearch }: Props) => {
+  const t = useTranslate()
+  const { personas, defaultId } = usePersonas()
+  const locale = useSettings((s) => s.locale)
+  const [deleting, setDeleting] = useState<Persona>()
+  const [deletionError, setDeletionError] = useState('')
+  const [notice, setNotice] = useState<{ text: string; failed?: boolean }>()
+  const [busy, setBusy] = useState(false)
+  const query = useDeferredValue(search.trim().toLowerCase())
+  const picker = useRef<HTMLInputElement>(null)
+  const searchField = useRef<HTMLInputElement>(null)
+  const activeId = useChatStore((s) => s.activeId)
+  const waiting = useChatStore((s) => activeId ? personaBusy(s, activeId) : false)
+  const current = useChatStore((s) => activeId ? s.sessionCache[activeId] : undefined)
+  const canApply = current && current.mode !== 'agent' && !current.agent
+  const appliedId = canApply ? personas.find((p) => matchesSnapshot(p, current.persona))?.id : undefined
+  const items = useMemo(() => personas.map((p) => localizePersona(p, locale)), [personas, locale])
+  const custom = items.filter((p) => !isBuiltin(p))
+  const presets = items.filter(isBuiltin)
+  const visible = (group: Persona[]) => group.filter((p) => personaMatches(p, query, t))
+  const own = visible(custom)
+  const builtIns = visible(presets)
+  const selectDefault = (id: string) => {
     try {
-      action()
+      setDefaultPersona(id)
+      followNewDefault()
+      setNotice(undefined)
     } catch (error) {
-      report(error)
+      setNotice({ failed: true, text: t(personaFailure(error)) })
     }
   }
-  const exportAll = async () => {
-    const pack = exportPersonas()
-    if (!pack) {
-      showToast({ key: 'personaExportEmpty' })
+  const transfer = async (file?: File) => {
+    if (busy) {
       return
     }
     setBusy(true)
+    setNotice(undefined)
     try {
-      await saveBackup(pack.name, pack.blob, 'persona')
+      if (file) {
+        const count = await importPersonas(file)
+        if (count) {
+          setSearch('')
+        }
+        setNotice({ text: count ? t('personaImported', { count }) : t('personaAlreadyImported') })
+      } else {
+        const pack = exportPersonas()
+        if (pack && await saveBackup(pack.name, pack.blob, 'persona')) {
+          setNotice({ text: t('personaExportReady') })
+        }
+      }
     } catch (error) {
-      report(error)
+      const reason = personaFailure(error)
+      setNotice({ failed: true, text: t(!file ? 'personaExportFailed'
+        : reason === 'personaPromptEmpty' ? 'personaInvalid' : reason) })
     } finally {
       setBusy(false)
     }
   }
+
   return (
     <div className={styles.library}>
-      <label className={styles.search}>
-        <IconSearchOutline16 />
-        <input
-          type="search"
-          aria-label={t('personaSearch')}
-          placeholder={t('personaSearch')}
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </label>
-      <div className={styles.libraryTools}>
-        <Button
-          className={styles.toolButton}
-          aria-label={t('personaAdd')}
-          onClick={() => onEdit({ id: '', name: '', prompt: '' })}
-        >
-          <IconAddOutline16 />
-          {t('personaNewShort')}
-        </Button>
-        <Button
-          className={styles.toolButton}
-          variant="outlined"
-          aria-label={t('personaImport')}
-          disabled={busy}
-          onClick={() => picker.current?.click()}
-        >
-          <IconUploadOutline14 />
-          {t('personaImportShort')}
-        </Button>
-        <Button
-          className={styles.toolButton}
-          variant="outlined"
-          aria-label={t('personaExport')}
-          disabled={busy || !personas.some((p) => !isBuiltin(p))}
-          onClick={() => void exportAll()}
-        >
-          <IconDownloadOutline16 />
-          {t('personaExportShort')}
-        </Button>
+      <div className={styles.defaultRow}>
+        <Select settingRow="value" ariaLabel={t('personaNewDefault')} value={defaultId}
+          options={[...custom, ...presets].filter(usablePersona).map((p) => ({
+            value: p.id, label: p.name, detail: personaSummary(p, t),
+          }))}
+          showSelectedDetail={false} onChange={selectDefault} />
       </div>
-      <input
-        ref={picker}
-        type="file"
-        accept=".json,.txt,.md,.markdown"
-        hidden
+      <p className={styles.hint}>{t('personaManagerHint')}</p>
+      <div className={styles.toolbar}>
+        <div className={styles.search}>
+          <IconSearchOutline16 />
+          <input type="search" ref={searchField} value={search} autoComplete="off"
+            aria-label={t('personaSearch')} placeholder={t('personaSearchShort')}
+            onChange={(event) => setSearch(event.target.value)} />
+          {search && (
+            <button type="button" aria-label={t('personaClear')} onClick={() => {
+              setSearch('')
+              searchField.current?.focus()
+            }}><IconCloseOutline16 /></button>
+          )}
+        </div>
+        <button type="button" className={styles.newButton} aria-label={t('personaAdd')}
+          onClick={() => onEdit({ id: '', name: '', prompt: '' })}>
+          <IconAddOutline16 />{t('personaNewShort')}
+        </button>
+        <Menu options={[
+          { key: 'import', label: t('personaImport'), icon: <IconUploadOutline14 />,
+            onSelect: () => picker.current?.click() },
+          { key: 'export', label: t('personaExport'), icon: <IconDownloadOutline16 />,
+            disabled: !custom.length, onSelect: () => void transfer() },
+        ]}>
+          {({ toggle, open }) => (
+            <IconButton size="xl" tone="primary" className={styles.files} icon={<IconEllipsisOutline16 />}
+              aria-label={t('personaFiles')} tooltip={t('personaFiles')} aria-haspopup="menu"
+              aria-expanded={open} disabled={busy} onClick={toggle} />
+          )}
+        </Menu>
+      </div>
+      <input ref={picker} type="file" hidden accept=".json,.txt,.md,.markdown"
         onChange={(event) => {
           const file = event.target.files?.[0]
           event.target.value = ''
-          if (!file || importing.current) {
-            return
+          if (file) {
+            void transfer(file)
           }
-          importing.current = true
-          setBusy(true)
-          void importPersonas(file)
-            .then((count) => showToast({ key: 'personaImported', params: { count } }))
-            .catch(report)
-            .finally(() => {
-              importing.current = false
-              setBusy(false)
-            })
-        }}
-      />
-      <p className={styles.hint}>{t('personaImportHint')}</p>
-      {!visible.length && (
-        <p role="status" className={styles.empty}>
-          {t('personaEmptyResults')}
+        }} />
+      {busy && <p className={styles.hint} role="status">{t('personaFileBusy')}</p>}
+      {notice && (
+        <p role={notice.failed ? 'alert' : 'status'} className={notice.failed ? styles.error : styles.hint}>
+          {notice.text}
         </p>
       )}
-      {([true, false] as const).map((builtin) => {
-        const items = visible.filter((p) => isBuiltin(p) === builtin)
-        if (!items.length) {
+      {!own.length && !builtIns.length && <p role="status" className={styles.empty}>{t('personaEmptyResults')}</p>}
+      {[own, builtIns].map((group) => {
+        if (!group.length) {
           return null
         }
+        const builtin = isBuiltin(group[0])
         const heading = t(builtin ? 'personaBuiltinGroup' : 'personaCustomGroup')
         return (
           <section className={styles.group} key={heading} aria-label={heading}>
-            <h2>{heading}</h2>
+            <h2>{heading}<span>{group.length}</span></h2>
             <div className={styles.list}>
-              {items.map((persona) => {
-                const selected = persona.id === defaultId
-                const { name, prompt } = localizePersona(persona, locale)
-                const applied = Boolean(
-                  current &&
-                  ((current.persona?.name === persona.name &&
-                    current.persona?.prompt === persona.prompt) ||
-                    (current.persona?.name === name && current.persona?.prompt === prompt) ||
-                    (!current.persona && persona.id === 'builtin-default'))
-                )
+              {group.map((persona) => {
+                const { id, name, prompt } = persona
+                const selected = id === defaultId
+                const applied = appliedId === id
+                const ready = usablePersona(persona)
                 return (
-                  <div className={styles.item} key={persona.id} data-selected={selected}>
-                    <button
-                      type="button"
-                      className={styles.itemMain}
-                      aria-pressed={selected}
-                      onClick={() => run(() => setDefaultPersona(persona.id))}
-                    >
-                      <span className={styles.itemHeader}>
-                        <span className={styles.itemName}>{name}</span>
-                        {selected && (
-                          <span className={styles.badge}>
-                            <IconCheckOutline16 />
-                            {t('personaDefaultBadge')}
-                          </span>
-                        )}
-                      </span>
-                      <span className={styles.itemPrompt}>
-                        {prompt ? prompt.slice(0, 240) : t('personaDefaultPromptHint')}
+                  <div className={styles.item} key={id}>
+                    <button type="button" className={styles.main}
+                      aria-label={t(builtin ? 'personaView' : 'personaEditNamed', { name })}
+                      onClick={() => onEdit(persona)}>
+                      <PersonaMark id={id} name={name} />
+                      <span className={styles.info}>
+                        <span className={styles.itemHeader}>
+                          <strong>{name}</strong>
+                          {(applied || (selected && id !== 'builtin-default')) &&
+                            <small>{t(applied ? 'personaCurrent' : 'personaDefaultBadge')}</small>}
+                        </span>
+                        <span className={styles.summary} data-incomplete={!ready || undefined}>
+                          {personaSummary(persona, t)}
+                        </span>
                       </span>
                     </button>
-                    <Menu
-                      options={[
-                        ...(activeId
-                          ? [
-                              {
-                                key: 'apply',
-                                label: t(applied ? 'providerActive' : 'personaApplyCurrent'),
-                                icon: <IconCheckOutline16 />,
-                                disabled: streaming || replacing || !current || applied,
-                                onSelect: () => {
-                                  if (
-                                    setSessionPersona(activeId, prompt ? { name, prompt } : null)
-                                  ) {
-                                    showToast({ key: 'personaApplied' })
-                                  } else {
-                                    showToast({ key: 'personaBusy' })
-                                  }
-                                },
-                              },
-                            ]
-                          : []),
-                        {
-                          key: 'copy',
-                          label: t('personaCopy'),
-                          icon: <IconCopyOutline16 />,
-                          onSelect: () =>
-                            onEdit({
-                              id: '',
-                              name: t('personaCopyName', { name }).slice(0, 80),
-                              prompt,
-                            }),
+                    <Menu options={() => [
+                      ...(!selected && ready ? [{
+                        key: 'default', label: t('personaMakeDefault'), icon: <IconStarOutline16 />,
+                        onSelect: () => selectDefault(id),
+                      }] : []),
+                      ...(canApply && ready ? [{
+                        key: 'apply', label: t(applied ? 'personaAppliedHere' : 'personaApplyCurrent'),
+                        icon: <IconCheckOutline16 />, disabled: waiting || applied,
+                        onSelect: () => {
+                          const ok = setSessionPersona(current.id, prompt ? { name, prompt } : null)
+                          setNotice({ failed: !ok, text: t(ok ? 'personaApplied' : 'personaBusy') })
                         },
-                        ...(!builtin
-                          ? [
-                              {
-                                key: 'edit',
-                                label: t('personaEditAction'),
-                                icon: <IconEditOutline16 />,
-                                onSelect: () => onEdit(persona),
-                              },
-                              {
-                                key: 'delete',
-                                label: t('delete'),
-                                icon: <IconTrashOutline16 />,
-                                danger: true,
-                                onSelect: () => setConfirmDelete(persona),
-                              },
-                            ]
-                          : []),
-                      ]}
-                    >
+                      }] : []),
+                      ...(!builtin ? [{ key: 'edit', label: t('personaEditAction'), icon: <IconEditOutline16 />,
+                        onSelect: () => onEdit(persona) }] : []),
+                      { key: 'copy', label: t('personaCopy'), icon: <IconCopyOutline16 />,
+                        onSelect: () => onEdit(copyOf(persona, t)) },
+                      ...(!builtin ? [{ key: 'delete', label: t('delete'), icon: <IconTrashOutline16 />,
+                        danger: true, onSelect: () => {
+                          setDeletionError('')
+                          setDeleting(persona)
+                        } }] : []),
+                    ]}>
                       {({ toggle, open }) => (
-                        <IconButton
-                          size="xl"
-                          className={styles.more}
-                          icon={<IconEllipsisOutline16 />}
-                          aria-label={t('personaMore', { name })}
-                          aria-haspopup="menu"
-                          aria-expanded={open}
-                          onClick={toggle}
-                        />
+                        <IconButton size="xl" className={styles.more} icon={<IconEllipsisOutline16 />}
+                          aria-label={t('personaMore', { name })} aria-haspopup="menu"
+                          aria-expanded={open} onClick={toggle} />
                       )}
                     </Menu>
                   </div>
@@ -335,33 +209,28 @@ export const PersonaLibrary = ({ onEdit }: { onEdit: (persona: Persona) => void 
           </section>
         )
       })}
-      <p className={styles.hint}>{t(activeId ? 'personaCurrentHint' : 'personaManagerHint')}</p>
-      {confirmDelete ? (
-        <Modal
-          title={t('personaDeleteConfirm')}
-          onClose={() => setConfirmDelete(null)}
-          footer={
-            <>
-              <Button variant="outlined" onClick={() => setConfirmDelete(null)}>
-                {t('cancel')}
-              </Button>
-              <Button
-                variant="danger"
-                onClick={() =>
-                  run(() => {
-                    removePersona(confirmDelete.id)
-                    setConfirmDelete(null)
-                  })
+      <p className={styles.hint}>{t(canApply ? 'personaCurrentHint' : 'personaImportHint')}</p>
+      {deleting && (
+        <Modal centered title={t('personaDeleteConfirm')} onClose={() => setDeleting(undefined)}
+          footer={(close) => (
+            <div className={styles.actions}>
+              <Button variant="outlined" onClick={close}>{t('cancel')}</Button>
+              <Button variant="danger" onClick={() => {
+                try {
+                  removePersona(deleting.id)
+                  setNotice(undefined)
+                  close()
+                } catch (error) {
+                  setDeletionError(t(personaFailure(error)))
                 }
-              >
-                {t('delete')}
-              </Button>
-            </>
-          }
-        >
-          <p>{confirmDelete.name}</p>
+              }}>{t('delete')}</Button>
+            </div>
+          )}>
+          <p className={styles.confirm}>{t(deleting.id === defaultId ? 'personaRemoveDefault' : 'personaRemove',
+            { name: deleting.name })}</p>
+          {deletionError && <p role="alert" className={styles.error}>{deletionError}</p>}
         </Modal>
-      ) : null}
+      )}
     </div>
   )
 }

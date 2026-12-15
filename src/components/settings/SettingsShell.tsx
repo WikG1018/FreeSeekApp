@@ -8,7 +8,7 @@ import {
 } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { App as NativeApp } from '@capacitor/app'
-import { useTranslate } from '../../i18n/index.js'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useSettings } from '../../services/settings.js'
 import { useMobileViewport } from '../../app/viewport.js'
 import { listenMediaQuery } from '../../utils/mediaQuery.js'
@@ -37,12 +37,15 @@ type Direction = 'initial' | 'forward' | 'back' | 'switch'
 export const SettingsShell = ({
   children,
   backTarget,
+  pageTitle,
 }: {
   backTarget?: SettingsPageId
+  pageTitle?: TranslationKey
   children: (
     page: SettingsPageId,
     open: (page: SettingsPageId) => void,
-    finish: (next?: SettingsPageId) => void
+    finish: (next?: SettingsPageId) => void,
+    actionBar: HTMLDivElement | null
   ) => ReactNode
 }) => {
   const t = useTranslate(),
@@ -56,7 +59,7 @@ export const SettingsShell = ({
   }, [wideLayout, requested, closing])
   const parent = backTarget ?? parentSettingsPage(page)
   const canGoBack = page !== 'home' && (!wideLayout || parent !== 'home')
-  const showBack = canGoBack && (!wideLayout || !backToConversation)
+  const showBack = canGoBack && (!wideLayout || !backToConversation || page === 'personaEdit')
   const scale = useSettings((s) => s.fontScale)
   const layer = useMobileViewport(true, Capacitor.getPlatform() === 'android' ? 1 : scale)
   const dialog = useRef<HTMLDivElement>(null),
@@ -66,6 +69,7 @@ export const SettingsShell = ({
   const positions = useRef(new Map<SettingsPageId, number>())
   const restore = useRef<{ top: number; target?: SettingsPageId } | null>(null)
   const [direction, setDirection] = useState<Direction>('initial')
+  const [actionBar, setActionBar] = useState<HTMLDivElement | null>(null)
   const [presented, setPresented] = useState(false)
   useLayoutEffect(() => {
     // 先确定屏外位置，下一帧由同一条 transition 进出，快速返回也从当前位置反向。
@@ -96,7 +100,12 @@ export const SettingsShell = ({
       target: motion === 'back' ? page : undefined,
     }
     setDirection(motion)
-    openSettings(next, { showTutorial: page === 'guide' && motion === 'forward' })
+    openSettings(next, {
+      showTutorial: page === 'guide' && motion === 'forward',
+      backToConversation: backToConversation && (
+        (page === 'personas' && next === 'personaEdit') || (page === 'personaEdit' && next === 'personas')
+      ),
+    })
   }
   const go = (next: SettingsPageId, motion: Direction) => {
     if (next !== page) {
@@ -105,7 +114,7 @@ export const SettingsShell = ({
   }
   const close = () => leave(closeSettings)
   const back = () => {
-    if (canGoBack && !backToConversation) {
+    if (canGoBack && (!backToConversation || page === 'personaEdit')) {
       go(parent, 'back')
     } else {
       close()
@@ -195,7 +204,7 @@ export const SettingsShell = ({
           } : undefined}
           role="dialog"
           aria-modal="true"
-          aria-label={t(pageTitles[page])}
+          aria-label={t(pageTitle ?? pageTitles[page])}
           tabIndex={-1}
           data-split={wideLayout}
           onTransitionEnd={(e) => {
@@ -233,7 +242,7 @@ export const SettingsShell = ({
                 </button>
               )}
               <h1 className={styles.title} ref={title} tabIndex={-1} data-dialog-initial>
-                <span key={page} data-direction={direction}>{t(pageTitles[page])}</span>
+                <span key={pageTitle ?? page} data-direction={direction}>{t(pageTitle ?? pageTitles[page])}</span>
               </h1>
               {!wideLayout && <span className={styles.backPlaceholder} aria-hidden />}
             </header>
@@ -260,10 +269,11 @@ export const SettingsShell = ({
                 {home ? (
                   <SettingsDirectory active={page} open={(next) => go(next, 'forward')} />
                 ) : (
-                  children(page, (next) => go(next, 'forward'), finish)
+                  children(page, (next) => go(next, 'forward'), finish, actionBar)
                 )}
               </div>
             </div>
+            {page === 'personaEdit' && <div className={styles.actionBar} ref={setActionBar} />}
           </div>
         </div>
       </div>

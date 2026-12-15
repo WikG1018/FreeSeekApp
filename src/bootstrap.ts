@@ -16,6 +16,8 @@ step('bundle')
 const modernRuntime = () => {
   try {
     return (
+      typeof AbortController === 'function' &&
+      typeof AbortSignal === 'function' &&
       typeof Promise.allSettled === 'function' &&
       typeof Promise.any === 'function' &&
       typeof String.prototype.replaceAll === 'function' &&

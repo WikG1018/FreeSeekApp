@@ -110,8 +110,11 @@ export const sortRoles = (roles: ReadonlyArray<VoiceRole>): VoiceRole[] =>
 /** 自动分配的路人按声线共用音色，用户手动选择的音色优先。 */
 export const effectiveVoice = (
   role: VoiceRole,
-  options: { extrasShareVoice: boolean; extraVoice: MiMoPresetVoice }
+  options: { extrasShareVoice: boolean; extraVoice: MiMoPresetVoice; narratorVoice?: MiMoPresetVoice }
 ): Pick<VoiceRole, 'preset' | 'description'> => {
+  if (role.source === 'model' && isNarratorRole(role) && options.narratorVoice) {
+    return { preset: options.narratorVoice }
+  }
   if (role.importance === 'extra' && options.extrasShareVoice && role.source === 'model' && !isNarratorRole(role)) {
     return { preset: presetForGender(options.extraVoice, role.voiceGender ?? presetVoiceGender(role.preset)) }
   }

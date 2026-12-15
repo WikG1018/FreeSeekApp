@@ -373,10 +373,27 @@ const MIME_BY_EXT: Record<string, string> = {
   tiff: 'image/tiff',
   ico: 'image/x-icon',
   jfif: 'image/jpeg',
+  pjp: 'image/jpeg',
+  pjpeg: 'image/jpeg',
+  jpe: 'image/jpeg',
+  apng: 'image/png',
+  dib: 'image/bmp',
+  avifs: 'image/avif',
+  heic: 'image/heic',
+  heif: 'image/heif',
 }
 
-/** 取文件的 MIME：优先用浏览器给出的类型，缺失时按扩展名推断 */
-export const resolveMimeType = (file: File) => MIME_BY_EXT[getFileExt(file.name)] || file.type || ''
+const imageTypeForName = (name: string) => {
+  const ext = getFileExt(name)
+  return Object.hasOwn(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : undefined
+}
+
+export const previewImageType = (name: string) => {
+  const type = imageTypeForName(name)
+  return type === 'image/svg+xml' ? undefined : type
+}
+
+export const resolveMimeType = (file: File) => imageTypeForName(file.name) || file.type || ''
 
 export const isImage = (mimeType: string) => mimeType.startsWith('image/')
 

@@ -333,7 +333,7 @@ export async function prepareRuntimeInput(
           p.length <= 150 &&
           !p.split('/').some((part) => !part || part === '.' || part === '..') &&
           !/[\p{Cc}<>:"\\|?*]/u.test(p) &&
-          taskFileKind(p) && taskFileKind(p) !== 'html'
+          taskFileKind(p) && taskFileKind(p) !== 'html' && taskFileKind(p) !== 'webm'
       )
     ) {
       throw Error('runtime-output')

@@ -4,12 +4,20 @@ import { formatSize } from '../../services/attachments.js'
 import {
   canDiscardDamagedHistoryVaultCopies,
   discardDamagedHistoryVaultCopies,
-  protectAllHistory,
+  checkHistoryBackup,
+  type MissingAttachment,
   rebuildHistoryVault,
   refreshHistoryVault,
   useHistoryVault,
 } from '../../services/chat/historyVault.js'
-import { IconFileOutline16, IconRefreshOutline16 } from '../base/icons.js'
+import {
+  IconBookOutline16,
+  IconDataOutline16,
+  IconDownloadOutline16,
+  IconFileOutline16,
+  IconInfoOutline16,
+  IconRefreshOutline16,
+} from '../base/icons.js'
 import {
   hasHistoryVaultCopy,
   historyVaultIssueMessage,
@@ -18,8 +26,61 @@ import {
 } from '../session/HistoryVaultRecovery.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import { Row, Section } from './SettingsRows.js'
 import styles from './HistoryVaultSettings.module.css'
+
+const pageSize = 10
+
+const AttachmentList = ({ items, partial }: { items: MissingAttachment[]; partial: boolean }) => {
+  const t = useTranslate()
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(pageSize)
+  const name = (item: MissingAttachment) =>
+    item.voiceSample ? t('historyVaultMissingSample') : item.name || t('historyVaultMissingUnnamed')
+  const search = query.trim().toLowerCase()
+  const title = (chat: string) => chat || t('untitledChat')
+  const matchesChat = (chat: string) => title(chat).toLowerCase().includes(search)
+  const matches = search
+    ? items.filter(item => name(item).toLowerCase().includes(search) || item.chats.some(matchesChat))
+    : items
+  return (
+    <SettingsDisclosure title={t('historyVaultMissingList')} settingRow>
+      <div className={styles.files}>
+        <p className={styles.note}>
+          {t(partial ? 'historyVaultMissingListPartial' : 'historyVaultMissingListHelp')}
+        </p>
+        {items.length > pageSize && (
+          <input
+            type="search"
+            aria-label={t('historyVaultMissingSearch')}
+            placeholder={t('historyVaultMissingSearch')}
+            autoComplete="off"
+            value={query}
+            onChange={event => {
+              setQuery(event.currentTarget.value)
+              setLimit(pageSize)
+            }}
+          />
+        )}
+        <ul>
+          {matches.slice(0, limit).map((item, index) => (
+            <li key={index}>
+              <span dir="auto">{name(item)}</span>
+              <small dir="auto">{title(item.chats.find(matchesChat) ?? item.chats[0])}</small>
+            </li>
+          ))}
+        </ul>
+        {!matches.length && <p role="status" className={styles.note}>{t('historyVaultMissingNone')}</p>}
+        {matches.length > limit && (
+          <button type="button" onClick={() => setLimit(limit + pageSize)}>
+            {t('historyVaultMissingMore')}
+          </button>
+        )}
+      </div>
+    </SettingsDisclosure>
+  )
+}
 
 export const HistoryVaultSettings = ({
   disabled,
@@ -34,7 +95,7 @@ export const HistoryVaultSettings = ({
   const vault = useHistoryVault()
   const { working, failed: restoreFailed, restore, clearFailure } = useHistoryVaultRestore(onResult)
   const [check, setCheck] = useState<'protect' | 'status' | null>(null)
-  const [checked, setChecked] = useState(false)
+  const [report, setReport] = useState<Awaited<ReturnType<typeof checkHistoryBackup>> | null>()
   const [confirmRepair, setConfirmRepair] = useState<'rebuild' | 'discard'>()
   const [repairing, setRepairing] = useState<typeof confirmRepair>()
   const [repairResult, setRepairResult] = useState<{ key: 'historyVaultRebuilt' | 'historyVaultRebuildFailed' | 'historyVaultDamagedCleared' | 'historyVaultDamagedClearFailed'; error?: boolean }>()
@@ -62,8 +123,19 @@ export const HistoryVaultSettings = ({
   const canDiscard = canDiscardDamagedHistoryVaultCopies(vault)
   const showCheck = canProtect || checkFailed || check !== null
   const checkBusy = isChecking || isProtecting
+  const missing = missingOriginals !== null && missingOriginals > 0
+  const checked =
+    !busy &&
+    !checkFailed &&
+    report &&
+    report.generation === vault.generation &&
+    report.missingOriginals === missingOriginals
+      ? report
+      : undefined
   const status = canCompare
-    ? t('historyVaultProtectedSessions', { count: protectedSessions, total: totalSessions })
+    ? protectedSessions === totalSessions
+      ? t(protectedSessions === 1 ? 'historyVaultOneSession' : 'historyVaultAllSessions', { count: protectedSessions })
+      : t('historyVaultProtectedSessions', { count: protectedSessions, total: totalSessions })
     : protectedSessions !== null && protectedSessions > 0
       ? t(protectedSessions === 1 ? 'historyVaultOneStoredSession' : 'historyVaultStoredSessions', { count: protectedSessions })
       : protectedSessions === 0 && !isChecking && !checkFailed
@@ -75,7 +147,7 @@ export const HistoryVaultSettings = ({
       ? [t('historyVaultCurrentSessions'), String(totalSessions)]
       : null,
     hasCopy && protectedOriginals !== null
-      ? [t('historyVaultOriginalCount'), String(protectedOriginals)]
+      ? [t('historyVaultOriginalCount'), protectedOriginals.toLocaleString('en-US')]
       : null,
     hasCopy && protectedBytes !== null ? [t('historyVaultSize'), formatSize(protectedBytes)] : null,
   ].filter((item) => item !== null)
@@ -91,22 +163,28 @@ export const HistoryVaultSettings = ({
   const checkLabel = canProtect
     ? t(checkFailed ? 'historyVaultRetryProtection' : 'historyVaultProtect')
     : t('historyVaultRetryCheck')
-  const checkHint = isProtecting
-    ? protectProgress
-    : isChecking
-      ? t('historyVaultChecking')
-      : checked && !checkFailed
-        ? t('historyVaultUpdated')
-        : canProtect
-          ? t('historyVaultProtectHelp')
-          : undefined
+  const checkDescription = () => {
+    if (isProtecting) {
+      return protectProgress
+    }
+    if (isChecking) {
+      return t('historyVaultChecking')
+    }
+    if (checked) {
+      return t(missing ? 'historyVaultCheckedMissing' : 'historyVaultUpdated')
+    }
+    if (report === null && !checkFailed) {
+      return t('historyVaultCheckInterrupted')
+    }
+    return canProtect ? t(missing ? 'historyVaultProtectMissing' : 'historyVaultProtectHelp') : undefined
+  }
   const runCheck = async () => {
     setCheck(canProtect ? 'protect' : 'status')
-    setChecked(false)
+    setReport(undefined)
     clearFailure()
     try {
       if (canProtect) {
-        setChecked(await protectAllHistory())
+        setReport((await checkHistoryBackup()) ?? null)
       } else {
         await refreshHistoryVault()
       }
@@ -117,15 +195,14 @@ export const HistoryVaultSettings = ({
 
   return (
     <>
-      <Section title={t('historyVaultOverview')}>
-        <div className={styles.summary}>
+      <Section>
+        <div className={styles.summary} role="group" aria-label={t('historyVaultOverview')}>
           <div className={styles.intro}>
-            {status && (
-              <p className={styles.status} role="status">
-                {status}
-              </p>
-            )}
-            <p className={styles.note}>{t('historyVaultLocal')}</p>
+            <span className={styles.symbol} aria-hidden><IconDataOutline16 /></span>
+            <div>
+              <p className={styles.status} role="status">{status ?? t('historyVaultOverview')}</p>
+              <p className={styles.note}>{t('historyVaultLocal')}</p>
+            </div>
           </div>
           {metrics.length > 0 && (
             <dl className={styles.metrics}>
@@ -137,10 +214,18 @@ export const HistoryVaultSettings = ({
               ))}
             </dl>
           )}
-          {missingOriginals !== null && missingOriginals > 0 && (
-            <p className={styles.note}>
-              {t('historyVaultMissingOriginals', { count: missingOriginals })}
-            </p>
+          {missing && (
+            <div className={styles.missing}>
+              <span aria-hidden><IconInfoOutline16 /></span>
+              <div>
+                <strong>
+                  {t(missingOriginals === 1 ? 'historyVaultMissingOne' : 'historyVaultMissingOriginals', { count: missingOriginals })}
+                </strong>
+                <p className={styles.note}>
+                  {t(checked ? 'historyVaultMissingChecked' : 'historyVaultMissingHelp')}
+                </p>
+              </div>
+            </div>
           )}
           {isChecking && !showCheck && (
             <p className={styles.note} role="status">
@@ -163,14 +248,17 @@ export const HistoryVaultSettings = ({
             </p>
           )}
         </div>
+        {missing && checked && checked.attachments.length > 0 && (
+          <AttachmentList items={checked.attachments} partial={checked.attachments.length !== missingOriginals} />
+        )}
       </Section>
       {(showCheck || canRestore || restoreFailed || repairing || repairResult || retainedCopies > 0) && (
-        <Section title={t('historyVaultActions')}>
+        <Section>
           {showCheck && (
             <Row
               icon={<IconRefreshOutline16 />}
               label={checkLabel}
-              description={checkHint}
+              description={checkDescription()}
               busy={checkBusy}
               disabled={disabled || busy}
               onClick={() => void runCheck()}
@@ -178,13 +266,13 @@ export const HistoryVaultSettings = ({
           )}
           {canRestore && (
             <Row
-              icon={<IconFileOutline16 />}
+              icon={<IconDownloadOutline16 />}
               label={t('historyVaultRestore')}
               description={isRestoring ? restoreProgress : t('historyVaultMerge')}
               busy={isRestoring}
               disabled={disabled || busy}
               onClick={() => {
-                setChecked(false)
+                setReport(undefined)
                 void restore()
               }}
             />
@@ -221,13 +309,16 @@ export const HistoryVaultSettings = ({
           )}
         </Section>
       )}
-      <Section title={t('historyVaultHow')}>
-        <div className={styles.summary}>
-          <p className={styles.note}>{t('historyVaultAutomaticHelp')}</p>
-          {canRestore && <p className={styles.note}>{t('historyVaultManualHelp')}</p>}
-          <p className={styles.note}>{t('historyVaultDeletionHelp')}</p>
-        </div>
-      </Section>
+      <div className={styles.help}>
+        <SettingsDisclosure icon={<IconBookOutline16 />} title={t('historyVaultHow')}>
+          <div className={styles.answers}>
+            <p className={styles.note}>{t('historyVaultAutomaticHelp')}</p>
+            <p className={styles.note}>{t('historyVaultManualHelp')}</p>
+            <p className={styles.note}>{t('historyVaultDeletionHelp')}</p>
+          </div>
+        </SettingsDisclosure>
+        <p className={styles.device}>{t('historyVaultDeviceHelp')}</p>
+      </div>
       {confirmRepair && (
         <Modal
           centered
