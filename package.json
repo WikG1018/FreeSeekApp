@@ -9,7 +9,8 @@
       "katex@<0.18.2": "0.18.2"
     },
     "patchedDependencies": {
-      "pptx-browser@4.1.5": "patches/pptx-browser@4.1.5.patch"
+      "pptx-browser@4.1.5": "patches/pptx-browser@4.1.5.patch",
+      "@capacitor/android@8.6.2": "patches/@capacitor__android@8.6.2.patch"
     }
   },
   "type": "module",

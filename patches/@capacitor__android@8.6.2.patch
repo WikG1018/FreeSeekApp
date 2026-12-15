@@ -1,0 +1,78 @@
+diff --git a/capacitor/src/main/java/com/getcapacitor/Bridge.java b/capacitor/src/main/java/com/getcapacitor/Bridge.java
+index 9a3c6e0..2ca7c6c 100644
+--- a/capacitor/src/main/java/com/getcapacitor/Bridge.java
++++ b/capacitor/src/main/java/com/getcapacitor/Bridge.java
+@@ -1393,2 +1393,7 @@ public class Bridge {
+
++    /** Stop replies before the Activity or its renderer destroys this WebView. UI thread only. */
++    public void closeWebViewMessages() {
++        msgHandler.close();
++    }
++
+     /**
+@@ -1397,2 +1402,3 @@ public class Bridge {
+     public void onDestroy() {
++        closeWebViewMessages();
+         for (PluginHandle plugin : plugins.values()) {
+@@ -1412,2 +1418,3 @@ public class Bridge {
+     public void onDetachedFromWindow() {
++        closeWebViewMessages();
+         webView.removeAllViews();
+diff --git a/capacitor/src/main/java/com/getcapacitor/MessageHandler.java b/capacitor/src/main/java/com/getcapacitor/MessageHandler.java
+index dc91c9b..1c71a96 100644
+--- a/capacitor/src/main/java/com/getcapacitor/MessageHandler.java
++++ b/capacitor/src/main/java/com/getcapacitor/MessageHandler.java
+@@ -19,2 +19,9 @@ public class MessageHandler {
+     private JavaScriptReplyProxy javaScriptReplyProxy;
++    // Access the WebView and its native reply handle only on the UI thread.
++    private volatile boolean closed;
++
++    void close() {
++        closed = true;
++        javaScriptReplyProxy = null;
++    }
+
+@@ -27,5 +34,6 @@ public class MessageHandler {
+             WebViewCompat.WebMessageListener capListener = (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
++                if (closed) return;
+                 if (isMainFrame) {
+-                    postMessage(message.getData());
+                     javaScriptReplyProxy = replyProxy;
++                    postMessage(message.getData());
+                 } else {
+@@ -52,2 +60,3 @@ public class MessageHandler {
+     public void postMessage(String jsonStr) {
++        if (closed) return;
+         try {
+@@ -122,9 +131,6 @@ public class MessageHandler {
+             if (isValidCallbackId) {
+-                if (bridge.getConfig().isUsingLegacyBridge()) {
+-                    legacySendResponseMessage(data);
+-                } else if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) && javaScriptReplyProxy != null) {
+-                    javaScriptReplyProxy.postMessage(data.toString());
+-                } else {
+-                    legacySendResponseMessage(data);
+-                }
++                // Prepare the payload on the caller's thread. Check the lifetime
++                // at delivery, since the Activity can close while this is queued.
++                final String payload = data.toString();
++                bridge.executeOnMainThread(() -> deliverResponse(payload));
+             } else {
+@@ -140,6 +146,13 @@ public class MessageHandler {
+
+-    private void legacySendResponseMessage(PluginResult data) {
+-        final String runScript = "window.Capacitor.fromNative(" + data.toString() + ")";
+-        final WebView webView = this.webView;
+-        webView.post(() -> webView.evaluateJavascript(runScript, null));
++    private void deliverResponse(String payload) {
++        if (closed || bridge.getActivity().isDestroyed()) return;
++        try {
++            if (javaScriptReplyProxy != null) {
++                javaScriptReplyProxy.postMessage(payload);
++            } else {
++                webView.evaluateJavascript("window.Capacitor.fromNative(" + payload + ")", null);
++            }
++        } catch (RuntimeException error) {
++            Logger.error("Unable to deliver plugin response: " + error.getClass().getSimpleName());
++        }
+     }

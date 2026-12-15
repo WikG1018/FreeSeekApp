@@ -126,6 +126,7 @@ public class MainActivity extends BridgeActivity {
                 info.put("priority", detail.rendererPriorityAtExit());
                 DiagnosticsLog.warnBeforeRendererExit(MainActivity.this, info);
                 rendererLost = true;
+                bridge.closeWebViewMessages();
                 if (webViewHealth != null) webViewHealth.stop();
                 releaseStartupSplash();
                 if (view.getParent() instanceof ViewGroup parent) parent.removeView(view);
