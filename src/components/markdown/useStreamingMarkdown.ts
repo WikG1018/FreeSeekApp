@@ -5,6 +5,7 @@ import type { toMdAst } from '../../services/markdown/parse.js'
 export type MarkdownRequest = {
   content: string
   options: Parameters<typeof toMdAst>[1]
+  expanded?: boolean
 }
 
 export type MarkdownPatch = { retained: number; suffix: Root }
@@ -12,7 +13,7 @@ export type MarkdownPatch = { retained: number; suffix: Root }
 const WORKER_MIN_CHARS = 2_400
 const WORKER_TIMEOUT_MS = 8_000
 
-type Parser = { key: string; submit: (request: MarkdownRequest) => void }
+type Parser = { key: string; expanded: boolean; submit: (request: MarkdownRequest) => void }
 type Parsed = { key: string; request: MarkdownRequest; ast: Root }
 
 /** Keep one parse running, and replace waiting snapshots with the newest text. */
@@ -22,9 +23,19 @@ export const useStreamingMarkdown = (key: string, request: MarkdownRequest, stre
   const parser = useRef<Parser>()
   const result = parsed?.key === key ? parsed : undefined
   const complete = result?.request === request
-  const asynchronous = failedKey !== key && (complete || parser.current?.key === key ||
+  // Expanding a saved reply is a one-off parse. Collapsing it must restore the
+  // preview immediately, even while a large document is still in flight.
+  const expanded = !!request.expanded
+  const asynchronous = failedKey !== key && (complete || expanded ||
+    (parser.current?.key === key && !parser.current.expanded) ||
     (streaming && request.content.length >= WORKER_MIN_CHARS))
   const working = asynchronous && (streaming || !complete)
+
+  useEffect(() => {
+    if (!expanded && parsed?.request.expanded) {
+      setParsed(undefined)
+    }
+  }, [expanded, parsed])
 
   useEffect(() => {
     if (!working) {
@@ -82,6 +93,7 @@ export const useStreamingMarkdown = (key: string, request: MarkdownRequest, stre
     worker.onmessageerror = fail
     parser.current = {
       key,
+      expanded,
       submit: (next) => {
         pending = next
         advance()
@@ -92,7 +104,7 @@ export const useStreamingMarkdown = (key: string, request: MarkdownRequest, stre
       clearTimeout(timeout)
       worker.terminate()
     }
-  }, [key, working])
+  }, [key, working, expanded])
 
   useEffect(() => {
     if (working && parser.current?.key === key) {

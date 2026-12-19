@@ -143,6 +143,12 @@ export const runNavigationCases = async ({ run }) => {
       assert.equal(await rows.count(), loadedCount)
       assert.equal(await selected.getAttribute('aria-current'), 'page')
 
+      const field = page.getByRole('searchbox')
+      await field.fill('聊天记录 124')
+      await page.getByRole('button', { name: '取消搜索', exact: true }).click()
+      assert.equal(await rows.count(), loadedCount)
+      assert.ok(Math.abs(await list.evaluate(node => node.scrollTop) - restored) <= 1)
+
       await page.setViewportSize({ width: 1080, height: 800 })
       await page.getByRole('button', { name: '收起边栏', exact: true }).waitFor()
       const desktop = await list.evaluate((node) => {
@@ -566,6 +572,200 @@ export const runNavigationCases = async ({ run }) => {
       await page.locator('[data-message-id="version-two"]').waitFor()
     }
   )
+
+  await run('sidebar search reveals folded questions and answers at the hit without losing the reading position', async (page) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const section = ('徒步时注意观察天气，提前准备雨衣和水。'.repeat(4) + '\n\n').repeat(415)
+      await a.seed([f.session({ id: 'folded', messages: [
+        f.user('route', section + '南岸换乘点' + section + '抵达。'),
+        f.assistant('guide', section + '**A+B 换乘方案**\n\n' + section),
+        f.user('after', '周日呢？'), f.assistant('reply', '还有另一个选择。'),
+      ] })])
+      a.store.newChat()
+    })
+    const scroll = page.getByTestId('message-scroll')
+    const hit = async (term, id, rendered) => {
+      await openDrawerIfMobile(page)
+      const drawer = page.getByTestId('mobile-sider')
+      await drawer.getByRole('searchbox').fill(term)
+      const result = drawer.locator('[data-search-message-id="' + id + '"]')
+      assert.ok(await result.locator('mark').evaluate(mark => {
+        const box = mark.parentElement.getBoundingClientRect()
+        return [...mark.getClientRects()].every(rect => rect.right <= box.right + 1 && rect.bottom <= box.bottom + 1)
+      }), 'the search keyword must fit inside the visible excerpt')
+      await result.click()
+      await drawer.waitFor({ state: 'hidden' })
+      await page.waitForFunction(text => {
+        const range = globalThis.CSS.highlights.get('freeseek-search-hit')?.values().next().value
+        const top = range?.getBoundingClientRect().top
+        return range?.toString() === text && top > 70 && top < innerHeight * 0.7
+      }, rendered)
+      const row = scroll.locator('[data-message-id="' + id + '"]')
+      if (id === 'route') {
+        assert.ok(await row.evaluate(el => {
+          const body = el.querySelector('[data-message-share-body]')
+          const original = window.__audit.store.useChatStore.getState().sessionCache.folded.messages[0].content
+          const selection = getSelection()
+          body.setAttribute('data-message-native-selection', '')
+          selection.selectAllChildren(body)
+          const exact = selection.toString() === original && body.textContent === original
+          selection.removeAllRanges()
+          body.removeAttribute('data-message-native-selection')
+          return exact
+        }), 'crossing layout chunks must not add line breaks to selected text')
+      }
+      const collapse = row.getByRole('button', { name: '收起全文' })
+      await collapse.evaluate(node => node.scrollIntoView({ block: 'center' }))
+      const before = await collapse.evaluate(node => node.getBoundingClientRect().top)
+      await collapse.click()
+      const expand = row.getByRole('button', { name: /展开全文/ })
+      await expand.waitFor()
+      assert.ok(Math.abs(await expand.evaluate(node => node.getBoundingClientRect().top) - before) < 3)
+    }
+    await hit('a+b 换乘方案', 'guide', 'A+B 换乘方案')
+    await hit('南岸换乘点', 'route', '南岸换乘点')
+    // Reopen the same folded answer in the active chat.
+    await hit('a+b 换乘方案', 'guide', 'A+B 换乘方案')
+  })
+
+  await run('sidebar search reuses cached rows across unrelated queries and cancels stale reads', async (page) => {
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const sessions = Array.from({ length: 145 }, (_, i) => f.session({
+        id: 'book-' + i,
+        title: '旅行计划 ' + i,
+        messages: [
+          f.user('u' + i, '阅读清单'),
+          f.assistant('a' + i, '第 ' + i + ' 天' + (i === 143 ? '伴月书局' + 'A+B[周末]'.repeat(1200) : '图书馆')),
+        ],
+      }))
+      await a.seed(sessions)
+      a.store.newChat()
+      a.store.useChatStore.setState({ sessionCache: {} })
+      window.__reads = 0
+      const get = IDBObjectStore.prototype.get
+      IDBObjectStore.prototype.get = function (key) {
+        if (String(key).startsWith('book-') && ['sessions', 'sessionsStaging'].includes(this.name)) {
+          window.__reads++
+        }
+        return get.apply(this, arguments)
+      }
+    })
+    await openDrawerIfMobile(page)
+    const field = page.getByRole('searchbox')
+    const list = page.getByTestId('sider-list')
+    const scan = async (query, message) => {
+      await field.fill(query)
+      await list.locator('[data-search-message-id="' + message + '"]').waitFor()
+      await list.getByText('正在搜索聊天正文…', { exact: true }).waitFor({ state: 'hidden' })
+    }
+    await scan('伴月书局', 'a143')
+    const first = await page.evaluate(() => window.__reads)
+    assert.equal(first, 145)
+    await scan('阅读清单', 'u0')
+    const second = await page.evaluate(() => window.__reads)
+    assert.ok(second - first < first / 2)
+    await field.fill('图书馆')
+    await list.locator('[data-search-message-id]').first().waitFor()
+    await scan('伴月书局', 'a143')
+    assert.equal(await list.locator('[data-search-message-id]').count(), 1)
+    await scan('a+b[周末]'.repeat(1100), 'a143')
+    assert.ok((await list.locator('mark').first().textContent()).length <= 96)
+    assert.equal(await page.evaluate(() => Object.keys(window.__audit.store.useChatStore.getState().sessionCache).length), 0)
+  })
+
+  await run('large saved answer expansion can be cancelled without moving to its tail or repainting stale content', async (page) => {
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      await a.seed([f.session({ messages: [
+        f.user('ask', '有什么旅行建议？'),
+        f.assistant('packing', '- **证件** 出发前再次确认资料齐全。\n'.repeat(1200) + '\n行程结束。'),
+      ] })])
+    })
+    const row = page.locator('[data-message-id="packing"]')
+    const toggle = row.locator('[data-reading-toggle]')
+    await toggle.click()
+    await row.locator('[data-formatting]').waitFor()
+    await toggle.evaluate(el => el.click())
+    await page.waitForTimeout(160)
+    assert.equal(await row.getByText('行程结束。').count(), 0)
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+    await toggle.evaluate(button => button.scrollIntoView({ block: 'center' }))
+    const top = await row.evaluate(el => el.getBoundingClientRect().top)
+    await toggle.click()
+    await row.getByText('行程结束。').waitFor()
+    assert.equal(await row.locator('li').count(), 1200)
+    const after = await row.evaluate(el => el.getBoundingClientRect().top)
+    assert.ok(Math.abs(after - top) < 3, JSON.stringify({ top, after }))
+  })
+
+  await run('dense history search, paging in both directions and title jumps keep a bounded transcript', async (page) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const messages = Array.from({ length: 90 }, (_, i) => [
+        f.user('q' + i, '行程 ' + i),
+        f.assistant('a' + i, (i === 36 ? '松林步道\n\n' : '') + '- **带上** 雨具和水。\n'.repeat(96)),
+      ]).flat()
+      await a.seed([f.session({ id: 'trip', title: '出行计划', messages })])
+      a.store.newChat()
+    })
+    await openDrawerIfMobile(page)
+    await page.getByRole('searchbox').fill('松林步道')
+    await page.locator('[data-search-message-id="a36"]').click()
+    await page.getByTestId('mobile-sider').waitFor({ state: 'hidden' })
+    const scroll = page.getByTestId('message-scroll')
+    await scroll.locator('[data-message-id="a36"]').waitFor()
+    // Wait for the actual composer inset instead of capturing the initial CSS
+    // fallback while the drawer still covers the conversation.
+    await page.waitForFunction(() => {
+      const list = document.querySelector('[data-testid="message-scroll"]')
+      return getComputedStyle(list.firstElementChild).paddingBottom === getComputedStyle(list).scrollPaddingBottom
+    })
+    const rows = scroll.locator('[data-message-id]')
+    assert.ok(await rows.count() < 12)
+    for (const forward of [...Array(8).fill(true), false, false]) {
+      const anchor = await scroll.evaluate((el, down) => {
+        el.scrollTop = down ? el.scrollHeight : 0
+        const rows = el.querySelectorAll('[data-message-id]')
+        const node = down ? rows[rows.length - 1] : rows[0]
+        return { id: node.dataset.messageId, top: node.getBoundingClientRect().top }
+      }, forward)
+      await page.waitForFunction(({ id, forward }) => {
+        const rows = document.querySelectorAll('[data-testid="message-scroll"] [data-message-id]')
+        return (forward ? rows[rows.length - 1] : rows[0]).dataset.messageId !== id
+      }, { id: anchor.id, forward })
+      const held = scroll.locator('[data-message-id="' + anchor.id + '"]')
+      assert.ok(Math.abs(await held.evaluate(n => n.getBoundingClientRect().top) - anchor.top) < 3)
+      const ids = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.messageId))
+      assert.ok(ids.length <= 28)
+      const first = Number(ids[0].slice(1))
+      assert.deepEqual(ids, ids.map((_, i) => (i % 2 ? 'a' : 'q') + (first + Math.floor(i / 2))))
+    }
+    await page.getByTestId('chat-header').getByRole('button', { name: /回到对话顶部/ }).click()
+    await scroll.locator('[data-message-id="q0"]').waitFor()
+    assert.ok(await rows.count() < 12)
+    const jump = page.getByRole('button', { name: '回到最新消息', exact: true })
+    const tapWithoutClick = (drag) => jump.evaluate((button, drag) => {
+      const rect = button.getBoundingClientRect()
+      const point = dy => new Touch({
+        identifier: 7, target: button, clientX: rect.left + rect.width / 2, clientY: rect.top + 15 + dy,
+      })
+      const send = (type, touch) => button.dispatchEvent(new TouchEvent(type, {
+        touches: type === 'touchend' ? [] : [touch], changedTouches: [touch], cancelable: true, bubbles: true,
+      }))
+      send('touchstart', point(0))
+      if (drag) send('touchmove', point(25))
+      return send('touchend', point(0))
+    }, drag)
+    assert.equal(await tapWithoutClick(true), true)
+    assert.equal(await scroll.locator('[data-message-id="q0"]').count(), 1)
+    assert.equal(await tapWithoutClick(false), false)
+    await scroll.locator('[data-message-id="a89"]').waitFor()
+  })
 
   await run('opening dense history limits the first layout and keeps the reading anchor when paging', async (page) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })

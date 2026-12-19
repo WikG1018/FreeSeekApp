@@ -91,8 +91,13 @@ export const AgentExecutionPlan = ({
           : 'agentPlanUnfinished'
         : undefined
   const count = { done, total }
+  const pendingCheck = done === total && (run?.reason === 'runtime-offline' ||
+    run?.reason === 'runtime-interrupted' || run?.reason === 'execution-failed' ||
+    run?.reason === 'source-failed' || run?.reason === 'page-unverified' || run?.reason === 'deliverable-missing')
   let caption = t('agentPlanCount', count)
-  if (done === total) {
+  if (pendingCheck) {
+    caption = t('agentPlanNeedsCheck')
+  } else if (done === total) {
     caption = t('agentPlanComplete', count)
   } else if (inactive) {
     caption = t(
@@ -129,7 +134,7 @@ export const AgentExecutionPlan = ({
         ref={panel.anchorRef}
         {...panel.trigger}
       >
-        {done === total ? (
+        {done === total && !pendingCheck ? (
           <IconCheckOutline16 />
         ) : (
           <span aria-hidden="true" className={styles.progressDot} />
@@ -151,7 +156,7 @@ export const AgentExecutionPlan = ({
         >
           <div className={styles.runHeading}>
             <strong>{t('agentExecutionPlan')}</strong>
-            <span className={styles.planTally}>{t('agentPlanDoneCount', count)}</span>
+            <span className={styles.planTally}>{t(pendingCheck ? 'agentPlanMarkedCount' : 'agentPlanDoneCount', count)}</span>
             {total > 5 && first >= 0 && (
               <button type="button" className={styles.locate} onClick={locate}>
                 {t('agentLocateStep')}

@@ -3,6 +3,10 @@ package app.freeseek.chat;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.KeyguardManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -19,6 +23,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.function.Consumer;
+import com.getcapacitor.JSObject;
 
 /** Single approved foreground task. Idle sessions subscribe to no events and inspect no windows. */
 public final class PhoneAssistService extends AccessibilityService {
@@ -27,12 +32,28 @@ public final class PhoneAssistService extends AccessibilityService {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Session session;
     private LinearLayout receipt;
+    private static final String[] PERMISSIONS = {
+        "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+        "com.android.packageinstaller", "com.google.android.packageinstaller", "com.lbe.security.miui"
+    };
+    public static final class StopReceiver extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (connected != null && intent != null) connected.cancel(intent.getStringExtra("job"));
+        }
+    }
 
     private static final class Session {
-        final String job, owner;
+        final String job, chat, owner;
         final PhoneFlow flow;
         final boolean zh;
         final Consumer<String> done;
+        final Consumer<JSObject> recognize;
+        PendingIntent stop;
+        String blocked, lastMessage, choice;
+        long blockedAt, awayAt, thinkingAt, paused, launchAt;
+        int permissionWindow = -1, frame, samples, capturedWindow, capturedSignature, reviewedStage, reviewedPage;
+        boolean skipped, skipAttempted, visionFailed, waitingImage;
+        int frames;
         final long started = SystemClock.elapsedRealtime();
         long readyAt = started + 450, changedAt = started;
         int window = -1, pages, stage, signature, beforeScroll, stable;
@@ -42,8 +63,12 @@ public final class PhoneAssistService extends AccessibilityService {
         final SearchAttempt search = new SearchAttempt();
         LinearLayout bar;
         TextView status;
-        Session(String job, String owner, PhoneFlow flow, boolean zh, Consumer<String> done) {
+        Session(String job, String chat, String owner, PhoneFlow flow, boolean zh,
+                Consumer<JSObject> recognize, Consumer<String> done) {
             this.job = job;
+            this.chat = chat;
+            this.recognize = Build.VERSION.SDK_INT >= 34 ? recognize : null;
+            this.launchAt = started;
             this.owner = owner;
             this.flow = flow;
             this.zh = zh;
@@ -119,6 +144,13 @@ public final class PhoneAssistService extends AccessibilityService {
         AccessibilityServiceInfo info = getServiceInfo();
         if (info == null) throw new IllegalStateException("Service unavailable");
         info.packageNames = new String[]{target == null ? getPackageName() : target};
+        if (target != null) {
+            // Only observe the appearance of OS permission windows. Their
+            // contents are never inspected, captured or interacted with.
+            info.packageNames = new String[1 + PERMISSIONS.length];
+            info.packageNames[0] = target;
+            System.arraycopy(PERMISSIONS, 0, info.packageNames, 1, PERMISSIONS.length);
+        }
         info.eventTypes = target == null ? 0 : AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
         if (target == null) {
             info.flags &= ~(AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS);
@@ -132,15 +164,18 @@ public final class PhoneAssistService extends AccessibilityService {
         setServiceInfo(info);
     }
 
-    boolean start(String job, String owner, PhoneFlow flow, boolean zh, Consumer<String> done) {
+    boolean start(String job, String chat, String owner, PhoneFlow flow, boolean zh,
+                  Consumer<JSObject> recognize, Consumer<String> done) {
         if (session != null || owner.equals(getPackageName()) || PhoneFlow.restricted(owner, "") || locked()) return false;
         removeReceipt();
-        Session s = new Session(job, owner, flow, zh, done);
+        Session s = new Session(job, chat, owner, flow, zh, recognize, done);
         session = s;
         try {
             handler.removeCallbacksAndMessages(null);
             scope(owner);
             showStop(s);
+            status(s, zh ? "正在打开应用" : "Opening app");
+            diagnostic(s, "started", s.recognize == null ? "controls" : "screen");
             handler.postDelayed(this::tick, 180);
             return true;
         } catch (RuntimeException error) {
@@ -161,9 +196,23 @@ public final class PhoneAssistService extends AccessibilityService {
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         Session s = session;
         if (s == null || event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                !s.owner.equals(String.valueOf(event.getPackageName())) || event.getWindowId() < 0) return;
+                event.getWindowId() < 0) return;
+        String owner = String.valueOf(event.getPackageName());
+        if (!s.owner.equals(owner)) {
+            for (String controller : PERMISSIONS) if (controller.equals(owner)) {
+                String name = String.valueOf(event.getClassName()).toLowerCase(java.util.Locale.ROOT);
+                if (owner.endsWith("permissioncontroller") || name.contains("permission")) {
+                    s.permissionWindow = event.getWindowId();
+                    s.stable = 0;
+                }
+                return;
+            }
+            return;
+        }
         if (s.window != event.getWindowId()) {
             closeEditor(s);
+            if (session != s) return;
+            invalidate(s);
             s.window = event.getWindowId();
             s.readyAt = SystemClock.elapsedRealtime() + 360;
             s.stable = 0;
@@ -172,13 +221,58 @@ public final class PhoneAssistService extends AccessibilityService {
 
     private boolean active(Session s) {
         if (session != s || locked() || s.window < 0) return false;
-        boolean selected = false;
+        return focusedWindow() == s.window;
+    }
+
+    private int focusedWindow() {
         for (AccessibilityWindowInfo window : getWindows()) {
-            if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && window.isActive() && window.isFocused()) {
-                selected = window.getId() == s.window;
-            }
+            if (window.isActive() && window.isFocused() &&
+                    (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION ||
+                     window.getType() == AccessibilityWindowInfo.TYPE_SYSTEM)) return window.getId();
         }
-        return selected;
+        return -1;
+    }
+
+    // Restricted system sheets can expose only a window rectangle. A smaller
+    // window is a reason to pause, never permission to read or act in it.
+    private boolean coveredByDialog(Session s, int id) {
+        if (id < 0 || s.window < 0 || id == s.window) return false;
+        for (AccessibilityWindowInfo window : getWindows()) {
+            if (window.getId() != id || !window.isFocused() || !window.isActive()) continue;
+            var rect = new android.graphics.Rect();
+            window.getBoundsInScreen(rect);
+            var screen = getResources().getDisplayMetrics();
+            return !rect.isEmpty() && rect.height() < screen.heightPixels * .84
+                && rect.width() <= screen.widthPixels && (Build.VERSION.SDK_INT < 26 || !window.isInPictureInPictureMode());
+        }
+        return false;
+    }
+
+    // Android can omit the window-change event for its protected permission
+    // dialog. Use only the foreground owner and window ID as a fallback.
+    // Do not traverse, perform actions on, or capture an unidentified window.
+    @SuppressWarnings("deprecation")
+    private int reconcileWindow(Session s, int focused, long now) {
+        if (focused >= 0 && (focused == s.window || focused == s.permissionWindow)) return focused;
+        var root = getRootInActiveWindow();
+        if (root == null) return focused;
+        try {
+            int id = root.getWindowId();
+            if (id < 0 || (focused >= 0 && id != focused)) return focused;
+            String owner = String.valueOf(root.getPackageName());
+            if (s.owner.equals(owner) && id != s.window && focused >= 0) {
+                closeEditor(s);
+                invalidate(s);
+                s.window = id;
+                s.readyAt = now + 360;
+            } else if (!s.owner.equals(owner)) {
+                for (String controller : PERMISSIONS) if (controller.equals(owner)) {
+                    s.permissionWindow = id;
+                    return id;
+                }
+            }
+            return focused;
+        } finally { root.recycle(); }
     }
 
     private void tick() {
@@ -189,34 +283,82 @@ public final class PhoneAssistService extends AccessibilityService {
             if (locked()) { finish("left"); return; }
             long limit = s.stage == FILLED || s.stage == SUBMITTED
                 ? s.search.deadline(s.stage == SUBMITTED) : 9000;
-            if (now - s.started >= 45_000 || now - s.changedAt > limit) { finish("timeout"); return; }
+            if (now - s.started >= 180_000 || (s.blocked != null && now - s.blockedAt >= 120_000)) {
+                finish(s.blocked == null ? "timeout" : "handoff"); return;
+            }
             if (s.editorUntil != 0 && now >= s.editorUntil) closeEditor(s);
-            if (!active(s)) {
-                if (s.appeared || now - s.started >= 6500) { finish(s.appeared ? "left" : "no-window"); return; }
+            if (session != s) return;
+            int window = focusedWindow();
+            if (window >= 0 && (window == s.permissionWindow || coveredByDialog(s, window))) {
+                pause(s, now, "permission");
+            } else if (window < 0 || reconcileWindow(s, window, now) != s.window) {
+                if (s.awayAt == 0) {
+                    s.awayAt = now;
+                    invalidate(s);
+                }
+                // The focus event for an app's next Activity can arrive after
+                // its window. Do not inspect any other window in the meantime.
+                if (now - s.awayAt > (s.appeared ? 650 : 9000)) {
+                    diagnostic(s, "interrupted", window < 0 ? "no-focus" : "other-window");
+                    finish(s.appeared ? "left" : "no-window"); return;
+                }
             } else {
+                s.awayAt = 0;
+                if (!s.appeared) s.changedAt = s.launchAt = now;
                 s.appeared = true;
+                if (s.waitingImage && now - s.thinkingAt > 12_000) decision(s.job, s.frame, "unavailable");
+                if (s.blocked == null && !s.waitingImage &&
+                    (now - s.started - s.paused > 90_000 || now - s.changedAt > (s.stage == SEARCH ? 16_000 : limit))) {
+                    finish("timeout"); return;
+                }
                 if (now >= s.readyAt) inspect(s, now);
             }
         } catch (RuntimeException error) {
             finish("unsupported");
         }
-        if (session == s) handler.postDelayed(this::tick, 220);
+        if (session == s) handler.postDelayed(this::tick, s.blocked != null && s.samples == 0 ? 480 : 220);
     }
 
     private void inspect(Session s, long now) {
         var root = getRootInActiveWindow();
         if (root == null) {
-            if (now - s.changedAt > 4000) finish("unsupported");
+            if (s.blocked == null && now - s.changedAt > 8000) pause(s, now, "unreadable");
             return;
         }
         if (root.getWindowId() != s.window || !s.owner.equals(String.valueOf(root.getPackageName()))) {
+            String owner = String.valueOf(root.getPackageName());
+            int id = root.getWindowId();
             root.recycle();
-            finish("left");
+            for (String controller : PERMISSIONS) if (controller.equals(owner)) {
+                s.permissionWindow = id;
+                pause(s, now, "permission");
+                return;
+            }
+            diagnostic(s, "interrupted", "window-changed");
+            invalidate(s);
             return;
         }
         try (var page = new PhoneScreen(root, s.owner, s.flow)) {
-            if (page.sensitive) { finish("sensitive"); return; }
-            if (page.incomplete) { finish("unsupported"); return; }
+            if (page.sensitive || page.incomplete) {
+                String reason = page.sensitive ? page.barrier : "unreadable";
+                pause(s, now, reason, !reason.equals(s.blocked) && page.nearPrompt(promptTop(), dp(108)));
+                return;
+            }
+            if (s.blocked != null) { resume(s, page, now); return; }
+            if (page.splash && !s.awaitingScroll && (s.stage == SEARCH || s.stage == LOCATE && s.pages == 0)
+                    && now - s.launchAt < 15_000) {
+                if (page.canSkip() && !s.skipAttempted && active(s)) {
+                    s.skipAttempted = true;
+                    s.skipped = page.skipAd();
+                    diagnostic(s, "splash", s.skipped ? "skipped" : "wait");
+                }
+                status(s, s.zh ? (s.skipped ? "已点跳过，正在等首页" : "正在等开屏广告结束")
+                    : (s.skipped ? "Skipped ad · Waiting for home" : "Waiting for the ad to end"));
+                s.stable = 0;
+                s.changedAt = now;
+                s.readyAt = now + 350;
+                return;
+            }
             if (s.awaitingScroll) {
                 if (page.pageSignature == s.beforeScroll) {
                     if (now - s.changedAt > 2300) finish("unchanged");
@@ -231,11 +373,15 @@ public final class PhoneAssistService extends AccessibilityService {
                 return;
             }
             if (!active(s)) { finish("left"); return; }
+            // Do not send a previous search to the model just to report that
+            // it cannot be replaced.
+            if (s.stage != LOCATE && page.occupied) { finish("occupied"); return; }
+            if (recognizing(s, page, now)) return;
             if (s.stage == LOCATE) {
                 locate(s, page, now);
                 return;
             }
-            if (page.ambiguous || page.occupied) { finish(page.occupied ? "occupied" : "unsupported"); return; }
+            if (page.ambiguous) { finish("unsupported"); return; }
             if (s.stage == SEARCH || s.stage == FIELD) {
                 if (page.hasField()) {
                     // Bind before writing: filling a field can invalidate a late editor connection.
@@ -247,7 +393,8 @@ public final class PhoneAssistService extends AccessibilityService {
                 } else if (s.stage == SEARCH && page.hasButton()) {
                     if (!page.openSearch()) { finish("unsupported"); return; }
                     waitFor(s, now, FIELD, "正在打开搜索", "Opening search");
-                } else if (now - s.changedAt > 4500) finish("no-search");
+                } else if (now - s.changedAt > 10000) pause(s, now, "search");
+                else status(s, s.zh ? "正在等搜索入口出现" : "Waiting for search");
                 return;
             }
             var step = s.search.next(page, s.stage == SUBMITTED, now - s.changedAt);
@@ -263,10 +410,10 @@ public final class PhoneAssistService extends AccessibilityService {
                     boolean sent = page.hasButton() ? page.submitButton(s.flow) : page.imeSearch(s.flow);
                     if (sent) {
                         waitFor(s, now, SUBMITTED, "正在等搜索结果", "Waiting for results");
-                    } else s.status.setText(s.zh ? "正在核对搜索结果" : "Checking for results");
+                    } else status(s, s.zh ? "正在核对搜索结果" : "Checking for results");
                 }
                 case CHECK_KEY -> checkSearchKey(s, page, now);
-                case PROMPT -> s.status.setText(s.zh ? "请点一下「搜索」，我会接着处理" : "Tap Search and I’ll continue");
+                case PROMPT -> status(s, s.zh ? "请点一下「搜索」，我会接着处理" : "Tap Search and I’ll continue");
                 case EMPTY -> finish("empty");
                 case RESULTS -> {
                     if (s.flow.target.isEmpty()) { finish("results"); return; }
@@ -345,10 +492,221 @@ public final class PhoneAssistService extends AccessibilityService {
         s.changedAt = now;
         s.stable = 0;
         s.readyAt = now + 390;
-        s.status.setText(s.zh ? zh : en);
+        status(s, s.zh ? zh : en);
+    }
+
+    private void diagnostic(Session s, String event, String reason) {
+        // Only closed enums, counters and timings. No package, query, screenshot, model text or view labels.
+        DiagnosticsLog.record(this, "chat", "phone.assist." + event, new JSObject()
+            .put("stage", s.stage).put("reason", reason).put("mode", s.flow.mode)
+            .put("pages", s.pages).put("frames", s.frames).put("skipped", s.skipped)
+            .put("elapsedMs", SystemClock.elapsedRealtime() - s.started));
+    }
+
+    private void status(Session s, String message) {
+        if (session != s || message.equals(s.lastMessage)) return;
+        s.lastMessage = message;
+        s.status.setText(message);
+        String chip = s.blocked != null ? (s.zh ? "已暂停" : "Paused")
+            : s.waitingImage ? (s.zh ? "识别中" : "Reading")
+            : s.awaitingScroll ? (s.zh ? "翻页中" : "Scroll")
+            : s.stage == FILLED || s.stage == SUBMITTED ? (s.zh ? "搜索中" : "Search")
+            : (s.zh ? "操作中" : "Active");
+        BackgroundReplyService.phoneProgress(s.chat, s.job, message, chip, s.stop);
+    }
+
+    private void invalidate(Session s) {
+        if (s.waitingImage) {
+            long elapsed = SystemClock.elapsedRealtime() - s.thinkingAt;
+            s.changedAt += elapsed;
+            s.paused += elapsed;
+        }
+        s.frame++;
+        s.samples = 0;
+        s.choice = null;
+        s.waitingImage = false;
+        s.reviewedStage = 0;
+        s.stable = 0;
+    }
+
+    private void pause(Session s, long now, String reason) {
+        pause(s, now, reason, false);
+    }
+
+    private void pause(Session s, long now, String reason, boolean atBottom) {
+        s.samples = 0;
+        s.awayAt = 0;
+        if (reason.equals(s.blocked)) return;
+        closeEditor(s);
+        if (session != s) return;
+        invalidate(s);
+        if (s.blocked == null) s.blockedAt = now;
+        s.blocked = reason;
+        diagnostic(s, "paused", reason);
+        String action = switch (reason) {
+            case "permission" -> s.zh ? "请你处理系统弹窗" : "Please handle the system prompt";
+            case "search" -> s.zh ? "请帮我打开搜索框" : "Please open the search field";
+            case "verification" -> s.zh ? "请你完成验证或返回" : "Please verify or go back";
+            case "password", "private-field" -> s.zh ? "请你完成登录或验证" : "Please sign in or verify";
+            default -> s.zh ? "这里需要你操作" : "Please handle this screen";
+        };
+        // Reuse the Stop overlay as a non-modal prompt. Never take focus from
+        // a system dialog or place an action over its bottom confirmation area.
+        var params = (WindowManager.LayoutParams) s.bar.getLayoutParams();
+        params.gravity = (atBottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.CENTER_HORIZONTAL;
+        params.y = atBottom ? dp(62) : promptTop();
+        params.width = Math.min(dp(342), getResources().getDisplayMetrics().widthPixels - dp(24));
+        s.status.setMaxLines(4);
+        s.status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        String message = action + (s.zh ? "\n已暂停，处理完会自动继续" : "\nPaused · Resumes automatically");
+        status(s, message);
+        var popup = new android.text.SpannableString(message);
+        popup.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, action.length(), 0);
+        popup.setSpan(new android.text.style.RelativeSizeSpan(.9f), action.length(), message.length(), 0);
+        popup.setSpan(new android.text.style.ForegroundColorSpan(0xffd3def2), action.length(), message.length(), 0);
+        s.status.setText(popup);
+        // A prompt must not make the user's own controls inaccessible.
+        s.status.setOnClickListener(v -> {
+            if (session != s || s.blocked == null) return;
+            boolean top = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.TOP;
+            params.gravity = (top ? Gravity.BOTTOM : Gravity.TOP) | Gravity.CENTER_HORIZONTAL;
+            params.y = top ? dp(62) : promptTop();
+            try { getSystemService(WindowManager.class).updateViewLayout(s.bar, params); }
+            catch (RuntimeException unavailable) { finish("stopped"); }
+        });
+        getSystemService(WindowManager.class).updateViewLayout(s.bar, params);
+    }
+
+    private void resume(Session s, PhoneScreen page, long now) {
+        if ("search".equals(s.blocked) && !page.hasButton() && !page.hasField()) return;
+        if (("secure".equals(s.blocked) || "handoff".equals(s.blocked))
+                && s.window == s.capturedWindow && page.signature == s.capturedSignature) return;
+        if (s.samples == 0 || page.signature != s.signature) {
+            s.signature = page.signature;
+            s.samples = 1;
+            return;
+        }
+        if (!active(s)) return;
+        long duration = now - s.blockedAt;
+        s.paused += duration;
+        s.launchAt += duration;
+        // Keep the exact stage, including whether Search was already submitted.
+        s.changedAt += duration;
+        if (s.stage == SEARCH || s.stage == FIELD) s.changedAt = now;
+        s.blocked = null;
+        s.stable = 0;
+        s.readyAt = now + 200;
+        var params = (WindowManager.LayoutParams) s.bar.getLayoutParams();
+        params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        params.y = dp(62);
+        params.width = Math.min(dp(290), getResources().getDisplayMetrics().widthPixels - dp(24));
+        s.status.setOnClickListener(null);
+        s.status.setClickable(false);
+        s.status.setMaxLines(2);
+        status(s, s.zh ? "已返回应用，继续操作" : "Back in the app · Resuming");
+        getSystemService(WindowManager.class).updateViewLayout(s.bar, params);
+        diagnostic(s, "resumed", "stable");
+    }
+
+    void decision(String job, int frame, String value) {
+        Session s = session;
+        if (s == null || !s.job.equals(job) || !s.waitingImage || s.frame != frame) return;
+        long elapsed = SystemClock.elapsedRealtime() - s.thinkingAt;
+        s.changedAt += elapsed;
+        s.paused += elapsed;
+        s.waitingImage = false;
+        s.choice = switch (value) {
+            case "search", "scroll", "found", "results", "empty", "wait", "handoff" -> value;
+            default -> "unavailable";
+        };
+        diagnostic(s, "recognition", s.choice);
+    }
+
+    private boolean recognizing(Session s, PhoneScreen page, long now) {
+        if (s.recognize == null || Build.VERSION.SDK_INT < 34 || s.visionFailed) return false;
+        if (s.waitingImage) return true;
+        if (s.choice != null) {
+            String choice = s.choice;
+            s.choice = null;
+            if (s.window != s.capturedWindow || s.capturedSignature != page.signature) {
+                s.stable = 0;
+                return true;
+            }
+            if (choice.equals("handoff")) { pause(s, now, "handoff"); return true; }
+            if (choice.equals("wait") && s.frames < 10) {
+                s.readyAt = now + 1100;
+                status(s, s.zh ? "正在等页面加载" : "Waiting for the screen");
+                return true;
+            }
+            if (choice.equals("unavailable")) {
+                s.visionFailed = true;
+                status(s, s.zh ? "改用本机控件识别" : "Using local controls");
+                return false;
+            }
+            s.reviewedStage = s.stage;
+            s.reviewedPage = s.pages;
+            boolean afterQuery = s.stage == SUBMITTED || s.stage == FILLED && !page.entered;
+            if (choice.equals("found") && !s.flow.target.isEmpty() && (s.stage == LOCATE || afterQuery)) {
+                finish("found"); return true;
+            }
+            if (afterQuery && !page.suggestions && choice.equals("empty")) { finish("empty"); return true; }
+            if (afterQuery && !page.suggestions && choice.equals("results")) {
+                if (s.flow.target.isEmpty()) { finish("results"); return true; }
+                waitFor(s, now, LOCATE, "正在查找指定内容", "Locating the requested text");
+                return true;
+            }
+            // A model may choose the next step, never its coordinates, payload,
+            // destination or authority. Re-check every action on this fresh tree.
+            if (s.stage == LOCATE && !choice.equals("scroll") && !page.found) {
+                pause(s, now, "handoff"); return true;
+            }
+            if ((s.stage == SEARCH || s.stage == FIELD) && !choice.equals("search")) {
+                pause(s, now, "handoff"); return true;
+            }
+            status(s, s.zh ? "已识别页面，正在操作" : "Screen checked · Continuing");
+            return false;
+        }
+        if ((s.reviewedStage == s.stage && s.reviewedPage == s.pages) || s.frames >= 10 ||
+                (s.stage == FILLED && page.entered) || (s.stage == SUBMITTED && now - s.changedAt < 700)) return false;
+        if (s.stage == SEARCH && !page.hasButton() && !page.hasField() && now - s.changedAt < 1600) return true;
+        if (s.stage == LOCATE && (page.found || s.pages >= s.flow.pages)) return false;
+        int frame = ++s.frame;
+        s.frames++;
+        s.capturedWindow = s.window;
+        s.capturedSignature = page.signature;
+        s.thinkingAt = now;
+        s.waitingImage = true;
+        status(s, s.zh ? "正在识别当前页面" : "Reading the current screen");
+        try {
+            PhoneVision.read(this, s.window, handler, (jpeg, secure) -> {
+                if (session != s || s.frame != frame || !s.waitingImage) return;
+                try {
+                    if (secure) { pause(s, SystemClock.elapsedRealtime(), "secure"); return; }
+                    if (jpeg == null) { decision(s.job, frame, "unavailable"); return; }
+                    if (!active(s) || s.window != s.capturedWindow) { invalidate(s); return; }
+                    var root = getRootInActiveWindow();
+                    if (root == null) { invalidate(s); return; }
+                    try (var fresh = new PhoneScreen(root, s.owner, s.flow)) {
+                        if (fresh.sensitive || fresh.incomplete || fresh.splash || (s.stage != LOCATE && fresh.occupied)
+                                || fresh.signature != s.capturedSignature
+                                || root.getWindowId() != s.window || !active(s)) { invalidate(s); return; }
+                        s.recognize.accept(new JSObject().put("job", s.job).put("frame", frame).put("image", jpeg)
+                            .put("stage", s.stage == LOCATE ? "locate" : s.stage >= FILLED ? "results" : "search"));
+                    }
+                } catch (RuntimeException failure) { decision(s.job, frame, "unavailable"); }
+            });
+        } catch (RuntimeException failure) { decision(s.job, frame, "unavailable"); }
+        return true;
     }
 
     private int dp(int value) { return Math.round(getResources().getDisplayMetrics().density * value); }
+
+    private int promptTop() {
+        if (Build.VERSION.SDK_INT < 30) return dp(44);
+        var insets = getSystemService(WindowManager.class).getCurrentWindowMetrics().getWindowInsets();
+        int system = android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.displayCutout();
+        return Math.max(dp(36), insets.getInsetsIgnoringVisibility(system).top + dp(12));
+    }
 
     private void showStop(Session s) {
         LinearLayout bar = new LinearLayout(this);
@@ -384,12 +742,18 @@ public final class PhoneAssistService extends AccessibilityService {
         getSystemService(WindowManager.class).addView(bar, params);
         s.bar = bar;
         s.status = status;
+        var cancel = new Intent(this, StopReceiver.class).setData(android.net.Uri.parse("freeseek-phone:" + s.job))
+            .putExtra("job", s.job);
+        s.stop = PendingIntent.getBroadcast(this, 0, cancel, PendingIntent.FLAG_IMMUTABLE);
     }
 
     private void finish(String reason) {
         Session s = session;
         if (s == null) return;
         session = null;
+        BackgroundReplyService.phoneProgress(s.chat, s.job, null, null, null);
+        if (s.stop != null) s.stop.cancel();
+        diagnostic(s, "finished", reason);
         handler.removeCallbacksAndMessages(null);
         try { scope(null); } catch (RuntimeException ignored) { /* disconnected */ }
         if (s.appeared && s.bar != null && !"left".equals(reason) && !"stopped".equals(reason) && connected == this && !locked()) {
@@ -401,7 +765,7 @@ public final class PhoneAssistService extends AccessibilityService {
                 case "not-found" -> s.zh ? "翻看范围内没有找到" : "Not found within the approved pages";
                 case "manual-search" -> s.zh ? "没看到搜索结果，请在应用里继续" : "No result detected. Continue in the app.";
                 case "occupied" -> s.zh ? "保留了搜索框里的原文，请你接手" : "Existing search preserved. Continue manually.";
-                case "sensitive" -> s.zh ? "操作已结束，请你接手" : "Private step. Continue manually.";
+                case "handoff" -> s.zh ? "等待时间已到，已停止操作" : "No longer waiting. Task stopped.";
                 default -> s.zh ? "已停止，请你查看当前页面" : "Stopped. Check this screen.";
             };
             receipt = s.bar;

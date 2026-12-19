@@ -8,11 +8,29 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /** An in-memory inspection of one visible, selected application window. No screen text leaves this class. */
 final class PhoneScreen implements AutoCloseable {
     private final ArrayList<AccessibilityNodeInfo> nodes = new ArrayList<>();
-    private AccessibilityNodeInfo field, searchButton, scrollable;
+    private AccessibilityNodeInfo field, searchButton, scrollable, skip;
+    boolean splash;
+    private boolean duplicateSkip;
+    private AccessibilityNodeInfo adBadge;
+    String barrier;
+    private final Rect barrierBounds = new Rect();
+    private final Rect bounds = new Rect();
+    private static final Pattern SKIP = Pattern.compile(
+        "(?i)^(?:(?:广告|廣告|ad)\\s*)?(?:[0-9]{1,2}\\s*(?:s|秒)?\\s*\\|?\\s*)?(?:跳过(?:广告)?|跳過(?:廣告)?|skip(?: ad)?)" +
+        "(?:\\s*\\|?\\s*[(（]?[0-9]{1,2}\\s*(?:s|秒)?[)）]?)?$");
+    private static final Pattern PERMISSION = Pattern.compile(
+        "(?i)^(?:权限申请|权限请求|权限说明|请求权限|仅在使用(?:该|此)?应用时允许|仅这一次|允许本次使用|while using the app|only this time|permission request)$");
+    private static final Pattern AD_BADGE = Pattern.compile("(?i)^(?:广告|廣告|赞助广告|ad|advertisement)$");
+    private static final Pattern PAYMENT = Pattern.compile("(?i)^(?:支付|付款|转账|转账金额|支付金额|收款人|确认订单|pay|payment|transfer money|recipient bank)$");
+    private static final Pattern VERIFICATION = Pattern.compile(
+        "(?i)密码|口令|验证码|动态码|人脸识别|指纹验证|登录|安全验证|身份验证|\\b(password|passcode|otp|verification code|sign in|log in)\\b");
+    private static final Pattern SECRET = Pattern.compile(
+        "(?i)密码|口令|验证码|动态码|银行卡|身份验证|安全验证|人脸识别|指纹验证|确认支付|确认付款|收银台|确认购买|确认下单|确认授权|授权登录|请.{0,4}登录|\\b(passcode|password|otp|pin|verification code|credit card|confirm purchase|sign in to|log in to|checkout|pay now)\\b");
     boolean sensitive, incomplete, occupied, entered, found, results, empty, ambiguous, suggestions;
     private int editors;
     int signature = 1, pageSignature = 1;
@@ -60,6 +78,7 @@ final class PhoneScreen implements AutoCloseable {
         this.window = root.getWindowId();
         nodes.add(root);
         try {
+            root.getBoundsInScreen(bounds);
             // Stay bounded even on a huge feed. Never operate after a partial inspection.
             for (int i = 0; i < nodes.size() && !sensitive && !incomplete; i++) {
                 AccessibilityNodeInfo node = nodes.get(i);
@@ -86,9 +105,44 @@ final class PhoneScreen implements AutoCloseable {
             id.substring(id.lastIndexOf('/') + 1)).toLowerCase(Locale.ROOT);
     }
 
+    boolean nearPrompt(int top, int height) {
+        return !barrierBounds.isEmpty() && barrierBounds.top < top + height && barrierBounds.bottom > top;
+    }
+
+    private void block(AccessibilityNodeInfo node, String reason) {
+        node.getBoundsInScreen(barrierBounds);
+        sensitive = true;
+        barrier = reason;
+    }
+
+    static boolean skipLabel(String text) { return SKIP.matcher(text).matches(); }
+
+    private boolean skipButton(AccessibilityNodeInfo node, String text, String desc) {
+        if (!node.isEnabled() || node.isEditable() || node.isCheckable() || !node.isClickable() ||
+            !has(node, AccessibilityNodeInfo.ACTION_CLICK) || has(node, AccessibilityNodeInfo.ACTION_SET_TEXT)
+            || (!skipLabel(text) && !skipLabel(desc)) || (!text.isEmpty() && !skipLabel(text))
+            || (!desc.isEmpty() && !skipLabel(desc))) return false;
+        Rect button = new Rect();
+        node.getBoundsInScreen(button);
+        if (button.isEmpty() || !bounds.contains(button) || button.width() > bounds.width() * .44 ||
+                button.height() > bounds.height() * .18) return false;
+        return true;
+    }
+
+    private boolean isAd() {
+        if (adBadge != null && current(adBadge) && !adBadge.isClickable() &&
+                (AD_BADGE.matcher(str(adBadge.getText())).matches() || AD_BADGE.matcher(str(adBadge.getContentDescription())).matches())) return true;
+        String id = str(skip.getViewIdResourceName()).toLowerCase(Locale.ROOT);
+        String text = str(skip.getText()), desc = str(skip.getContentDescription());
+        String words = (text + desc).toLowerCase(Locale.ROOT);
+        // Bare "Skip" may be onboarding. Require an ad marker, countdown or splash ID.
+        return words.contains("广告") || words.contains("廣告") || words.contains("ad") ||
+            words.matches(".*[0-9].*") || id.contains("splash") || id.contains("skip_ad") || id.contains("ad_skip");
+    }
+
     private void inspect(AccessibilityNodeInfo node, PhoneFlow flow) {
         if (node.isPassword() || (Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive())) {
-            sensitive = true;
+            block(node, node.isPassword() ? "password" : "protected");
             return;
         }
         String desc = str(node.getContentDescription());
@@ -101,14 +155,22 @@ final class PhoneScreen implements AutoCloseable {
             && (loginLink(label) || loginLink(desc))
             && (label.isEmpty() || loginLink(label)) && (desc.isEmpty() || loginLink(desc));
         if (login) return;
-        if (PhoneFlow.privateText(desc) || PhoneFlow.privateText(hint) || PhoneFlow.privateText(label)) {
-            sensitive = true;
+        if (PERMISSION.matcher(label).matches() || PERMISSION.matcher(desc).matches()) {
+            block(node, "permission");
+            return;
+        }
+        if (SECRET.matcher(desc).find() || SECRET.matcher(label).find() || PhoneFlow.privateText(hint)
+            || PAYMENT.matcher(label).matches() || PAYMENT.matcher(desc).matches()
+            || ((node.isEditable() || node.isCheckable() || node.isClickable() || has(node, AccessibilityNodeInfo.ACTION_SET_TEXT))
+                && (PhoneFlow.privateText(desc) || PhoneFlow.privateText(label)))) {
+            block(node, VERIFICATION.matcher(label).find() || VERIFICATION.matcher(desc).find()
+                || VERIFICATION.matcher(hint).find() ? "verification" : "private-control");
             return;
         }
         if (node.isEditable()) {
             editors++;
             if (node.getInputType() != 0 && !safeTextType(node.getInputType())) {
-                sensitive = true;
+                block(node, "private-field");
                 return;
             }
             if (!flow.mode.equals("search") || !node.isEnabled() || !safeTextType(node.getInputType()) ||
@@ -128,6 +190,15 @@ final class PhoneScreen implements AutoCloseable {
             return;
         }
         if (has(node, AccessibilityNodeInfo.ACTION_SET_TEXT)) return;
+        if (skipLabel(label) || skipLabel(desc)) {
+            splash = true;
+            if (skipButton(node, label, desc)) {
+                if (skip == null) skip = node;
+                else duplicateSkip = true;
+            }
+            return;
+        }
+        if (!node.isClickable() && (AD_BADGE.matcher(label).matches() || AD_BADGE.matcher(desc).matches())) adBadge = node;
         if (label.isEmpty()) label = desc;
         if (!label.isEmpty()) {
             signature = 31 * signature + label.hashCode();
@@ -206,6 +277,11 @@ final class PhoneScreen implements AutoCloseable {
     boolean hasField() { return field != null; }
     boolean hasButton() { return searchButton != null; }
     boolean canScroll() { return scrollable != null; }
+    boolean canSkip() { return !sensitive && !incomplete && skip != null && !duplicateSkip && current(skip)
+        && skipButton(skip, str(skip.getText()), str(skip.getContentDescription())) && isAd(); }
+    boolean skipAd() {
+        return canSkip() && skip.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+    }
 
     boolean openSearch() {
         return clickSearch(null);
@@ -299,7 +375,7 @@ final class PhoneScreen implements AutoCloseable {
     }
 
     boolean turn(PhoneFlow flow) {
-        return current(scrollable) && scrollable.isScrollable() && scrollable.performAction(flow.up
+        return !sensitive && !incomplete && current(scrollable) && scrollable.isScrollable() && scrollable.performAction(flow.up
                 ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
     }
 

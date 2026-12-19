@@ -28,6 +28,7 @@ import {
 } from './settingsDialogState.js'
 import { pageTitles, SettingsDirectory } from './SettingsDirectory.js'
 import { SettingsLeaveContext } from './useSettingsLeave.js'
+import { useScrollingHeader } from './useScrollingHeader.js'
 import styles from './Settings.module.css'
 
 const wide = matchMedia('(min-width: 900px) and (min-height: 540px)')
@@ -142,6 +143,7 @@ export const SettingsShell = ({
     scroll.current.scrollTop = pending.top
     restore.current = null
   }, [page, wideLayout])
+  const header = useScrollingHeader(scroll, page, wideLayout)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && !e.defaultPrevented &&
@@ -227,6 +229,7 @@ export const SettingsShell = ({
           )}
           <div className={styles.detail}>
             <header
+              ref={header}
               className={styles.header}
               data-api-settings={page === 'account' || page.startsWith('provider') || undefined}
             >
@@ -251,6 +254,7 @@ export const SettingsShell = ({
               className={styles.scroll}
               data-testid="settings-scroll"
               data-scroll-edge=""
+              data-edge-travel={page}
             >
               <div
                 key={page}

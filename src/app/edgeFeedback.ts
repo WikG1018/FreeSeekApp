@@ -3,7 +3,7 @@ import { listenMediaQuery } from '../utils/mediaQuery.js'
 // A horizontal chart can explicitly yield vertical movement to its scrollport.
 // Keep editable fields and every other input out of the gesture recognizer.
 const DIRECT_INPUT =
-  'input:not([data-edge-pan-y]), select, [contenteditable], [data-preview-zoomed], [data-edge-disabled]'
+  'input:not([data-edge-pan-y]), textarea, select, [contenteditable], [data-preview-zoomed], [data-edge-disabled]'
 const DECAY = 0.019
 const SLOPE = 0.59
 const EPSILON = 0.18
@@ -14,6 +14,7 @@ type Surface = {
   zoom: number
   limit: number
   floating: boolean
+  travelPage?: string
 }
 type Drag = {
   target: Element
@@ -43,9 +44,6 @@ const ownerOf = (target: EventTarget | null) => {
   ) {
     if (!(item instanceof HTMLElement)) {
       continue
-    }
-    if (item instanceof HTMLTextAreaElement && item.selectionStart !== item.selectionEnd) {
-      return
     }
     const marked = item.hasAttribute('data-scroll-edge') || item.getAttribute('role') === 'dialog'
     const overflows = item.scrollHeight > item.clientHeight + 1
@@ -90,6 +88,7 @@ const measure = (owner: HTMLElement): Surface => {
     zoom: owner.getBoundingClientRect().height / height || 1,
     limit: Math.min(floating ? 12 : 82, height * 0.105),
     floating,
+    travelPage: owner.dataset.edgeTravel,
   }
 }
 
@@ -121,7 +120,12 @@ export const bindEdgeFeedback = () => {
   }
   const paint = (surface: Surface, distance: number, phase: 'drag' | 'settle') => {
     const { owner, height, floating } = surface
-    if (!owner.isConnected || !distance || !allowed(owner, distance)) {
+    if (
+      !owner.isConnected ||
+      owner.dataset.edgeTravel !== surface.travelPage ||
+      !distance ||
+      !allowed(owner, distance)
+    ) {
       clear()
       return
     }
@@ -139,7 +143,9 @@ export const bindEdgeFeedback = () => {
     if (floating && !owner.hasAttribute('data-edge-floating')) {
       owner.dataset.edgeFloating = ''
     }
-    const scale = 1 + Math.abs(distance) / height
+    // In Settings half the pull moves the near edge with the finger, the
+    // other half stretches the visible rows. Do not scale a whole long list.
+    const scale = 1 + (Math.abs(distance) / height) * (surface.travelPage ? 0.5 : 1)
     owner.style.setProperty('--fs-edge-scale', scale.toFixed(6))
     // Inset is applied before scaling. Keep the opposite edge inside its original bounds.
     owner.style.setProperty('--fs-edge-shift', (distance / scale).toFixed(2) + 'px')
@@ -164,7 +170,12 @@ export const bindEdgeFeedback = () => {
       const t = Math.max(0, time - start)
       const d = (initial + (speed + DECAY * initial) * t) * Math.exp(-DECAY * t)
       const { owner } = surface
-      if (!owner.isConnected || !allowed(owner, direction) || (t > 54 && Math.abs(d) < EPSILON)) {
+      if (
+        !owner.isConnected ||
+        owner.dataset.edgeTravel !== surface.travelPage ||
+        !allowed(owner, direction) ||
+        (t > 54 && Math.abs(d) < EPSILON)
+      ) {
         clear()
         return
       }
@@ -174,6 +185,15 @@ export const bindEdgeFeedback = () => {
       frame = requestAnimationFrame(step)
     }
     frame = requestAnimationFrame(step)
+  }
+
+  // A short flick can arrive with almost no velocity left. A small, bounded
+  // impulse keeps the last visible row moving even when the scroll ends there.
+  const impact = (surface: Surface, velocity: number) => {
+    const speed = surface.travelPage
+      ? Math.sign(velocity) * Math.min(2.6, 0.9 + Math.abs(velocity) * 0.75)
+      : velocity
+    spring(surface, 0, speed)
   }
 
   // Native momentum often reaches an edge well after touchend. Observe only the
@@ -204,6 +224,7 @@ export const bindEdgeFeedback = () => {
         dt > 115 ||
         delta < 0 ||
         delta > height * 0.55 ||
+        owner.dataset.edgeTravel !== surface.travelPage ||
         !allowed(owner, direction) ||
         document.getSelection()?.type === 'Range' ||
         Math.abs(owner.offsetHeight - height) > 1
@@ -214,7 +235,7 @@ export const bindEdgeFeedback = () => {
       if (atEdge(owner, direction)) {
         stop()
         if (speed > 0.22) {
-          spring(surface, 0, direction * speed * 0.65)
+          impact(surface, direction * speed * 0.65)
         }
         return
       }
@@ -249,7 +270,10 @@ export const bindEdgeFeedback = () => {
     }
     // A tap must not force layout. Reuse the visible spring if touched again;
     // discover and measure the scrollport only after a vertical drag starts.
-    if (!motion?.surface.owner.contains(target)) {
+    if (
+      !motion?.surface.owner.contains(target) ||
+      motion.surface.owner.dataset.edgeTravel !== motion.surface.travelPage
+    ) {
       clear()
     }
     cancelAnimationFrame(frame)
@@ -370,7 +394,7 @@ export const bindEdgeFeedback = () => {
       clear()
       if (Math.abs(speed) > 0.25) {
         if (atEdge(owner, speed)) {
-          spring(surface, 0, speed * 0.55)
+          impact(surface, speed * 0.55)
         } else {
           watchFling(surface, speed)
         }
@@ -418,7 +442,11 @@ export const bindEdgeFeedback = () => {
     const surface = motion?.surface ?? measure(owner)
     const speed = Math.sign(dy) * Math.min(0.95, Math.abs(dy) / 115)
     if (remaining <= 1) {
-      spring(surface, motion?.distance ?? 0, speed)
+      if (motion) {
+        spring(surface, motion.distance, speed)
+      } else {
+        impact(surface, speed)
+      }
     } else {
       watchFling(surface, speed)
     }

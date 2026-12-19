@@ -1,5 +1,26 @@
 # Release notes
 
+## v3.5.2 — 2026-12-19
+
+Smoother typing and reading in long chats
+
+- Typing, adding lines, and opening long messages cause fewer pauses and jumps. Paging through history keeps the line you're reading in place.
+- Chat search is faster. Open a result to jump to the matching text, even in a collapsed message. Cancel search to return to your previous spot in the sidebar.
+- In a 720-turn conversation, opening a search result took about 72% less time and loading the next page about 86% less time. These are medians of three runs per version on a computer simulating a slower phone. Performance varies by device and content.
+
+Clearer chat summaries
+
+- Progress and results appear in the conversation and collapse when complete. Expand them for details. Your automatic summary setting stays the same.
+
+Android Agent
+
+- Name an app to open it, skip clearly identified launch ads, search, or scroll. By default, FreeSeek asks once per conversation and pauses when you need to sign in or grant access.
+- FreeSeek reconnects when the development environment becomes temporarily unavailable. You can resume unfinished tasks, and Agent checks that output files were saved correctly.
+
+Other improvements
+
+- The settings header hides as you scroll down and returns when you scroll up. Scrolling feels more natural in Usage and costs. Text and the caret stay steady when you reach the end of a long draft.
+
 ## v3.5.0 — 2026-12-15
 
 Better protection for your chats

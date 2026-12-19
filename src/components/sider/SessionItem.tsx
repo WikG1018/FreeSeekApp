@@ -20,7 +20,7 @@ import {
 import { BackupError, saveHistoryBackup } from '../../services/chat/backup.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { useNativeGoalActivity } from '../../services/tasks/goalBridge.js'
-import { openContextSummary } from '../messages/ContextSummaryDialog.js'
+import { openContextSummary } from '../messages/ContextSummary.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu } from '../base/Menu.js'
 import { showToast } from '../base/toastState.js'

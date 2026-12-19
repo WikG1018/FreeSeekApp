@@ -73,20 +73,36 @@
   }
 }
 .detail {
-  display: flex;
+  display: grid;
   flex: 1;
-  flex-direction: column;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
+  margin-top: var(--fs-safe-top);
+  overflow: hidden;
+  background: var(--fs-settings-canvas);
 }
 .header {
+  grid-area: 1 / 1;
+  align-self: start;
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
   box-sizing: border-box;
-  padding: calc(var(--fs-safe-top) + 5px) calc(var(--fs-safe-right) + 12px) 5px
-    calc(var(--fs-safe-left) + 12px);
+  padding: 5px calc(var(--fs-safe-right) + 12px) 5px calc(var(--fs-safe-left) + 12px);
+  background: inherit;
+  transition: transform 175ms var(--fs-ease-out);
+}
+.header[data-tucked] {
+  transform: translateY(-100%);
+  transition-duration: 145ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .detail .header {
+    transition: none;
+  }
 }
 .back {
   display: inline-flex;
@@ -142,21 +158,23 @@
 }
 @media (max-height: 440px) {
   .header {
-    padding-block: var(--fs-safe-top) 0;
+    padding-block: 0;
   }
   .detail .scroll {
-    padding-top: 2px;
+    padding-top: calc(var(--settings-header-height, 44px) + 2px);
   }
 }
 .scroll {
-  flex: 1;
+  grid-area: 1 / 1;
+  isolation: isolate;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 8px calc(var(--fs-safe-right) + 16px) calc(var(--fs-safe-bottom) + 28px)
+  padding: calc(var(--settings-header-height, 54px) + 8px) calc(var(--fs-safe-right) + 16px) calc(var(--fs-safe-bottom) + 28px)
     calc(var(--fs-safe-left) + 16px);
-  scroll-padding-top: 12px;
+  scroll-padding-top: calc(var(--settings-header-height, 54px) + 12px);
   scroll-padding-bottom: 24px;
 }
 .pageBody {
@@ -987,6 +1005,9 @@ button.row:active:not(:disabled),
   display: none;
 }
 @media (min-width: 768px) and (min-height: 540px) {
+  .detail {
+    margin-top: 0;
+  }
   .page {
     width: 590px;
     max-width: calc(100% - 48px);
@@ -999,7 +1020,7 @@ button.row:active:not(:disabled),
     padding: 10px 15px 6px;
   }
   .scroll {
-    padding: 10px 22px 24px;
+    padding: calc(var(--settings-header-height, 60px) + 10px) 22px 24px;
     scrollbar-width: thin;
   }
 }
@@ -1017,10 +1038,12 @@ button.row:active:not(:disabled),
   background: var(--fs-settings-surface);
 }
 .page[data-split='true'] .scroll {
-  padding: 8px 24px 28px;
+  padding: calc(var(--settings-header-height, 53px) + 8px) 24px 28px;
 }
 .actionBar {
-  flex: none;
+  grid-area: 2 / 1;
+  position: relative;
+  background: inherit;
   padding: 9px calc(var(--fs-safe-right) + 16px) calc(var(--fs-safe-bottom) + 14px)
     calc(var(--fs-safe-left) + 16px);
 }

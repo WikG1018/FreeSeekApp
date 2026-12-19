@@ -78,6 +78,7 @@ const kinds: Record<TaskStep['kind'], TranslationKey> = {
   visual: 'agentInspectVisual',
 }
 const runtimeLabels = {
+  connecting: 'agentRuntimeConnecting',
   preparing: 'agentRuntimePreparing',
   reading: 'agentRuntimeReading',
   writing: 'agentRuntimeWriting',
@@ -205,6 +206,10 @@ const stepDetails: Partial<Record<string, TranslationKey>> = {
   'phone-scrolled': 'agentPhoneScrolled',
   'phone-stopped': 'agentPhoneStop',
   'phone-permission': 'agentPhoneNotGranted',
+  'phone-app': 'agentPhoneNoMatch',
+  'phone-clarify': 'agentPhoneClarify',
+  'phone-disconnected': 'agentPhoneConnecting',
+  'phone-handoff': 'agentPhonePaused',
   'phone-sensitive': 'agentPhoneSensitive',
   'phone-occupied': 'agentPhoneOccupied',
   'phone-no-search': 'agentPhoneNoSearch',
@@ -264,6 +269,7 @@ const stepDetails: Partial<Record<string, TranslationKey>> = {
 const runReasons: Partial<Record<AgentStopReason, TranslationKey>> = {
   'runtime-interrupted': 'agentRuntimeInterrupted',
   'waiting-runtime': 'agentRuntimeWait',
+  'runtime-offline': 'agentRuntimeOffline',
   'budget-time': 'agentReasonTime',
   'budget-requests': 'agentReasonRequests',
   'context-limit': 'agentReasonContext',
@@ -740,7 +746,9 @@ const ResumeAction = ({
           ? t('agentRetryUnconfirmed')
           : useCurrentConnection
             ? t('agentResumeWithSelected')
-            : t(
+            : run.reason === 'runtime-offline'
+              ? t('agentRuntimeReconnect')
+              : t(
                 resumesInForeground(run.reason)
                   ? 'agentResumeForeground'
                   : run.status === 'partial' && !outlined
@@ -932,16 +940,30 @@ export const AgentRunRecovery = ({
   if (!run || !reason || run.reason === 'waiting-runtime' || !canResumeAgentRun(run)) {
     return null
   }
+  const reconnect = run.reason === 'runtime-offline'
+  const path = reconnect ? task.pendingRuntime?.args.path : undefined
   return (
-    <div className={styles.recovery} role="status" data-testid="agent-run-recovery">
+    <div className={styles.recovery} data-reconnect={reconnect || undefined} role="status" data-testid="agent-run-recovery">
       <IconWarningOutline16 />
       <span>
         {notice ?? t(reason, { minutes: run.budgetMinutes })}
+        {typeof path === 'string' && path && (
+          <small className={styles.recoveryNote}>{t('agentRuntimeSavedStep', { name: path.slice(-96) })}</small>
+        )}
         {notice && run.reason === 'request-unconfirmed' && (
           <small className={styles.recoveryNote}>{t('agentReasonUnconfirmed')}</small>
         )}
       </span>
-      <ResumeAction run={run} sessionId={sessionId} replyId={replyId} outlined />
+      {reconnect ? (
+        <div className={styles.actions}>
+          <Button size="s" variant="outlined" onClick={() => openSettings('agentRuntime', { backToConversation: true })}>
+            {t('agentRuntimeInvestigate')}
+          </Button>
+          <ResumeAction run={run} sessionId={sessionId} replyId={replyId} />
+        </div>
+      ) : (
+        <ResumeAction run={run} sessionId={sessionId} replyId={replyId} outlined />
+      )}
     </div>
   )
 }

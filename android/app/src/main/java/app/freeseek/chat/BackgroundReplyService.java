@@ -32,6 +32,15 @@ public final class BackgroundReplyService extends Service {
     private Work shownWork;
     private LiveTaskProgress.State shownProgress;
     private int shownCount;
+    private PhoneStatus shownPhone;
+    private static PhoneStatus phone;
+    private record PhoneStatus(String session, String job, String message, String chip, PendingIntent stop) {}
+
+    static void phoneProgress(String session, String job, String message, String chip, PendingIntent stop) {
+        if (message == null && (phone == null || !phone.job.equals(job))) return;
+        phone = message == null ? null : new PhoneStatus(session, job, message, chip, stop);
+        if (instance != null) instance.refreshSafely();
+    }
     private long lastPostedAt;
 
     private static final class Work {
@@ -144,13 +153,21 @@ public final class BackgroundReplyService extends Service {
             return;
         }
         Work latest = null;
-        for (Work work : active.values()) latest = work;
+        PhoneStatus current = null;
+        for (Work work : active.values()) {
+            latest = work;
+            if (phone != null && work.agent && work.session.equals(phone.session)) {
+                current = phone;
+                break;
+            }
+        }
         LiveTaskProgress.State progress = null;
         long now = SystemClock.elapsedRealtime();
         if (latest != null && !latest.dismissed && LiveTaskProgress.canShow(this)) {
             progress = latest.progress;
         }
-        if (foreground && shownWork == latest && shownCount == active.size() && Objects.equals(shownProgress, progress)) return;
+        if (foreground && shownWork == latest && shownCount == active.size() &&
+            Objects.equals(shownProgress, progress) && Objects.equals(shownPhone, current)) return;
 
         boolean chinese = latest != null && latest.chinese;
         String title = progress != null
@@ -171,6 +188,17 @@ public final class BackgroundReplyService extends Service {
             .setOnlyAlertOnce(true)
             .setOngoing(true);
         if (progress != null) LiveTaskProgress.decorate(this, builder, progress, chinese, latest.lease, false);
+        if (current != null) {
+            builder.setContentTitle(chinese ? "FreeSeek · 操作手机" : "FreeSeek · Phone assistance")
+                .setContentText(current.message)
+                .addAction(new Notification.Action.Builder(null, chinese ? "停止" : "Stop", current.stop).build());
+            if (Build.VERSION.SDK_INT >= 31) {
+                builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+            }
+            if (progress != null && LiveTaskProgress.supported()) {
+                builder.setShortCriticalText(current.chip);
+            }
+        }
         Notification notification = builder.build();
         if (foreground) {
             getSystemService(NotificationManager.class).notify(NOTICE_ID, notification);
@@ -190,6 +218,7 @@ public final class BackgroundReplyService extends Service {
                     .put("appVisible", TaskNotifications.appVisible));
         }
         shownWork = latest;
+        shownPhone = current;
         shownCount = active.size();
         shownProgress = progress;
         lastPostedAt = now;

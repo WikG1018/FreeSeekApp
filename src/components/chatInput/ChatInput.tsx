@@ -173,7 +173,10 @@ const Input = ({
   const assistantReady = useAssistantLibrary((state) => state.ready)
   const attachmentToolOff = useSettings((state) => mode === 'agent' && !state.agentTools.attachment)
   const filesDisabled = agent?.attachments === false || invalidAgent || attachmentToolOff
-  const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks, route) !== null)
+  const hasText = /\S/.test(text)
+  const draftReady = useUploads((state) =>
+    attachments.length ? prepareDraftMessage(draft, state.tasks, route) !== null : hasText
+  )
   const busy = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
@@ -382,11 +385,11 @@ const Input = ({
     draftReady &&
     !invalidAgent &&
     !(filesDisabled && attachments.length)
-  const hasDraft = Boolean(text.trim() || attachments.length)
+  const hasDraft = hasText || attachments.length > 0
   const questionDisabled = importingHistory || busy || voice.active
   const stopSession = replyStop ? sessionId : null
   const sendLabel = t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')
-  const answerLength = text.trim().length
+  const answerLength = decision ? text.trim().length : 0
   const answerTooLong = answerLength > TASK_ANSWER_LIMIT
   const writingAnswer = !!decision && (answerEditorId === decision.id || !decision.choices.length)
   const submitAgentAnswer = (answer: string) =>
@@ -498,7 +501,7 @@ const Input = ({
         {sessionId !== null && !busy && planReview?.task && planStatus === 'awaiting-review' && (
           <AgentPlanDraft key={planReview.id} task={planReview.task} sessionId={sessionId} replyId={planReview.id}
             onEdit={() => textareaRef.current?.focus({ preventScroll: true })}
-            canSubmit={canSend && !!text.trim()} onSubmit={send} />
+            canSubmit={canSend && hasText} onSubmit={send} />
         )}
         {planStatus === 'awaiting-input' && planReview?.task?.run?.question && (
           <section className={taskStyles.planPrompt} data-current="true" data-testid="agent-plan-question">

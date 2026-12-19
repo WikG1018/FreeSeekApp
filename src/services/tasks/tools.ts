@@ -1,4 +1,4 @@
-import { phoneAction, phoneAssist, phoneAvailable, requestPhoneAction } from './phone.js'
+import { phoneAction, phoneAssist, phoneAvailable, requestPhoneAction, type PhoneRequest } from './phone.js'
 import { workspaceDeviceFiles, captureScene } from './workspacePlatform.js'
 import { loadTaskTools, loadToolName, withToolCatalogue } from '../api/taskBatches.js'
 import { criterionOutcome, refreshDeliveryChecks, verificationNote } from './verification.js'
@@ -433,6 +433,8 @@ export const taskInstructions = (
 type TaskOptions = {
   flashTools?: boolean
   requestText?: string
+  phoneRequest?: PhoneRequest
+  phoneVision?: boolean
   policy?: AgentToolPolicy
   files: FileAttachment[]
   signal: AbortSignal
@@ -441,7 +443,7 @@ type TaskOptions = {
   workspaceId?: string
   sessionId: string
   mcp?: McpConnection
-  delegate?: (instructions: string) => Promise<string>
+  delegate?: (instructions: string, screen?: { image: string; signal: AbortSignal }) => Promise<string>
   search?: SearchTool
   links?: string[]
   load: (id: string) => Promise<Blob | undefined>
@@ -460,6 +462,8 @@ type TaskOptions = {
 export const createTaskTools = ({
   flashTools = false,
   requestText = '',
+  phoneRequest = requestText,
+  phoneVision = false,
   policy = defaultAgentTools,
   files,
   signal,
@@ -807,7 +811,10 @@ export const createTaskTools = ({
       text:
         'Created ' +
         JSON.stringify({ id: file.id, name, size: file.size }) +
-        '. It is attached to this reply.',
+        '. It is attached to this reply.' +
+        (policy.code && /\.(?:docx|xlsx|md)$/i.test(name)
+          ? ' This attachment is not a project file. To check that it was saved, use inspect_project with the exact filename. A project script cannot see this attachment.'
+          : ''),
     }
   }
   const selectedTools = [
@@ -1005,13 +1012,13 @@ export const createTaskTools = ({
         return executeStep('phone', undefined, async (step) => {
           step.detail = 'waiting-approval'
           update(replaceStep({ ...step }))
-          // Never continue a confirmed handoff after a restart without a new user approval.
+          // The grant belongs to the local chat, never to a model-supplied field.
           const result = await requestPhoneAction(input, signal, name === phoneAssist.name, () => {
             if (step.detail === 'waiting-approval') {
               step.detail = 'phone-running'
               update(replaceStep({ ...step }))
             }
-          })
+          }, sessionId, phoneRequest, phoneVision ? delegate : undefined)
           step.detail = undefined
           if (result.reason === 'phone-stopped' || result.reason === 'phone-cancelled') {
             setRun({ status: 'stopped', reason: 'user' })
@@ -1244,6 +1251,15 @@ export const createTaskTools = ({
             const lookup = error instanceof RuntimeLookupError
             const connectionError = reason === 'runtime-provider-unavailable' || reason === 'runtime-provider-denied' ||
               reason === 'runtime-invalid-request' || reason === 'runtime-io' || reason === 'runtime-interrupted'
+            // Keep the exact job instead of asking the model to recreate it.
+            // If already dispatched, resume by reading its state, never by replay.
+            if (reason === 'runtime-provider-unavailable' || (lookup && reason === 'runtime-interrupted')) {
+              setRun({ status: 'paused', reason: 'runtime-offline', requestInFlight: false })
+              return {
+                ...invalid('The local environment is unreachable. The job is saved. Wait for reconnection.'),
+                reason: 'runtime-provider-unavailable',
+              }
+            }
             if (reason === 'runtime-storage') {
               stop('storage')
             } else if (reason === 'runtime-busy' || (!lookup && reason === 'runtime-interrupted') || (dispatched && connectionError)) {
@@ -1460,10 +1476,29 @@ export const createTaskTools = ({
               }
             }
             const file = filesInProject.find((file) => file.path === path)
+            // These files are saved with this reply, outside the script sandbox.
+            // Verify the actual saved copy, never the in-memory creation receipt.
+            if (!file && policy.output && /\.(docx|xlsx|md)$/i.test(path)) {
+              const output = currentDeliverables(progress.artifacts).find(item => item.name === path)
+              if (output) {
+                const copy = await load(output.id)
+                if (!copy || !copy.size || copy.size !== output.size || !output.sha256 ||
+                    !globalThis.crypto?.subtle || await fileDigest(copy) !== output.sha256) {
+                  logEvent('chat', 'task.project.read-failed', { reason: !copy ? 'missing-attachment' : 'integrity', toolKind: 'project' }, 'warn')
+                  return invalid('Could not verify the saved attachment. Do not claim it was checked.')
+                }
+                return { text: JSON.stringify({
+                  attachment: path, bytes: copy.size, savedBytesVerified: true,
+                  scope: 'Saved bytes match the file created in this reply. Content and layout have not been reviewed.',
+                }) }
+              }
+            }
             const position = textPosition(input)
-            return file && position
-              ? { text: JSON.stringify({ ...version, path, ...textExcerpt(file.text, position) }) }
-              : invalid('Choose a file and a valid line range from the project.')
+            if (!file || !position) {
+              logEvent('chat', 'task.project.read-failed', { reason: !file ? 'missing-file' : 'invalid-range', toolKind: 'project' }, 'warn')
+              return invalid('Choose a file and a valid line range from the project.')
+            }
+            return { text: JSON.stringify({ ...version, path, ...textExcerpt(file.text, position) }) }
           }
           if (name === runProject.name) {
             if (

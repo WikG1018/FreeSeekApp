@@ -197,6 +197,79 @@ const sourceReply = async (page, text) => {
 }
 
 export const runDocumentLayoutCases = async (run) => {
+  await run('settings header follows actual scroll, ignores small reversals and restores with navigation', async page => {
+    await page.setViewportSize({ width: 360, height: 540 })
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('home'))
+    const scroll = page.getByTestId('settings-scroll')
+    await scroll.waitFor()
+    const bar = page.getByRole('dialog').locator('header').first()
+    const top = async value => {
+      await page.mouse.wheel(0, value - await scroll.evaluate(el => el.scrollTop))
+      await page.waitForFunction(y => document.querySelector('[data-testid=settings-scroll]').scrollTop === y, value)
+    }
+    const bounds = () => scroll.evaluate(el => [el.scrollHeight, el.clientHeight])
+    await scroll.evaluate(el => { el.scrollTop = 98 })
+    await page.waitForTimeout(180)
+    assert.equal(await bar.getAttribute('data-tucked'), null, 'layout and focus jumps keep navigation visible')
+    await scroll.evaluate(el => { el.scrollTop = 0 })
+    await page.mouse.move(178, 200)
+    const original = await bounds()
+    assert.ok(original[0] - original[1] > 104)
+    await top(9)
+    assert.equal(await bar.getAttribute('data-tucked'), null)
+    await top(106)
+    await page.waitForFunction(() => document.querySelector('header[data-tucked]')?.getBoundingClientRect().bottom <= 1)
+    assert.deepEqual(await bounds(), original)
+    await top(103)
+    assert.notEqual(await bar.getAttribute('data-tucked'), null)
+    await top(96)
+    assert.equal(await bar.getAttribute('data-tucked'), null)
+    await top(120)
+    await page.waitForFunction(() => document.querySelector('header[data-tucked]'))
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('usage'))
+    await page.locator('[data-settings-page="usage"]').waitFor()
+    assert.equal(await bar.getAttribute('data-tucked'), null)
+  })
+
+  await run('usage bottom rows visibly follow a continuous pull and settle without changing the scroll range', async page => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(async () => {
+      const a = window.__audit
+      await a.seed(Array.from({ length: 6 }, (_, i) => a.fixtures.session({
+        title: '会话 ' + i,
+        messages: [a.fixtures.assistant('reply', '计费', {
+          usage: { input_tokens: 42, output_tokens: 81, cache_read_input_tokens: 8, cache_creation_input_tokens: 0 },
+        })],
+      })))
+      a.settingsDialog.openSettings('usage')
+    })
+    await page.locator('[data-settings-page="usage"] input[type="range"]').waitFor()
+    const scroll = page.getByTestId('settings-scroll')
+    const stats = () => scroll.evaluate(el => ({
+      range: el.scrollHeight - el.clientHeight,
+      position: el.scrollTop,
+      bottom: el.querySelector('[data-scroll-edge-content]').getBoundingClientRect().bottom,
+    }))
+    await page.waitForFunction(() => document.querySelector('[data-testid="settings-scroll"]').getBoundingClientRect().left < 1)
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+    const before = await stats()
+    for (let n = 0; n <= 12; n++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: n === 0 ? 'touchStart' : 'touchMove', touchPoints: [{ x: 140, y: 725 - n * 22 }],
+      })
+    }
+    await page.waitForFunction(() => document.querySelector('[data-edge-end=bottom]'))
+    const during = await stats()
+    assert.equal(during.range, before.range)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitForFunction(() => !document.querySelector('[data-edge-motion]'))
+    const after = await stats()
+    assert.ok(after.bottom - during.bottom >= 10, JSON.stringify({ before, during, after }))
+    assert.equal(after.range, before.range)
+    assert.ok(Math.abs(after.position - before.range) <= 1)
+  })
+
   await run('usage chart yields vertical edge pulls while preserving horizontal date selection', async page => {
     await page.setViewportSize({ width: 360, height: 720 })
     await page.evaluate(async () => {
@@ -837,7 +910,13 @@ export const runDocumentLayoutCases = async (run) => {
     assert.equal(await body.locator('strong').textContent(), '反光')
     assert.equal((await body.textContent()).includes('最后一段。'), false)
     await page.getByRole('button', { name: /展开全文/ }).click()
+    // Expansion parses the saved answer off-thread. Check the rendered end,
+    // then ensure the full content and formatting survived the handoff.
+    await page.waitForFunction(() => document.querySelector('.ds-assistant-message-main-content')
+      ?.textContent.endsWith('最后一段。'))
     assert.equal((await body.textContent()).endsWith('最后一段。'), true)
+    assert.equal(await body.locator('strong').textContent(), '反光')
+    assert.equal((await body.textContent()).split('继续观察灯下的湿路面。').length - 1, 1700)
   })
 
   await run('streamed Markdown keeps the stable prefix and revises earlier blocks when needed', async (page) => {
@@ -1080,6 +1159,91 @@ export const runDocumentLayoutCases = async (run) => {
     assert.deepEqual(result.fling, ['bottom', null])
     assert.deepEqual(result.wheel, ['bottom', null])
     await page.waitForFunction(() => !document.querySelector('[data-edge-motion]'))
+  })
+
+  await run('touching the edge of a long draft scrolls the textarea without stretching the editor', async page => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.locator('#fs-startup').waitFor({ state: 'hidden' })
+    const touch = await page.context().newCDPSession(page)
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+    const draft = Array.from({ length: 55 }, (_, i) => '第' + (i + 1) + '行，明天一起去书店。').join('\n')
+    const input = page.getByTestId('chat-composer').locator('textarea')
+    const drag = async (field, edge, dy, selected = false) => {
+      const start = await field.evaluate(async (el, { edge, selected }) => {
+        // The persona editor grows with its content. Check its scrollable
+        // ancestor too, or the field-only assertion would pass even on a regression.
+        const scroller = el.id === 'persona-prompt' ? el.closest('[data-scroll-edge]') : el
+        el.setSelectionRange(2, selected ? 6 : 2)
+        // The keyboard, expanding draft and page transition can all change
+        // the visible rectangle. Wait for a stable, hit-testable point.
+        const deadline = performance.now() + 3000
+        let previous
+        do {
+          scroller.scrollTop = edge === 'top' ? 0 : scroller.scrollHeight
+          await new Promise(resolve => requestAnimationFrame(resolve))
+          const rect = el.getBoundingClientRect()
+          const outer = scroller.getBoundingClientRect()
+          const top = Math.max(rect.top, outer.top + (el === scroller ? 0 : 64), 0)
+          const bottom = Math.min(rect.bottom, outer.bottom, innerHeight)
+          const x = Math.round(rect.left + rect.width / 2)
+          const y = Math.round((top + bottom) / 2)
+          const range = scroller.scrollHeight - scroller.clientHeight
+          const key = [x, y, range, scroller.scrollTop].join('/')
+          if (key === previous && range > 40 && bottom - top > 24 &&
+              document.elementFromPoint(x, y) === el) return { x, y, top: scroller.scrollTop }
+          previous = key
+        } while (performance.now() < deadline)
+        throw Error('Editor unavailable: ' + (el.id || 'composer') + ' ' + edge + ' @ ' + previous)
+      }, { edge, selected })
+      try {
+        for (let i = 0; i <= 6; i++) {
+          await touch.send('Input.dispatchTouchEvent', {
+            type: i ? 'touchMove' : 'touchStart',
+            touchPoints: [{ x: start.x, y: start.y + dy * i / 6 }],
+          })
+        }
+        const after = await field.evaluate(async el => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          const scroller = el.id === 'persona-prompt' ? el.closest('[data-scroll-edge]') : el
+          return {
+            top: scroller.scrollTop, selection: [el.selectionStart, el.selectionEnd],
+            stretching: !!el.closest('[data-edge-motion]'),
+            scale: el.style.getPropertyValue('--fs-edge-scale'),
+            shift: el.style.getPropertyValue('--fs-edge-shift'),
+          }
+        })
+        assert.equal(after.stretching, false)
+        assert.equal(after.scale, '')
+        assert.equal(after.shift, '')
+        assert.deepEqual(after.selection, [2, selected ? 6 : 2])
+        assert.equal(await field.inputValue(), draft)
+        return after.top - start.top
+      } finally {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+      }
+    }
+    const check = async field => {
+      assert.equal(await drag(field, 'top', 90), 0)
+      assert.equal(await drag(field, 'bottom', -90), 0)
+      assert.ok(await drag(field, 'top', -90) > 0, 'Scrolling inside the editor must still work')
+      assert.ok(await drag(field, 'bottom', 90, true) < 0, 'A selection survives scrolling back')
+    }
+    await input.fill(draft)
+    const expand = page.getByRole('button', { name: '展开编辑', exact: true })
+    await expand.waitFor()
+    await check(input)
+    await expand.click()
+    const collapse = page.getByRole('button', { name: '收起编辑', exact: true })
+    await collapse.click({ trial: true })
+    await check(input)
+    await collapse.click()
+    await expand.click({ trial: true })
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('personas'))
+    await page.getByRole('button', { name: /新建人设/ }).click()
+    const instructions = page.locator('#persona-prompt')
+    await instructions.fill(draft)
+    await check(instructions)
+    await touch.detach()
   })
 
   await run(

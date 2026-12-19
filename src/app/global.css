@@ -339,6 +339,14 @@ body.change-theme *::after {
 [data-edge-motion][data-edge-end='bottom'] {
   transform-origin: 50% 100%;
 }
+/* An origin one viewport outside the list lets the row under the finger
+   move too, while the opposite edge stays clipped at the safe inset. */
+[data-edge-travel][data-edge-motion][data-edge-end='top'] {
+  transform-origin: 50% -100%;
+}
+[data-edge-travel][data-edge-motion][data-edge-end='bottom'] {
+  transform-origin: 50% 200%;
+}
 [data-edge-motion]:not([data-edge-floating]) {
   clip-path: inset(0 0 var(--fs-edge-shift) 0);
 }

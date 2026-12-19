@@ -1,4 +1,4 @@
 <resources>
     <string name="phone_assist_name">FreeSeek · In-app assistance</string>
-    <string name="phone_assist_description">For an approved task, FreeSeek checks visible controls in the app you choose to search, locate text or scroll. If needed, it briefly checks the search field’s keyboard action. You can stop at any time. Only the task status goes to the model.</string>
+    <string name="phone_assist_description">FreeSeek can open apps you name, recognize screens, skip startup ads, search and scroll. When supported, screenshots of the target window go to your current vision model. Permissions, sign-in and payments pause the task. Stop at any time.</string>
 </resources>

@@ -129,6 +129,7 @@ const agentReasons = [
   'waiting-browser',
   'waiting-foreground',
   'waiting-runtime',
+  'runtime-offline',
   'runtime-interrupted',
   'criteria-unmet',
   'no-progress',

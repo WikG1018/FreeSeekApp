@@ -1,7 +1,6 @@
 package app.freeseek.chat;
 
 import android.app.DownloadManager;
-import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -12,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
@@ -31,9 +31,10 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.HashMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "DeviceRuntime")
@@ -44,8 +45,8 @@ public final class DeviceRuntimePlugin extends Plugin {
         "https://wikg1018.github.io/FreeSeekApp/downloads/android-runtime/v1/freeseek-agent-runtime.apk";
     private static final String DOWNLOAD_FILENAME = "agent-runtime.apk";
     private static final long LIMIT = 512L << 20, INPUT = 72L << 20;
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private final ConcurrentHashMap<String, ContentProviderClient> leases = new ConcurrentHashMap<>();
+    private final ScheduledThreadPoolExecutor io = new ScheduledThreadPoolExecutor(1);
+    private final HashMap<String, Lease> leases = new HashMap<>();
     private String lastDownloadObservation;
 
     private interface Work {
@@ -61,12 +62,14 @@ public final class DeviceRuntimePlugin extends Plugin {
         });
     }
     private void rejectFailure(PluginCall call, Exception error) {
-        String code = error instanceof RuntimeFailure ? error.getMessage() : "runtime-io";
+        String code = error instanceof RuntimeFailure || error instanceof RuntimeLink.Failure ? error.getMessage() : "runtime-io";
         JSObject details = new JSObject().put("operation", call.getMethodName()).put("reason", code)
             .put("errorName", error.getCause() == null ? error.getClass().getSimpleName()
                                                        : error.getCause().getClass().getSimpleName());
-        if (error instanceof RuntimeFailure && ((RuntimeFailure) error).stage != null) {
-            details.put("stage", ((RuntimeFailure) error).stage);
+        String stage = error instanceof RuntimeLink.Failure f ? f.stage :
+            error instanceof RuntimeFailure failure ? failure.stage : null;
+        if (stage != null) {
+            details.put("stage", stage);
             PackageManager pm = getContext().getPackageManager();
             details.put("permissionGranted", pm.checkPermission(PKG + ".permission.EXECUTE",
                 getContext().getPackageName()) == PackageManager.PERMISSION_GRANTED);
@@ -74,7 +77,13 @@ public final class DeviceRuntimePlugin extends Plugin {
                 android.content.pm.ApplicationInfo info = pm.getApplicationInfo(PKG, 0);
                 details.put("packageEnabled", info.enabled);
                 details.put("packageStopped", (info.flags & android.content.pm.ApplicationInfo.FLAG_STOPPED) != 0);
+                details.put("packageSuspended", (info.flags & android.content.pm.ApplicationInfo.FLAG_SUSPENDED) != 0);
+                details.put("runtimeVersion", androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pm.getPackageInfo(PKG, 0)));
+                var provider = pm.resolveContentProvider(AUTH, 0);
+                details.put("providerResolved", provider != null && PKG.equals(provider.packageName) && provider.enabled);
+                details.put("appVisible", TaskNotifications.appVisible);
             } catch (PackageManager.NameNotFoundException ignored) { details.put("packagePresent", false); }
+            catch (RuntimeException ignored) { /* Diagnostics must never swallow the original failure. */ }
         }
         DiagnosticsLog.warn(getContext(), "chat", "agent.runtime.failure", details);
         call.reject(code, code);
@@ -105,10 +114,10 @@ public final class DeviceRuntimePlugin extends Plugin {
             return false;
         try {
             PackageManager pm = getContext().getPackageManager();
+            var provider = pm.resolveContentProvider(AUTH, 0);
             return pm.getPackageInfo(PKG, 0).getLongVersionCode() >= 1
                 && pm.checkSignatures(getContext().getPackageName(), PKG) == PackageManager.SIGNATURE_MATCH
-                && pm.resolveContentProvider(AUTH, 0) != null
-                && PKG.equals(pm.resolveContentProvider(AUTH, 0).packageName);
+                && provider != null && provider.enabled && PKG.equals(provider.packageName);
         } catch (PackageManager.NameNotFoundException e) {
             return false;
         }
@@ -129,34 +138,71 @@ public final class DeviceRuntimePlugin extends Plugin {
         if (!installed())
             throw new RuntimeFailure("runtime-not-installed");
     }
-    private Bundle invoke(String method, String id) throws Exception {
-        requireRuntime();
-        // Reconnect once for a read. A submit with an unknown outcome must never be replayed here.
-        for (int attempt = 0; ; attempt++) {
-            String stage = "connect-" + method;
-            try (ContentProviderClient client =
-                     getContext().getContentResolver().acquireUnstableContentProviderClient(BASE)) {
-                if (client == null)
-                    throw new RuntimeFailure("runtime-provider-unavailable", stage, null);
-                stage = "call-" + method;
-                Bundle result = client.call(method, id, null);
-                if (result != null) return result;
-                throw new RuntimeFailure("runtime-interrupted", stage, null);
-            } catch (SecurityException error) {
-                throw new RuntimeFailure("runtime-provider-denied", stage, error);
-            } catch (IllegalArgumentException error) {
-                if (stage.startsWith("call-"))
-                    throw new RuntimeFailure("runtime-invalid-request", stage, error);
-                if (attempt != 0 || !"status".equals(method))
-                    throw new RuntimeFailure("runtime-provider-unavailable", stage, error);
-            } catch (android.os.RemoteException | RuntimeFailure error) {
-                if (attempt != 0 || !"status".equals(method)) {
-                    if (error instanceof RuntimeFailure) throw error;
-                    throw new RuntimeFailure("runtime-interrupted", stage, error);
-                }
-            }
-            android.os.SystemClock.sleep(250);
+    private RuntimeLink openLink() {
+        return new RuntimeLink(() -> getContext().getContentResolver().acquireUnstableContentProviderClient(BASE),
+            (stage, result, attempts, elapsed) -> DiagnosticsLog.record(getContext(), "chat", "agent.runtime.connection",
+                new JSObject().put("stage", stage).put("result", result).put("attempts", attempts)
+                    .put("elapsedMs", elapsed).put("appVisible", TaskNotifications.appVisible)));
+    }
+
+    // Keep the very same connection from the first status check through the
+    // upload, dispatch and result. Expire abandoned jobs even if JS never releases them.
+    private final class Lease implements AutoCloseable {
+        final RuntimeLink link = openLink();
+        ScheduledFuture<?> expiry;
+        @Override public void close() {
+            if (expiry != null) expiry.cancel(false);
+            link.close();
         }
+    }
+
+    private RuntimeLink connection(String id) throws IOException {
+        requireRuntime();
+        Lease lease = leases.computeIfAbsent(id, key -> new Lease());
+        if (lease.expiry != null) lease.expiry.cancel(false);
+        lease.expiry = io.schedule(() -> {
+            if (leases.remove(id, lease)) lease.close();
+        }, 6, TimeUnit.MINUTES);
+        return lease.link;
+    }
+
+    @Override public void load() {
+        io.setRemoveOnCancelPolicy(true);
+        io.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+    }
+
+    @Override protected void handleOnDestroy() {
+        io.execute(() -> {
+            for (Lease lease : leases.values()) lease.close();
+            leases.clear();
+        });
+        io.shutdown();
+    }
+
+    @PluginMethod public void checkConnection(PluginCall call) {
+        work(call, () -> {
+            requireRuntime();
+            try (RuntimeLink link = openLink()) {
+                if (link.invoke("info", null).getInt("protocol") != 1)
+                    throw new RuntimeFailure("runtime-invalid-request", "protocol", null);
+            }
+            return new JSObject().put("connected", true);
+        });
+    }
+
+    @PluginMethod public void openRuntimeSettings(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            try {
+                if (!getActivity().getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED) || !installed()) {
+                    call.reject("runtime-settings-unavailable");
+                    return;
+                }
+                getActivity().startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + PKG)));
+                call.resolve();
+            } catch (RuntimeException unavailable) {
+                call.reject("runtime-settings-unavailable");
+            }
+        });
     }
     private static long copy(InputStream in, OutputStream out, long limit) throws IOException {
         long total = 0;
@@ -538,7 +584,8 @@ public final class DeviceRuntimePlugin extends Plugin {
     public void submit(PluginCall call) {
         work(call, () -> {
             String id = jobId(call);
-            String previous = invoke("status", id).getString("state", "");
+            RuntimeLink link = connection(id);
+            String previous = link.invoke("status", id).getString("state", "");
             if (!previous.equals("new"))
                 return new JSObject().put("state", previous);
             File staged = new File(hostDir(), id + ".zip");
@@ -546,18 +593,10 @@ public final class DeviceRuntimePlugin extends Plugin {
                 throw new RuntimeFailure("runtime-input-missing");
             Uri target = BASE.buildUpon().appendPath(id).appendPath("input").build();
             try (InputStream in = new FileInputStream(staged);
-                 OutputStream out = getContext().getContentResolver().openOutputStream(target, "w")) {
+                 OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(link.connected().openFile(target, "w"))) {
                 copy(in, out, INPUT);
             }
-            // The main chat process must survive a killed or replaced optional component.
-            ContentProviderClient lease =
-                getContext().getContentResolver().acquireUnstableContentProviderClient(AUTH);
-            if (lease == null)
-                throw new RuntimeFailure("runtime-interrupted");
-            ContentProviderClient old = leases.put(id, lease);
-            if (old != null)
-                old.close();
-            String result = invoke("submit", id).getString("state", "");
+            String result = link.invoke("submit", id).getString("state", "");
             if ("busy".equals(result)) {
                 // The companion rejected this job before it started.
                 releaseJob(id, false);
@@ -571,7 +610,8 @@ public final class DeviceRuntimePlugin extends Plugin {
     public void job(PluginCall call) {
         work(call, () -> {
             String id = jobId(call);
-            Bundle snapshot = invoke("status", id);
+            RuntimeLink link = connection(id);
+            Bundle snapshot = link.invoke("status", id);
             String state = snapshot.getString("state", "");
             JSObject out = new JSObject()
                                .put("state", state)
@@ -582,7 +622,7 @@ public final class DeviceRuntimePlugin extends Plugin {
                 if (!result.isFile()) {
                     File temp = new File(hostDir(), id + ".part");
                     Uri uri = BASE.buildUpon().appendPath(id).appendPath("output").build();
-                    try (InputStream in = getContext().getContentResolver().openInputStream(uri);
+                    try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(link.connected().openFile(uri, "r"));
                          OutputStream stream = new FileOutputStream(temp)) {
                         copy(in, stream, 40L << 20);
                     }
@@ -605,11 +645,11 @@ public final class DeviceRuntimePlugin extends Plugin {
 
     private void releaseJob(String id, boolean cancel) throws Exception {
         try {
-            if (cancel)
-                invoke("cancel", id);
-            invoke("ack", id);
+            RuntimeLink link = connection(id);
+            if (cancel) link.invoke("cancel", id);
+            link.invoke("ack", id);
         } finally {
-            ContentProviderClient lease = leases.remove(id);
+            Lease lease = leases.remove(id);
             if (lease != null)
                 lease.close();
             File dir = hostDir();

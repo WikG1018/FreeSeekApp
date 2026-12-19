@@ -2,6 +2,20 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Keep chunks inline for exact clipboard text, including the original newlines. */
+.plainPart {
+  display: inline-block;
+  vertical-align: top;
+  width: 100%;
+}
+
+/* The short final piece has no representative height. Always lay it out so
+   scrolling straight to the collapse button cannot move the button again. */
+.plainPart:not(:first-child):not(:last-child) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--fs-text-page-height, 100vh);
+}
 .toggle {
   display: block;
   min-height: 44px;

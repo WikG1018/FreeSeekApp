@@ -108,17 +108,20 @@ export const Sider = ({
   const listRef = useRef<HTMLDivElement>(null)
   const orderChanging = useRef(false)
   const batchSize = mobile ? mobileHistoryBatchSize : historyBatchSize
-  const [visibleCount, setVisibleCount] = useState(() =>
+  const [historyCount, setHistoryCount] = useState(() =>
     listPosition.current?.order === order ? listPosition.current.visibleCount : batchSize
   )
+  const [searchCount, setSearchCount] = useState(batchSize)
+  const visibleCount = keyword ? searchCount : historyCount
   useLayoutEffect(() => {
-    const saved = !keyword && listPosition.current?.order === order ? listPosition.current : null
-    if (!saved) {
+    // Search has its own window. Restore the full list before applying its old offset.
+    if (listPosition.current?.order !== order) {
       listPosition.current = null
-      setVisibleCount(batchSize)
+      setHistoryCount(batchSize)
     }
+    setSearchCount(batchSize)
     if (listRef.current) {
-      listRef.current.scrollTop = saved?.scrollTop ?? 0
+      listRef.current.scrollTop = keyword ? 0 : listPosition.current?.scrollTop ?? 0
     }
   }, [batchSize, keyword, listPosition, order])
   const ordered = useMemo(() => orderSessions(search.sessions, order), [search.sessions, order])
@@ -181,7 +184,10 @@ export const Sider = ({
     })
     return () => animation.cancel()
   }, [order])
-  const showMore = () => setVisibleCount((count) => Math.min(count + batchSize, ordered.length))
+  const showMore = () => {
+    const update = keyword ? setSearchCount : setHistoryCount
+    update((count) => Math.min(count + batchSize, ordered.length))
+  }
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
   const [deleteLinkedMemory, setDeleteLinkedMemory] = useState(false)

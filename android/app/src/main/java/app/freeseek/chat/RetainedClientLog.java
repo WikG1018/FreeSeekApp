@@ -65,7 +65,7 @@ final class RetainedClientLog {
         + "tools-unavailable provider-error source-failed execution-failed waiting-browser waiting-foreground criteria-unmet deliverable-missing page-unverified no-progress storage user "
         + "project script model3d project-patch-rejected project-archive-invalid project-script-error project-timeout "
         + "project-runtime-unavailable project-html-invalid project-export-failed model-invalid artifact-save-failed "
-        + "runtime-provider-unavailable runtime-provider-denied runtime-invalid-request runtime-interrupted runtime-dependency-conflict runtime-output "
+        + "runtime-offline connecting runtime-provider-unavailable runtime-provider-denied runtime-invalid-request runtime-interrupted runtime-dependency-conflict runtime-output "
         + "node python edit reading writing packages executing testing opened syntax-only "
         + "project-workspace-missing project-outdated external-denied external-failed delegate integration "
         + "replyContextTooLong replyOutputLimitInvalid backupEmptyHistory backupIncomplete backupUnrecognized backupStorageFull "

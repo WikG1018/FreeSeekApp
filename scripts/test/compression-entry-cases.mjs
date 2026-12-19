@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 
+const inlineRow = (page) => page.getByTestId('message-scroll').getByTestId('compression-inline')
+
 export const runCompressionEntryCases = async (run) => {
   await run('manual compression stays pinned while composing and settles before the next send', async (page) => {
     await page.locator('#fs-startup').waitFor({ state: 'hidden' })
@@ -70,17 +72,20 @@ export const runCompressionEntryCases = async (run) => {
       a.openContextSummary(main.id)
     })
 
-    const dialog = page.getByRole('dialog', { name: '整理并压缩上下文', exact: true })
-    await dialog.getByText(/压缩模型 · manual-history-model/).waitFor()
-    await dialog.getByText('压缩时会查询模型上限，暂按约 32,768 tokens 估算。', { exact: true }).waitFor()
-    await dialog.getByRole('button', { name: '模型设置', exact: true }).click()
+    const row = inlineRow(page)
+    await row.getByText('整理并压缩上下文', { exact: true }).waitFor()
+    await row.locator('summary').click()
+    await row.getByText(/压缩模型 · manual-history-model/).waitFor()
+    await row.getByText('模型上限暂估为 32,768 tokens，开始压缩时会再核对。', { exact: true }).waitFor()
+    await row.getByRole('button', { name: '模型设置', exact: true }).click()
     await page.getByText('上下文上限', { exact: true }).waitFor()
     await page.getByRole('dialog').getByRole('button', { name: '返回', exact: true }).click()
     await page.waitForFunction(() => !window.__audit.settingsDialog.useSettingsDialog.getState().open)
     await page.evaluate(() => window.__audit.openContextSummary('manual-stop-main'))
-    await dialog.getByRole('button', { name: '开始压缩', exact: true }).click()
+    await row.getByRole('button', { name: '开始压缩', exact: true }).click()
     await page.waitForFunction(() => window.__compressionWait?.waiting)
-    await dialog.getByText('按 500,000 tokens 的上下文上限规划。', { exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().manualCompression['manual-stop-main'].model.windowTokens), 500000)
+    await row.getByRole('progressbar').waitFor()
     assert.deepEqual(await page.evaluate(() => window.__compressionWait.catalog), {
       url: 'https://manual-history-model.example/v1/models', body: undefined,
     })
@@ -89,27 +94,25 @@ export const runCompressionEntryCases = async (run) => {
     if (screenshotDir) {
       await page.screenshot({ path: resolve(screenshotDir, 'compression-running-panel-zh.png') })
     }
-    await dialog.getByRole('button', { name: '返回聊天', exact: true }).click()
-    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('dialog').count(), 0)
     const composer = page.getByTestId('chat-composer')
     const editor = composer.locator('textarea')
     const dock = composer.getByTestId('compression-send-dock')
     const controls = page.getByRole('dialog', { name: '压缩与待发送详情', exact: true })
-    const stop = controls.getByRole('button', { name: '停止压缩', exact: true })
+    const stop = row.getByRole('button', { name: '停止压缩', exact: true })
     const send = composer.getByRole('button', { name: '发送', exact: true })
-    await dock.getByRole('button', { name: /压缩历史/ }).waitFor()
+    assert.equal(await dock.count(), 0)
+    await stop.waitFor()
     assert.equal(await composer.getByRole('button', { name: '停止回复', exact: true }).count(), 0)
     await editor.fill('FIRST_AFTER_STOP')
     assert.ok(await composer.getByRole('button', { name: '加入待发送', exact: true }).isEnabled())
     const picker = composer.getByTestId('composer-model')
     await picker.click()
     await page.getByRole('option', { name: /next-reply-model/ }).click()
-    await page.evaluate(() => window.__audit.openContextSummary('manual-stop-main'))
-    await dialog.getByText(/压缩模型 · manual-history-model/).waitFor()
-    assert.equal(await dialog.getByText(/压缩模型 · next-reply-model/).count(), 0)
-    await dialog.getByRole('button', { name: '返回聊天', exact: true }).click()
-    await dialog.waitFor({ state: 'hidden' })
-    await dock.getByRole('button', { name: /压缩历史/ }).click()
+    const model = await page.evaluate(() =>
+      window.__audit.store.useChatStore.getState().manualCompression['manual-stop-main'].model.name)
+    assert.match(model, /manual-history-model/)
+    assert.doesNotMatch(model, /next-reply-model/)
     const bounds = await stop.boundingBox()
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320)
     if (screenshotDir) {
@@ -125,10 +128,9 @@ export const runCompressionEntryCases = async (run) => {
     })
     await page.evaluate(() => window.__audit.store.selectSession('manual-stop-main'))
     assert.equal(await editor.inputValue(), 'FIRST_AFTER_STOP')
-    await dock.getByRole('button', { name: /压缩历史/ }).click()
     await stop.click()
     await page.waitForFunction(() => window.__compressionWait.aborted)
-    await composer.getByText('正在停止压缩…', { exact: true }).waitFor()
+    await row.getByText('正在停止压缩…', { exact: true }).waitFor()
     assert.ok(await stop.isDisabled())
     assert.ok(await send.isDisabled())
     const held = await page.evaluate(async () => {
@@ -148,13 +150,15 @@ export const runCompressionEntryCases = async (run) => {
       sent: false, edited: false, selected: 'wait-a0', checkpoint: true, charges: 1,
     })
     await page.evaluate(() => window.__compressionWait.release())
-    await dock.getByRole('button', { name: /压缩暂停/ }).waitFor()
+    await row.getByText('已停止压缩', { exact: true }).waitFor()
     await page.evaluate(() => window.__audit.openContextSummary('manual-stop-main'))
-    await dialog.getByText(/已停止压缩。已保存的内容仍可使用。/).waitFor()
-    await dialog.getByText(/已保存进度 · 已处理/).waitFor()
-    await dialog.getByText('按 16,384 tokens 的上下文上限规划。', { exact: true }).waitFor()
-    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
-    await dialog.waitFor({ state: 'hidden' })
+    await row.getByText('已停止压缩', { exact: true }).waitFor()
+    await controls.waitFor({ state: 'hidden' })
+    await row.getByText(/进度已保存，已处理/).waitFor()
+    await row.locator('summary').click()
+    await row.getByText('模型最多可处理 16,384 tokens。', { exact: true }).waitFor()
+    await row.getByRole('button', { name: /已停止压缩/ }).click()
+    await row.getByText(/进度已保存/).waitFor({ state: 'hidden' })
 
     await send.click()
     await page.evaluate(() => window.__audit.waitIdle())
@@ -439,11 +443,11 @@ export const runCompressionEntryCases = async (run) => {
       calls: [{ summary: false, skipped: false, kept: true }],
       before: 4, after: 4, stillRecent: true,
     })
-    const dialog = page.getByRole('dialog', { name: '整理并压缩上下文', exact: true })
-    await dialog.getByText('当前只使用近期聊天。要压缩较早的聊天，请先恢复完整上下文。').waitFor()
-    assert.equal(await dialog.getByRole('button', { name: '继续压缩', exact: true }).count(), 0)
-    await dialog.getByRole('button', { name: '恢复完整上下文', exact: true }).click()
-    await dialog.waitFor({ state: 'hidden' })
+    const row = inlineRow(page)
+    await row.getByText('当前只使用近期聊天。要压缩较早的聊天，请先恢复完整上下文。').waitFor()
+    assert.equal(await row.getByRole('button', { name: '继续压缩', exact: true }).count(), 0)
+    await row.getByRole('button', { name: '恢复完整上下文', exact: true }).click()
+    await row.waitFor({ state: 'hidden' })
     const restored = await page.evaluate(async () => {
       const a = window.__audit
       const session = await a.db.loadSession('restore-before-compression')
@@ -516,15 +520,18 @@ export const runCompressionEntryCases = async (run) => {
     assert.deepEqual(result.account, result.calls.map(() => ({ provider: result.boundId, model: 'assistant-model' })))
     assert.equal(result.global, true)
     assert.equal(result.openedWithAssistant, true)
-    const dialog = page.getByRole('dialog', { name: '整理并压缩上下文', exact: true })
-    await dialog.getByText('摘要已保存', { exact: true }).waitFor()
+    const row = inlineRow(page)
+    await row.getByText('压缩成功', { exact: true }).waitFor()
+    await row.locator('summary').click()
+    await row.getByText(/下次压缩使用 assistant-model/).waitFor()
     await page.evaluate(() => window.__removeBoundCompressionProvider())
-    await dialog.getByText('此会话绑定的助手模型不可用。请检查该助手的模型设置。').waitFor()
-    await dialog.getByRole('button', { name: '继续聊天', exact: true }).click()
-    await dialog.waitFor({ state: 'hidden' })
+    await row.getByText('此会话绑定的助手模型不可用。请检查该助手的模型设置。').waitFor()
+    await row.getByRole('button', { name: /压缩成功/ }).click()
+    assert.ok(await page.getByTestId('chat-composer').locator('textarea').isEditable())
   })
 
   await run('compression result shows saved status and retry scope before a long summary at narrow widths', async (page) => {
+    await page.locator('#fs-startup').waitFor({ state: 'hidden' })
     await page.setViewportSize({ width: 320, height: 626 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.evaluate(async () => {
@@ -552,43 +559,155 @@ export const runCompressionEntryCases = async (run) => {
       await a.seed([f.session({ id, messages, contextSummary })])
       a.openContextSummary(id)
     })
-    const dialog = page.getByRole('dialog', { name: '整理并压缩上下文', exact: true })
-    const status = dialog.getByText('摘要已保存', { exact: true })
-    const preview = dialog.getByText(/^合成的保存摘要。/)
+    const row = inlineRow(page)
+    const status = row.getByText('部分压缩成功', { exact: true })
+    const preview = row.getByText(/^合成的保存摘要。/)
     await status.waitFor()
-    await dialog.getByText('已压缩 2 轮，4 轮仍使用原文').waitFor()
-    await dialog.getByText('模型输出达到上限 · 3 轮').waitFor()
-    await dialog.getByText('模型拒绝整理 · 1 轮').waitFor()
-    await dialog.getByText('下次重试第 3–5 轮。').waitFor()
-    assert.ok((await status.boundingBox()).y < (await preview.boundingBox()).y)
-    assert.equal(await dialog.getByRole('button', { name: '关闭', exact: true }).count(), 0)
-    const continuation = dialog.getByRole('button', { name: '继续聊天', exact: true })
-    assert.ok(await continuation.isVisible())
+    assert.doesNotMatch(await row.innerText(), /保留原文|摘要太长|模型拒绝|tokens/)
+    await row.getByText('可以直接继续聊。重试会消耗模型额度。').waitFor()
+    assert.equal(await preview.count(), 0)
+    assert.equal(await row.getByText(/tokens/).first().isVisible(), false)
+    await row.getByRole('button', { name: '重试 3 轮', exact: true }).waitFor()
+    assert.equal(await row.getByRole('button', { name: '关闭', exact: true }).count(), 0)
+    assert.equal(await row.getByRole('button', { name: '继续聊天' }).count(), 0)
+    assert.equal(await page.getByRole('dialog').count(), 0)
     const screenshotDir = process.env.FREESEEK_UX_EVIDENCE
     if (screenshotDir) {
       await page.screenshot({ path: resolve(screenshotDir, 'compression-partial-narrow-zh.png') })
     }
+    const details = row.locator('summary')
+    await details.click()
+    await row.getByText(/3 轮 · 摘要太长/).waitFor()
+    await row.getByText('1 轮 · 模型拒绝生成摘要。').waitFor()
+    await row.getByText('下次只重试第 3–5 轮。').waitFor()
+    await row.getByText('当前摘要和原文一样长或更长').waitFor()
+    await row.getByText('压缩前的 2 轮原文').waitFor()
+    await row.getByText('另保留的 4 轮原文').waitFor()
+    assert.equal(await row.getByText(/9,440|7,160/).count(), 0)
+    await details.click()
+    await row.getByRole('button', { name: '查看摘要' }).click()
+    await preview.waitFor()
+    await row.getByRole('button', { name: '编辑摘要' }).click()
+    const editor = row.getByRole('textbox')
+    await editor.fill('这是取消的修改。')
+    await page.keyboard.press('Escape')
+    await preview.waitFor()
+    await row.getByRole('button', { name: '返回', exact: true }).click()
+    await status.waitFor()
     await page.evaluate(() => {
       window.__audit.settings.setLocale('en-US')
       window.__audit.settings.setThemePreference('dark')
+      window.__audit.settings.setFontScale(1.25)
     })
-    const english = page.getByRole('dialog', { name: 'Summarize and compress context', exact: true })
-    await english.getByText('Summary saved', { exact: true }).waitFor()
-    await english.getByText('2 turns summarized, 4 still use the original text').waitFor()
-    const retry = english.getByRole('button', { name: 'Retry retained turns', exact: true })
-    const proceed = english.getByRole('button', { name: 'Continue chatting', exact: true })
+    const english = inlineRow(page)
+    await english.getByText('Partially compressed', { exact: true }).waitFor()
+    assert.doesNotMatch(await english.innerText(), /Kept 4 turns|summary exceeded|tokens/)
+    const retry = english.getByRole('button', { name: 'Retry 3 turns', exact: true })
+    const proceed = english.getByRole('button', { name: 'View summary', exact: true })
     const panel = await english.boundingBox()
     for (const action of [retry, proceed]) {
       const bounds = await action.boundingBox()
       assert.ok(bounds.x >= panel.x && bounds.x + bounds.width <= panel.x + panel.width)
       assert.ok(bounds.y >= panel.y && bounds.y + bounds.height <= panel.y + panel.height)
     }
-    await proceed.click()
+    await english.getByRole('button', { name: /Partially compressed/ }).click()
     await english.waitFor({ state: 'hidden' })
     assert.ok(await page.getByTestId('chat-composer').locator('textarea').isEditable())
-    await page.evaluate(() => window.__audit.openContextSummary('narrow-compression-result'))
-    await english.waitFor()
-    await page.keyboard.press('Escape')
-    await english.waitFor({ state: 'hidden' })
+  })
+
+  await run('compression failed retry preserves a readable summary without a second success message', async (page) => {
+    await page.locator('#fs-startup').waitFor({ state: 'hidden' })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.evaluate(async () => {
+      const a = window.__audit
+      const f = a.fixtures
+      a.settings.setApiKey('fixture')
+      const id = 'compression-retry-overview'
+      const messages = Array.from({ length: 38 }, (_, index) => [
+        f.user('q' + index, '周末骑行路线和沿途休息点。'.repeat(65)),
+        f.assistant('a' + index, '先沿河骑行，到公园后休息。'),
+      ]).flat()
+      const ranges = [{ start: 2, end: 5 }, { start: 11, end: 14 }]
+      const rounds = a.compression.contextRounds(messages)
+      const contextSummary = {
+        text: '周末沿河骑行，午后返回。', coveredRounds: 36, updatedAt: Date.now(),
+        signature: a.compression.summarySignature(rounds, 36, ranges),
+        retainedRanges: ranges,
+        retainedReasons: ranges.map(r => ({ ...r, reason: 'output-limit' })),
+        historyEstimate: { before: 19650, after: 19200 },
+      }
+      await a.seed([f.session({ id, title: '周末骑行路线', messages, contextSummary })])
+      const original = window.fetch
+      window.__attempts = 0
+      window.fetch = async (url, init) => {
+        if (!String(url).endsWith('/messages')) return original(url, init)
+        window.__attempts++
+        return Response.json({ error: { type: 'authentication_error', message: 'Invalid key' } }, { status: 401 })
+      }
+      a.openContextSummary(id)
+    })
+    const row = inlineRow(page)
+    const capture = async (file) => {
+      if (process.env.FREESEEK_UX_EVIDENCE) {
+        await page.screenshot({ path: resolve(process.env.FREESEEK_UX_EVIDENCE, file + '.png') })
+      }
+    }
+    await row.getByText('部分压缩成功', { exact: true }).waitFor()
+    await capture('compression-result-zh')
+    const details = row.locator('summary')
+    await details.click()
+    await row.getByText('下次只重试第 3–5 轮。').waitFor()
+    // A last-operation estimate must not stand in for cumulative savings.
+    const expected = await page.evaluate(() => {
+      const { compression: c, store } = window.__audit
+      const session = store.useChatStore.getState().sessionCache['compression-retry-overview']
+      const rounds = c.contextRounds(session.messages)
+      const active = c.estimateContextHistory(rounds, session.contextSummary)
+      const full = c.estimateContextHistory(rounds)
+      const summary = c.estimatedTokens(c.contextSummaryNote(session.contextSummary))
+      const recent = c.estimateContextHistory(rounds.slice(36)).tokens
+      const original = full.tokens - active.retainedTokens - recent
+      return {
+        savings: (full.tokens - active.tokens).toLocaleString(),
+        values: [original, summary, active.retainedTokens, recent, active.tokens].map(n => n.toLocaleString()),
+      }
+    })
+    await row.getByText('累计节省约 ' + expected.savings + ' tokens').waitFor()
+    assert.deepEqual(await row.locator('dl dd').allTextContents(), expected.values)
+    assert.equal(await row.getByText(/19,650|19,200/).count(), 0)
+    await capture('compression-details-zh')
+    await details.click()
+    await row.getByRole('button', { name: '查看摘要' }).click()
+    await row.getByText('周末沿河骑行，午后返回。').waitFor()
+    await row.getByRole('button', { name: '编辑摘要' }).click()
+    await row.getByRole('textbox').fill('早上九点沿河骑行，中午到公园。')
+    await row.getByRole('button', { name: '保存摘要' }).click()
+    await row.getByRole('button', { name: '编辑摘要' }).waitFor()
+    await row.getByText('早上九点沿河骑行，中午到公园。').waitFor()
+    await row.getByText('摘要已保存', { exact: true }).waitFor()
+    await row.getByRole('button', { name: '返回', exact: true }).click()
+    await row.getByText('部分压缩成功', { exact: true }).waitFor()
+    await details.click()
+    await row.getByText(/累计节省约/).waitFor()
+    const edited = await row.locator('dl dd').allTextContents()
+    assert.equal(edited[0], expected.values[0])
+    assert.notEqual(edited[1], expected.values[1])
+    assert.notEqual(edited.at(-1), expected.values.at(-1))
+    await details.click()
+    assert.equal(await page.evaluate(() => window.__attempts), 0)
+    await row.getByRole('button', { name: '重试 3 轮' }).click()
+    await row.getByText('这次压缩失败了', { exact: true }).waitFor()
+    await capture('compression-failed-zh')
+    await row.getByRole('button', { name: /这次压缩失败了/ }).click()
+    assert.equal(await row.getByText(/压缩成功|摘要已保存/).count(), 0)
+    assert.equal(await page.evaluate(() => window.__attempts), 1)
+    await row.getByText(/已保存的摘要仍然有效/).waitFor()
+    await row.getByRole('button', { name: '查看摘要' }).click()
+    await row.getByText('早上九点沿河骑行，中午到公园。').waitFor()
+    await row.getByRole('button', { name: '返回', exact: true }).click()
+    await row.getByText('这次压缩失败了', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.ok(await page.getByTestId('chat-composer').locator('textarea').isEditable())
+    assert.equal(await page.evaluate(() => window.__attempts), 1)
   })
 }

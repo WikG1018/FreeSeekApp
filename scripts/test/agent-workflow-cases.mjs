@@ -354,7 +354,156 @@ export const runAgentWorkflowCases = async (run) => {
       },
     }
   }))
-  await run('Unavailable Android provider reports the dispatch phase and a QuickJS run never certifies a failed Node check', async (page) => {
+  await run('Agent verifies saved reply attachments separately from project files without a script', async page => {
+    const result = await page.evaluate(async () => {
+      const blobs = new Map()
+      const agent = window.__audit.createTaskTools({
+        files: [], sessionId: 'proof', signal: new AbortController().signal,
+        publish: () => {}, load: async id => blobs.get(id),
+        save: async (file, blob) => { blobs.set(file.id, blob); return true },
+      })
+      const checks = []
+      for (const [tool, args, path] of [
+        ['create_document', {file_name: '说明', title: '测试', sections: [{ text: '合成说明' }]}, '说明.docx'],
+        ['create_spreadsheet', {file_name: '清单', sheets: [{name: '合计', rows: [['数量'], [1]]}]}, '清单.xlsx'],
+        ['create_markdown', {file_name: '手册', content: '合成手册'}, '手册.md'],
+      ]) {
+        const made = await agent.execute(tool, args, 5000)
+        if (made.isError) throw Error(made.text)
+        const check = () => agent.execute('inspect_project', { path }, 5000)
+        const report = JSON.parse((await check()).text)
+        const [key, blob] = [...blobs.entries()].at(-1)
+        blobs.set(key, new Blob([new Uint8Array(blob.size)]))
+        checks.push([report.attachment, report.savedBytesVerified, report.bytes === blob.size, (await check()).isError])
+        blobs.delete(key)
+        if (!(await check()).isError) throw Error('missing copy reported verified')
+      }
+      return checks
+    })
+    assert.deepEqual(result, ['说明.docx', '清单.xlsx', '手册.md'].map(path => [path, true, true, true]))
+  })
+
+  await run('Android reconnect runs an unsent Python check once and only polls a submitted check', async page => {
+    const id = 'reconnect-python'
+    await page.setViewportSize({ width: 360, height: 740 })
+    await configure(page, id, 'task')
+    await page.locator('#fs-startup').waitFor({ state: 'hidden' })
+    const archive = zipSync({ 'result.json': strToU8(JSON.stringify({ exitCode: 0, output: 'ok', assertions: 1 })) })
+    await page.evaluate(({ id, path }) => {
+      const a = window.__audit, original = window.fetch
+      const flow = window.__runtimeTest
+      flow.path = path
+      window.fetch = async (url, init) => {
+        if (!new URL(url, location.href).pathname.endsWith('/anthropic/v1/messages')) return original(url, init)
+        flow.round++
+        if (flow.round === 1) return window.__workflowTools([['apply_project_patch', {
+          patch: '*** Begin Patch\n*** Add File: check_files.py\n+print(42)\n*** End Patch'
+        }]], 'write')
+        if (flow.round === 2) return window.__workflowTools([['update_task_plan', {
+          steps: [{ label: '核对文件', status: 'done' }],
+        }]], 'plan')
+        if (flow.round === 3) return window.__workflowTools([['run_project_script', { path: 'check_files.py' }]], 'check')
+        return a.response('已核对文件。')
+      }
+      a.drafts.setDraftText(id, '运行 check_files.py 核对文件')
+      a.store.sendMessage(id)
+    }, { id, path: 'data:application/zip;base64,' + Buffer.from(archive).toString('base64') })
+    const snapshot = () => page.evaluate(async id => {
+      const a = window.__audit
+      await a.waitIdle()
+      const task = (await a.db.loadSession(id)).messages.at(-1).task
+      const { round, jobs, submits, chunks, releases } = window.__runtimeTest
+      return { round, jobs, submits, chunks, releases, reason: task.run.reason, status: task.run.status,
+        submitted: !!task.pendingRuntime?.submitted, id: task.pendingRuntime?.id, last: task.steps.at(-1).detail }
+    }, id)
+    const reconnect = page.getByRole('button', { name: '重连并继续', exact: true })
+    await reconnect.waitFor()
+    const before = await snapshot()
+    assert.equal(before.reason, 'runtime-offline')
+    assert.equal(before.submitted, false)
+    assert.equal(before.round, 3)
+    assert.equal(before.submits, 0)
+    assert.equal(before.last, 'runtime-provider-unavailable')
+    assert.ok(before.id)
+    assert.equal(await page.getByTestId('agent-action-error').count(), 0)
+    await page.getByText('待继续 · check_files.py', { exact: true }).waitFor()
+    await page.getByTestId('agent-progress-dock').getByText('计划待核实').waitFor()
+    if (process.env.FREESEEK_TASK_PREVIEWS) {
+      await page.waitForTimeout(380)
+      await page.screenshot({ path: 'tmp/regression/runtime-offline.png', animations: 'disabled' })
+    }
+    await page.setViewportSize({ width: 320, height: 670 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.evaluate(() => {
+      window.__audit.settings.setLocale('en-US')
+      window.__audit.settings.setFontScale(1.25)
+    })
+    const resume = page.getByRole('button', { name: 'Reconnect', exact: true })
+    await resume.waitFor()
+    assert.ok(await resume.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1))
+    await resume.click({ trial: true })
+    if (process.env.FREESEEK_TASK_PREVIEWS) {
+      await page.screenshot({ path: 'tmp/regression/runtime-offline-en.png', animations: 'disabled' })
+    }
+    await page.evaluate(() => {
+      window.__audit.settings.setLocale('zh-CN')
+      window.__audit.settings.setFontScale(1)
+    })
+    await page.setViewportSize({ width: 360, height: 740 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.getByRole('button', { name: '检查环境', exact: true }).click()
+    const test = page.getByRole('button', {name: '测试连接', exact: true})
+    await test.click()
+    if (process.env.FREESEEK_TASK_PREVIEWS) {
+      await page.getByRole('button', {name: '打开应用信息', exact: true}).waitFor()
+      await page.waitForTimeout(380)
+      await page.screenshot({ path: 'tmp/regression/runtime-check.png', animations: 'disabled' })
+    }
+    await page.getByRole('button', { name: '打开应用信息', exact: true }).click()
+    await test.click()
+    await page.getByText('连接正常', {exact: true}).waitFor()
+    await page.getByRole('button', { name: '返回', exact: true }).click()
+    await reconnect.click()
+    await page.waitForFunction(() => window.__runtimeTest.jobs.length === 3)
+    await reconnect.waitFor()
+    const after = await snapshot()
+    assert.equal(after.round, 3)
+    assert.equal(after.id, before.id)
+    assert.equal(after.submits, 1)
+    assert.equal(after.releases, 0)
+    assert.equal(after.submitted, true)
+    await reconnect.click()
+    await page.getByText('已核对文件。', { exact: true }).waitFor()
+    const done = await snapshot()
+    assert.deepEqual(done.jobs, Array(4).fill(before.id))
+    assert.equal(done.status, 'completed')
+    assert.equal(done.id, undefined)
+    assert.deepEqual([done.round, done.submits, done.chunks, done.releases], [4, 1, 1, 1])
+  }, context => context.addInitScript(() => {
+    const flow = window.__runtimeTest = { jobs: [], round: 0, chunks: 0, submits: 0, releases: 0, ready: false }
+    window.CapacitorCustomPlatform = { name: 'android' }
+    window.Capacitor = {
+      convertFileSrc: path => path,
+      PluginHeaders: [{ name: 'DeviceRuntime', methods: ['status', 'job', 'chunk', 'submit', 'release', 'checkConnection',
+        'openRuntimeSettings'].map(name => ({ name, rtype: 'promise' })) }],
+      nativePromise: async (plugin, method, opts) => {
+        if (plugin !== 'DeviceRuntime') return {}
+        if (method === 'status') return { compatible: true, installed: true, availableBytes: 2 ** 30 }
+        if (method === 'openRuntimeSettings') { flow.ready = true; return {} }
+        if (method === 'checkConnection') return { connected: flow.ready }
+        if (method === 'chunk') { flow.chunks++; return {} }
+        if (method === 'submit') { flow.submits++; return { state: 'starting' } }
+        if (method === 'release') { flow.releases++; return {} }
+        if (method === 'job') {
+          flow.jobs.push(opts.id)
+          if (flow.jobs.length === 1 || flow.jobs.length === 3) throw Error('runtime-provider-unavailable')
+          if (flow.jobs.length === 2) return { state: 'new' }
+          return { state: 'done', path: flow.path }
+        }
+      },
+    }
+  }))
+  await run('Rejected Android request reports the dispatch phase and a QuickJS run never certifies a failed Node check', async (page) => {
     const id = 'failed-node-check'
     await configure(page, id, 'task')
     const state = await page.evaluate(async id => {
@@ -376,10 +525,10 @@ export const runAgentWorkflowCases = async (run) => {
     assert.deepEqual(state.calls, ['job'])
     assert.equal(state.status, 'partial')
     assert.equal(state.reason, 'execution-failed')
-    assert.equal(state.steps[1].detail, 'runtime-provider-unavailable')
+    assert.equal(state.steps[1].detail, 'runtime-invalid-request')
     assert.equal(state.steps[2].status, 'done')
     await page.getByTestId('agent-trace-toggle').click()
-    await page.getByText('手机暂时无法连接已安装的开发环境。', { exact: true }).waitFor()
+    await page.getByText('开发环境未接受本次任务请求。', { exact: true }).waitFor()
   }, context => context.addInitScript(() => {
     window.CapacitorCustomPlatform = { name: 'android' }
     window.__jobOps = []
@@ -389,7 +538,7 @@ export const runAgentWorkflowCases = async (run) => {
         if (_plugin !== 'DeviceRuntime') return {}
         if (method === 'status') return { compatible: true, installed: true }
         window.__jobOps.push(method)
-        throw Error('runtime-provider-unavailable')
+        throw Error('runtime-invalid-request')
       },
     }
   }))
@@ -716,7 +865,9 @@ export const runAgentWorkflowCases = async (run) => {
       assert.equal(await progress.getAttribute('aria-valuenow'), '100')
       await section.getByRole('button', { name: '继续安装', exact: true }).click()
       await section.getByText('已安装', { exact: true }).waitFor()
-      await section.getByText('现在可以在 Agent 任务中运行 Python 和 Node.js。', { exact: true }).waitFor()
+      await section.getByRole('button', { name: '测试连接', exact: true }).waitFor()
+      assert.equal(await section.getByText('连接正常', { exact: true }).count(), 0,
+        'Installation alone does not establish that the runtime responded')
       assert.deepEqual(await page.evaluate(() => window.__runtimeInstallActions), ['download', 'install', 'install'])
     },
     async (context) => {

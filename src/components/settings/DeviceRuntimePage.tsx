@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
+  checkRuntimeConnection,
   downloadRuntime,
   installRuntime,
+  openRuntimeSettings,
   runtimeInfo,
   runtimeInstallError,
   type RuntimeInfo,
@@ -102,6 +104,23 @@ export const DeviceRuntimePage = () => {
   const [busy, setBusy] = useState(false)
   const [pendingDownload, setPendingDownload] = useState<number>()
   const [error, setError] = useState<TranslationKey>()
+  const [probe, setProbe] = useState<'connecting' | 'ready' | 'failed' | 'settings-error'>()
+  useEffect(() => {
+    if (!info?.installed) {
+      setProbe(undefined)
+    }
+  }, [info?.installed])
+  const testConnection = async () => {
+    if (!info?.installed || probe === 'connecting') {
+      return
+    }
+    setProbe('connecting')
+    try {
+      setProbe((await checkRuntimeConnection()) ? 'ready' : 'failed')
+    } catch {
+      setProbe('failed')
+    }
+  }
   const install = useCallback(async () => {
     if (
       !info?.downloadAvailable ||
@@ -200,7 +219,11 @@ export const DeviceRuntimePage = () => {
     action = 'agentRuntimeDownloadRetry'
   }
   const issue = info?.installed
-    ? undefined
+    ? probe === 'failed'
+      ? 'agentRuntimeTestFailed'
+      : probe === 'settings-error'
+        ? 'agentRuntimeSettingsError'
+        : undefined
     : (error ??
       (info?.downloadState === 'failed'
         ? runtimeInstallError({ code: info.downloadFailure })
@@ -211,7 +234,13 @@ export const DeviceRuntimePage = () => {
   if (issue) {
     hint = t(issue)
   } else if (info?.installed) {
-    hint = t('agentRuntimeTip')
+    hint = t(
+      probe === 'ready'
+        ? 'agentRuntimeTestOk'
+        : probe === 'connecting'
+          ? 'agentRuntimeConnecting'
+          : 'agentRuntimeTip'
+    )
   } else if (downloadComplete && !busy) {
     hint = t('agentRuntimeContinueTip')
   } else if (downloading && pending) {
@@ -253,24 +282,62 @@ export const DeviceRuntimePage = () => {
             </small>
           </div>
         )}
-        <div className={styles.runtimeInstall}>
-          <div>
-            {t('agentRuntimeFree')}
-            <small>{bytes(info?.availableBytes)}</small>
+        {info?.installed ? (
+          <div className={styles.assistDisclosure}>
+            <strong className={issue ? styles.error : undefined}>
+              {t(
+                issue
+                  ? 'agentRuntimeNoResponse'
+                  : probe === 'ready'
+                    ? 'agentRuntimeConnected'
+                    : 'agentRuntimeInvestigate'
+              )}
+            </strong>
+            <p className={styles.hint} role={issue ? 'alert' : 'status'}>
+              {hint}
+            </p>
+            <div className={styles.actions}>
+              {probe === 'failed' && (
+                <Button
+                  size="s"
+                  variant="outlined"
+                  onClick={() => void openRuntimeSettings().catch(() => setProbe('settings-error'))}
+                >
+                  {t('agentRuntimeAppInfo')}
+                </Button>
+              )}
+              <Button
+                size="s"
+                disabled={probe === 'connecting'}
+                onClick={() => void testConnection()}
+              >
+                {t('agentRuntimeTest')}
+              </Button>
+            </div>
           </div>
-          {info?.downloadAvailable && !info.installed && (
-            <Button size="s" disabled={busy || pending} onClick={() => void install()}>
-              {t(action)}
-            </Button>
-          )}
-        </div>
+        ) : (
+          <div className={styles.runtimeInstall}>
+            <div>
+              {t('agentRuntimeFree')}
+              <small>{bytes(info?.availableBytes)}</small>
+            </div>
+            {info?.downloadAvailable && !info.installed && (
+              <Button size="s" disabled={busy || pending} onClick={() => void install()}>
+                {t(action)}
+              </Button>
+            )}
+          </div>
+        )}
       </Section>
-      {hint && (
-        <p className={styles.hint} role={issue ? 'alert' : undefined}>
+      {!info?.installed && hint && (
+        <p className={styles.hint} role={issue ? 'alert' : 'status'}>
           {hint}
         </p>
       )}
       <Section title={t('agentRuntimeInfo')}>
+        {info?.installed && (
+          <Row label={t('agentRuntimeFree')} value={bytes(info.availableBytes)} />
+        )}
         <Row
           label={t('agentRuntimeCompatibility')}
           value={

@@ -7,7 +7,9 @@
 - [Chats, search, and context](#chats-search-and-context)
 - [Voice and character voices](#voice-and-character-voices)
 - [Personas, memory, and Agent](#personas-memory-and-agent)
+- [Android phone assistance](#android-phone-assistance)
 - [Backup, import, and restore](#backup-import-and-restore)
+- [Device sync](#device-sync)
 - [Usage and preferences](#usage-and-preferences)
 - [Where your data goes](#where-your-data-goes)
 - [Troubleshooting and diagnostics](#troubleshooting-and-diagnostics)
@@ -25,7 +27,11 @@ Compare the installer hash against the release's `SHA256SUMS` file. In PowerShel
 
 On Android, choose **Settings → About FreeSeek → Share installer**, then choose an app from the system share sheet. If FreeSeek says the installation uses multiple files, download the complete APK from the release page and share that file.
 
-On first launch, read the notice and choose to set up chat or import your history. Installed apps can prepare downloads when an update is available. Open the version button in the sidebar to read the notes and confirm installation. **Settings → About FreeSeek → Check for updates** also checks manually. When the web update is ready, finish any reply in progress and send or remove draft attachments before choosing **Reload to update**. Text drafts are kept. In browsers that support offline access, you can reopen the fully loaded app offline and read local chats.
+On first launch, read the notice and choose to set up chat or import your history. When upgrading on Android, keep the app open while the [database upgrade](#android-upgrades-and-recovery) runs.
+
+Installed apps can prepare downloads when an update is available. Open the version button in the sidebar to read the notes and confirm installation. **Settings → About FreeSeek → Check for updates** also checks manually.
+
+When the web update is ready, finish any reply in progress and send or remove draft attachments before choosing **Reload to update**. Text drafts are kept. In browsers that support offline access, you can reopen the fully loaded app offline and read local chats.
 
 ## Connect a model
 
@@ -49,6 +55,8 @@ Web endpoints need to accept cross-origin requests from the FreeSeek website. Us
 ## Chats, search, and context
 
 - Tap the conversation title to go to the top. Press and hold it to open the chat assistant. Editing a prompt or regenerating an answer creates versions you can switch between.
+- When a long draft no longer fits, tap the expand icon at the top right of the composer. Tap the icon to the left of Send to collapse it.
+- If a connection drops, check where the reply stopped. Send “continue” to resume with the previous question and the partial reply in context. Regenerating sends a new request and may incur another charge.
 - Press and hold a message and choose **Select text**. Pressing the space beside a line starts at a nearby word. Drag either handle to adjust the selection, or hold it at a screen edge to select more. You can scroll away, come back and copy the selected text.
 - Press and hold a message and choose **Share conversation**. Check the questions and replies you want to send. Choose **Share text** or **Create long image**. After previewing the image, you can share it or save it to your gallery on Android. [Message selection example](../screenshots/current/en-US/android-share-conversation.png)
 - Sidebar search matches titles and text in the visible conversation branch. Expand a chat to see more results and choose a match to jump to it. Reopening the sidebar restores the query and page. Switching reply versions refreshes the results. Scroll to load adjacent older or newer messages. Tap **Latest** to return to the newest messages.
@@ -59,17 +67,19 @@ Web endpoints need to accept cross-origin requests from the FreeSeek website. Us
 
 The ring above the composer estimates how much of the model window the current request may use, including historical context and space reserved for the reply. DeepSeek lists a 1M-token window for Flash and V4 Pro. A custom model uses its configured or known limit. Conversation usage totals sum requests over time. [DeepSeek context limits](https://api-docs.deepseek.com/quick_start/pricing/)
 
-Use **Organize and compress context** from the conversation menu or enable automatic compression under Chat preferences. Compression summarizes earlier turns and keeps the pending message and attachments for the request that comes next. The recent turns and full original history remain available locally. The selected model creates the summary and may charge for it. If a segment is refused, usable completed summaries are retained. The option to continue with recent chat can send the current message in the same conversation. Restore full context later from the conversation's compression menu.
+Choose **Summarize and compress context** in the conversation menu or turn on **Automatically compress context** in Chat preferences. Expand the summary in the chat to see progress and results. Compression summarizes earlier turns and keeps the pending message and attachments for the request that comes next. The recent turns and full original history remain available locally. The selected model creates the summary and may charge for it. If a segment is refused, usable completed summaries are retained. The option to continue with recent chat can send the current message in the same conversation. Restore full context later from the conversation's compression menu.
 
 If the official Flash service reports its 32K limit for one message, FreeSeek reads the input in parts and answers using the conversation history. It extracts PDF text locally and includes page images for charts and scans. Press Send once. Reading parts uses your model allowance. The original message and attachment stay in the chat.
 
 ## Voice and character voices
 
-- **Voice input** uses the mic in the composer. Review the transcribed draft before sending. Voice input and single-voice read-aloud use the official DeepSeek speech service and need its API key.
-- **Single-voice reading** uses the speaker button beside a reply. Choose a read-aloud voice in Chat preferences.
-- **Character voices** can give narration and characters different voices. In **Chat preferences → Read-aloud mode**, choose **Character voices** and open the **Speech service** connection.
+- **Voice input** uses the microphone in the composer and requires a DeepSeek API key. Review the transcribed draft before sending. Switching playback services leaves voice input unchanged.
+- **Single voice** reads replies with DeepSeek or Google Gemini. Open **Settings → Chat preferences → Read-aloud mode**, choose **Single voice**, then select a **Read-aloud service**. Tap the speaker beside a reply to listen.
+- **Character voices** gives narration and each character a voice. Select **Character voices** under **Read-aloud mode**, then open **Speech service** to choose Xiaomi MiMo or Google Gemini.
 
-Use an existing Xiaomi MiMo connection or configure one separately. Choose **Pay-as-you-go API** for keys created from the guide's API link, or **Token Plan subscription** for keys from the plan page. Official MiMo can use the displayed defaults for preset and described voice models. Preview the narration and lead voices, then save. [MiMo speech synthesis](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/audio/speech-synthesis-v2.5)
+**Google Gemini.** For one voice, open **Gemini read-aloud**. For characters, select **Google Gemini** under **Speech service → Connection method**. Choose a saved Google connection or enter a Google AI Studio key. Pick a speech model and voice, preview it, then save. Both modes share the Gemini key and model. Previews and playback send text and delivery instructions to Google and may use your quota.
+
+**Xiaomi MiMo.** Use an existing connection or set one up separately. Choose **Pay-as-you-go API** for keys created from the guide's API link and for narration or other non-coding use. **Token Plan subscription** is for coding tools. Preview the narrator and lead voices, then save. [MiMo speech synthesis](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/audio/speech-synthesis-v2.5)
 
 Open the character button at the top of a chat to audition voices and edit roles, aliases, descriptions, and role importance. Stories can have multiple leads. Manually assigned voices take priority. Use the live reading control to listen while a reply is being generated, or pause, resume, and stop playback in place. Regenerating a reply also changes the version used for voice playback.
 
@@ -81,7 +91,7 @@ Automatic memory starts off. Turn it on under **Memory & Agents** (or **Memory**
 
 For example, “From now on, use tables for my weekly reports” saves a preference on your device. When you express a similar preference across several messages in the same chat, FreeSeek can ask the model to organize it. **Automatic memory usage** counts those model requests. You can also see preferences saved directly in **Manage memory**.
 
-Agent is experimental on Android and the web. Turn on the option to choose a mode for new chats in **Memory & Agents**, then choose **Agent** when starting a conversation.
+Agent starts off. In the Android app or a mobile browser, open **Settings → Memory & Agents** and turn on **Enable Agent mode choice**. Select **Agent** when starting a chat. Windows and desktop browsers do not offer new Agent tasks.
 
 | Mode | How it works |
 | --- | --- |
@@ -93,13 +103,42 @@ Open the plan above the composer to see its steps. File reads and tool activity 
 
 Configure network, file, calculation, and project tools in Agent settings. Tool calling depends on the model. Browser restrictions affect web tools and background work. Windows can open Agent history and artifacts restored from backups. Use **Chat preferences → Background and notifications** on Android to enable completion notices. Background work depends on system policy and notification permissions.
 
+**Run code on Android.** Check compatibility and available space under **Settings → Memory & Agents → Tool settings → On-device development environment**. Select **Install** if you need Python or Node.js. Confirm installation in Android when the download finishes. Ordinary chats work without this download.
+
+If a task cannot connect, select **Check setup → Test connection**. This checks startup without running your script. Return to the task and choose **Reconnect** after a successful test. If the test fails, use **Open app info** to check startup restrictions. Review existing outputs before repeating a script that changes files.
+
+## Android phone assistance
+
+For example, ask “Search Bookshop for science fiction and find volume 15.” Use the exact app name shown on your phone and include the search words.
+
+1. Go to **Settings → Memory & Agents → Tool settings → Phone actions**. Basic phone actions can open maps, set alarms, or draft texts. Searching and scrolling inside another app requires separate permission for **In-app assistance**.
+2. Read the disclosure, enable the FreeSeek accessibility service in Android settings, and return to FreeSeek. Allow notifications to see progress and stop a task from the notification shade.
+3. By default, you confirm once per chat. Review any updated permission notice after upgrading. **Skip confirmation in all chats** affects existing and new chats. Turn it off to return to per-chat approval. Use **Revoke chat approvals** to clear existing approvals when available.
+4. FreeSeek tries to skip clearly identified launch ads. It pauses for permissions, sign-in, or payment and waits up to two minutes for you to act. Each cross-app operation has a three-minute limit including waits. It checks the page again before continuing. Switch apps, lock your phone, or tap **Stop** to end the operation.
+
+**Check what is visible first.** On Android 14 or later with a vision model, FreeSeek sends screenshots of the target app window to your selected model. They can contain personal information and use your quota. Other configurations use local screen controls. Leave in-app assistance off to avoid sending screenshots.
+
 ## Backup, import, and restore
 
+| What you need | Which option to use |
+| --- | --- |
+| Find missing chats or attachments on this Android phone | Check **On-device chat backup** first. Keep the app installed and its data intact. |
+| Move to another phone, reinstall, or keep a separate copy | Export a ZIP outside the app and check it first. |
+| Switch between a phone and a computer | Set up [device sync](#device-sync) on both. |
+
+### Android upgrades and recovery
+
+When moving from older storage, Android upgrades the chat database on your phone. Keep the app open. If interrupted, FreeSeek checks progress and resumes the next time it opens. If storage is low, free space elsewhere and reopen the app. If FreeSeek cannot verify that your chats are safe, choose **Retry** and keep the app data intact.
+
+FreeSeek also keeps a separate on-device backup of chats and available originals. It checks for missing conversations at startup. For a manual check, open **Settings → Data management → On-device chat backup**.
+
+- Choose **Recover chats and attachments** if chats are missing or attachments will not open. Recovery adds available missing items and keeps your current chats.
+- Choose **View missing attachments** to review the list. With more than 10 entries, search by filename or conversation title. Older imports may contain filenames alone. **Check backup** adds originals still available on the phone. Look on the original device or in the source ZIP for the rest.
+- Export a ZIP before uninstalling or clearing app data. Both actions remove the local backup too. Deleting a conversation removes its backup but keeps attachments shared with other chats.
+
+### Export and import ZIP files
+
 For a single conversation, open its sidebar menu and choose **Back up this chat**. The ZIP contains that chat and its associated files. Restore it on a version of FreeSeek that supports single-chat backups. If the same conversation exists, you can choose which copy to keep.
-
-**Android on-device recovery.** After an upgrade, FreeSeek automatically copies existing chat text, branches and available original attachments into its private app storage. The copy is updated as you use the app. Open **Settings → Data management → On-device recovery copy** to see protected counts and storage use. If your chat list unexpectedly becomes empty, choose **Restore from the on-device copy**. Recovery adds missing chats and originals and keeps existing chat text.
-
-Deleting a chat removes its recovery copy. Originals shared with other chats are retained. If you skip recovery, you can still choose **Data management → Delete all chats** and confirm to erase the remaining copy. Clearing all app data or uninstalling also removes the on-device copy. Export a ZIP outside the app before reinstalling or changing devices.
 
 1. **Back up.** Open **Settings → Data management → Export all chats**. Save the ZIP and keep the original file. FreeSeek backups can preserve reply branches, pinned chats, available attachments and artifacts, usage, and personas. Partial backups identify skipped chats and missing originals.
 2. **Move from DeepSeek.** Export chats in the DeepSeek app's data management settings. Select that ZIP from **Import chat history** in FreeSeek. Reading imported history requires no model key.
@@ -110,18 +149,41 @@ Choose **Hide** during import to collapse the panel. Select **View progress** ab
 
 Supported ZIP64 archives can contain large backups. Individual decoded sessions have a 256 MiB read limit and are also subject to complexity and available space. Keep the app in the foreground while importing a large ZIP. A missing original can be supplied again from your device. Set up API keys and endpoints separately on the new device.
 
+## Device sync
+
+Open **Settings → Data management → Device sync**. Both methods start off. Before the first sync, consider exporting a ZIP on each device.
+
+Sync includes chats, branches, saved attachments and outputs, character voices, and voice samples. API keys, project folders, and general settings stay local. If both devices edited a chat, both versions are kept. Deleting a chat on one device leaves the other copy in place.
+
+### Devices on different networks
+
+1. Open **My cloud drive** and turn on **Enable cloud sync**. Pick Nutstore or **Custom WebDAV**. For WebDAV, enter the full HTTPS endpoint from your provider. For a home NAS, make sure the endpoint is reachable from your current network. Login pages, remote management links, and file sharing URLs do not work as WebDAV endpoints.
+2. Enter the drive account and access password. For Nutstore, create an app password in its third-party app settings. Choose a separate sync password of at least 10 characters. Keep it safe. Without it, you cannot decrypt the cloud copy.
+3. Choose **Sync now** and confirm the sync password if creating the encrypted copy. On the other device, use the same endpoint, account, and sync password. Choose **Sync now**, then check the chats and last sync time.
+4. On Android and Windows, enable **Automatic sync** and complete one manual sync. FreeSeek saves the settings and tries to sync when you open the app, return to it, or finish a reply. It retries after a disconnection. **Forget saved settings** clears the local configuration and leaves both the cloud copy and local chats intact.
+
+Browsers support manual sync with WebDAV drives that allow cross-origin requests. Enter your passwords again when you return to the page.
+
+### Devices on the same network
+
+On Android or Windows, open **Local network sync** and turn on **Enable local network sync** on both devices. Choose **Start sync** on one and **Join sync** on the other. Scan or paste the one-time pairing code within two minutes. Compare the digits and confirm **Numbers match** on each device only if they agree.
+
+For a single transfer, leave trust unchecked. If both devices choose **Trust this device for automatic sync**, they can sync when both apps are open on the same network. Choose **Remove trust** under **Trusted devices** to stop automatic pairing and keep existing chats.
+
 ## Usage and preferences
 
-- **Usage & cost** shows model and chat totals, estimated prices, and cache hit rates where the service reports cache data. Open an individual reply's usage label for a breakdown. Custom pricing applies to estimates. Check the provider's invoice for actual charges.
+- **Usage & cost** shows totals by date, chat, and model. Expand the time and usage under a reply to see generation speed, reported cache hits, and estimated cost. Regenerated versions have separate totals. Updating prices recalculates estimates. Your provider handles billing.
 - **Screen time** shows local usage and conversation rankings.
 - **Chat preferences** controls the startup page, the chat composer's Enter behavior, automatic compression, model controls, and usage labels.
-- **Appearance & language**. Use **Theme style** to choose Classic Blue, Morning Clay, Dusk Terracotta, or Firefly Moss. **Font family** uses your system font by default and also offers MiSans. This page also has text size and interface language settings. [Theme selection example](../screenshots/current/en-US/android-appearance.png)
+- **Appearance & language** offers Classic Blue, Morning Clay, Dusk Terracotta, and Firefly Moss. Choose the system font or MiSans and switch **App icon** between **Whales** and **Classic**. Android launchers may update later. You may need to pin Windows shortcuts again. [Theme selection example](../screenshots/current/en-US/android-appearance.png)
 
 ## Where your data goes
 
 Chats, attachments, and app settings are stored on the current device or in the selected site's browser storage. A chat request and inputs go to the model provider you choose. Search, web access, and speech send the related inputs to the corresponding service. Memory can send relevant entries when enabled. App update checks contact GitHub or configured download mirrors.
 
-Export a ZIP before clearing app or site storage, reinstalling, changing browsers, or moving devices. A backup is stored wherever you choose to save it.
+Cloud sync sends an encrypted copy to your drive. Local network sync transfers data directly to the paired device. Android phone assistance can send screenshots to the active model as described [above](#android-phone-assistance).
+
+Export a ZIP before clearing app or site storage, reinstalling, changing browsers, or moving devices. Keep exported ZIPs private. They contain the conversations and available files you chose to export.
 
 ## Troubleshooting and diagnostics
 
@@ -130,7 +192,9 @@ Export a ZIP before clearing app or site storage, reinstalling, changing browser
 | Requests fail after entering a key | Confirm the provider balance, supported model ID, and matching endpoint for the key. Test a custom model from its configuration. For web use, check the provider's cross-origin policy. |
 | A photo or document will not send | Check the selected model's supported inputs. Reattach the original if an imported record has only its name or metadata. Consider sending a section of a large document. |
 | A long chat exceeds its context | Open the context ring details. Try compressing older turns or continuing with recent messages. Split an oversized attachment if needed. |
-| The sidebar appears empty | Use the history retry action to let FreeSeek read and repair the local index. Save any readable chats before changing app storage. |
+| The sidebar appears empty | Keep app data intact and export what you can read. On Android, follow [recovery steps](#android-upgrades-and-recovery). On the web, check the original browser, profile, and site address. |
+| The drive reports an invalid address or incompatible format | Check the WebDAV URL, remote access, and app versions. Keep the existing encrypted copy. |
+| The accessibility service is still connecting | Re-enable FreeSeek in Android accessibility settings and return to check the connection. See [phone assistance](#android-phone-assistance). |
 | Estimated cost differs from the bill | Check the model's pricing, reported cache data, and separately billed service calls. |
 
 In **Settings → About FreeSeek**, save the diagnostic bundle to a file or use the share option. Include the version, device or browser, approximate time, and steps in your [issue report](https://github.com/WikG1018/FreeSeekApp/issues). A diagnostic bundle contains device and runtime details and redacted logs. Standard bundles exclude credentials, chat and persona text, original attachments, and recordings. Review the ZIP before sharing. If startup fails, the startup screen can save basic diagnostic details.

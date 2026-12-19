@@ -90,7 +90,7 @@ const restoreDraftTexts = () => {
 }
 
 /** 文字草稿恢复到原会话；附件仍由页面内存与上传任务持有。 */
-export const useDrafts = create<{ drafts: Map<string | null, Draft> }>(() => ({
+export const useDrafts = create<{ drafts: Map<string | null, Draft>; editedId?: string | null }>(() => ({
   drafts: restoreDraftTexts(),
 }))
 const draftEdits = new Map<string | null, DraftEdit>()
@@ -128,8 +128,10 @@ export const flushDraftTexts = () => {
 }
 
 const persistedText = (draft?: Draft) => draft?.pendingEdit ? '' : (draft?.text ?? '')
-useDrafts.subscribe(({ drafts }, previous) => {
-  for (const id of new Set([...drafts.keys(), ...previous.drafts.keys()])) {
+useDrafts.subscribe(({ drafts, editedId }, previous) => {
+  // A keystroke changes one conversation. Only clearing all drafts needs a full pass.
+  // null identifies the new-chat editor, so only undefined denotes a bulk change.
+  for (const id of editedId === undefined ? previous.drafts.keys() : [editedId]) {
     const before = persistedText(previous.drafts.get(id))
     const text = persistedText(drafts.get(id))
     if (before !== text) {
@@ -160,7 +162,7 @@ const updateDraft = (sessionId: string | null, update: (draft: Draft) => Draft) 
     } else {
       drafts.delete(sessionId)
     }
-    return { drafts }
+    return { drafts, editedId: sessionId }
   })
 
 export const setDraftText = (sessionId: string | null, text: string) =>
@@ -359,7 +361,7 @@ export const clearAllDrafts = () => {
   for (const draft of useDrafts.getState().drafts.values()) {
     draft.attachments.forEach((attachment) => cancelUpload(attachment.id))
   }
-  useDrafts.setState({ drafts: new Map() })
+  useDrafts.setState({ drafts: new Map(), editedId: undefined })
   try {
     localStorage.setItem(DRAFT_CLEAR_KEY, String(draftClock()))
     draftEdits.clear()

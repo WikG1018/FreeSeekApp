@@ -1,11 +1,10 @@
-import { useMemo, type RefObject } from 'react'
+import { memo, useMemo, type RefObject } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { modelLabel, type ModelSelection } from '../../services/providers.js'
 import {
   cancelPendingEdit,
   cancelPendingSend,
   canSendPendingWithContext,
-  compressionProgressMessage,
   editPendingSend,
   latestCompressionSuggestion,
   manualCompressionFor,
@@ -18,13 +17,13 @@ import { IconChevronDownOutline14, IconClockOutline16, IconFileOutline16, IconWa
 import { useOptionPanel } from '../base/OptionPanel.js'
 import styles from './CompressionSendDock.module.css'
 
-export const CompressionSendDock = ({ sessionId, editorRef, hasDraft, busy, selection }: {
+export const CompressionSendDock = memo(function CompressionSendDock({ sessionId, editorRef, hasDraft, busy, selection }: {
   sessionId: string
   editorRef: RefObject<HTMLTextAreaElement>
   hasDraft: boolean
   busy: boolean
   selection: ModelSelection
-}) => {
+}) {
   const t = useTranslate()
   const session = useChatStore((state) => state.sessionCache[sessionId])
   const queue = useChatStore((state) => state.sendQueues.get(sessionId))
@@ -36,7 +35,8 @@ export const CompressionSendDock = ({ sessionId, editorRef, hasDraft, busy, sele
   const pause = queue?.pause
   const items = queue?.saved?.items ?? []
   const count = items.length
-  const visible = Boolean(running || suggestion || pause || count || queue?.working || queue?.error)
+  // Compression itself lives in the transcript. Only use composer space for a real queue.
+  const visible = Boolean(count || queue?.working || queue?.error || queue?.editing)
   const panel = useOptionPanel(t('compressionDockDetails'), {
     kind: 'compression', side: 'top', editorRef, disabled: !visible || importing,
     focusFirst: false,
@@ -48,17 +48,18 @@ export const CompressionSendDock = ({ sessionId, editorRef, hasDraft, busy, sele
   }
 
   const stopping = manual?.stopping || (running && pause?.detail?.key === 'compressionCancelled')
-  const collapsedTitle = stopping ? 'compressionStopping' : running ? 'compressionDockTitle'
+  const collapsedTitle = stopping ? 'compressionStopping' : running ? 'sendQueueAfterCompression'
     : suggestion ? 'compressionDockSuggested' : pause?.kind === 'compression' ? 'compressionDockPaused'
       : pause?.kind === 'restored' ? 'sendQueueWaitConfirm' : pause ? 'sendQueuePaused'
         : busy ? 'sendQueueReplying' : queue?.editing ? 'sendQueueEditing'
           : queue?.error ? 'sendQueuePaused' : 'sendQueueSaving'
   const unknownLimit = suggestion?.error?.localMessage?.params?.unknownLimit === 1
-  const title = running && !stopping ? 'compressionManualRunning' : suggestion
+  const progressTitle = progress?.details?.phase === 'merge' ? 'compressionMergeStage' : 'compressionManualRunning'
+  const title = running && !stopping ? progressTitle : suggestion
     ? unknownLimit ? 'compressionLongHistoryTitle' : 'compressionPromptTitle'
     : !running && pause?.kind === 'restored' ? 'sendQueueRestored' : collapsedTitle
   const badge = count ? t('sendQueueCount', { count }) : running && hasDraft ? t('sendQueueAfterCompression') : ''
-  const caption = progress && compressionProgressMessage(progress)
+  const rounds = progress?.details && t('compressionDockRounds', progress.details)
   const pauseDetail = !running && !suggestion && pause?.detail
   const checkpoint = session?.retainedCompressionCheckpoint ?? session?.compressionCheckpoint
   const hasSavedProgress = Boolean(checkpoint && checkpoint.offset > 0)
@@ -84,7 +85,6 @@ export const CompressionSendDock = ({ sessionId, editorRef, hasDraft, busy, sele
             </svg>
           ) : pause || suggestion ? <IconWarningOutline16 /> : <IconClockOutline16 />}
           <span className={styles.label}>{t(collapsedTitle)}</span>
-          {progress?.details && !stopping && <span className={styles.rounds}>{t('compressionDockRounds', progress.details)}</span>}
         </span>
         <span className={styles.railTrailing}>
           {badge && <span className={styles.badge} role="status">{badge}</span>}
@@ -96,10 +96,10 @@ export const CompressionSendDock = ({ sessionId, editorRef, hasDraft, busy, sele
         <div className={styles.details}>
           <div className={styles.heading}>
             <strong>{t(title)}</strong>
-            {progress?.details && !stopping && <span className={styles.rounds}>{t('compressionDockRounds', progress.details)}</span>}
+            {rounds && !stopping && <span className={styles.rounds}>{rounds}</span>}
           </div>
-          {running && !stopping && <div className={styles.meter} role="progressbar" aria-label={t('compressionManualRunning')}
-            aria-valuenow={progress?.percent} aria-valuetext={caption ? t(caption.key, caption.params) : undefined}>
+          {running && !stopping && <div className={styles.meter} role="progressbar" aria-label={t(progressTitle)}
+            aria-valuenow={progress?.percent} aria-valuetext={rounds}>
             <span style={{ width: `${progress?.percent ?? 0}%` }} />
           </div>}
           {suggestion && <p className={styles.note}>{t(unknownLimit ? 'compressionLongHistory' : 'compressionSuggested')}</p>}
@@ -166,4 +166,4 @@ export const CompressionSendDock = ({ sessionId, editorRef, hasDraft, busy, sele
       )}
     </div>
   )
-}
+})

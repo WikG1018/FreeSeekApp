@@ -119,6 +119,7 @@
             android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
         <receiver android:name=".LiveTaskProgress$DismissReceiver" android:exported="false" />
+        <receiver android:name=".PhoneAssistService$StopReceiver" android:exported="false" />
         <activity
             android:name=".WorkspacePreviewActivity"
             android:exported="false"

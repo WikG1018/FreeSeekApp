@@ -1239,6 +1239,29 @@ export const backfillSessionModes = async (
   }
 }
 
+// Search only needs the message tree. Share the active-store lookup across a
+// small batch, release the transaction before unpacking, and never hydrate
+// the editable session cache. Android serializes these reads with chat saves.
+export const readSearchBatch = async (ids: string[], signal: AbortSignal) => {
+  const { sessions, tx } = await historyTransaction('readonly')
+  const records = new Map<string, () => Promise<Session>>()
+  const until = performance.now() + 16
+  for (const id of ids) {
+    if (signal.aborted) {
+      break
+    }
+    const record = await sessions.get(id)
+    if (record) {
+      records.set(id, () => unpackSession(record))
+    }
+    if (performance.now() >= until || (record && isPacked(record))) {
+      break
+    }
+  }
+  await tx.done
+  return records
+}
+
 export const loadSession = async (id: string): Promise<Session | undefined> => {
   const { sessions, summaries, state, tx } = await historyTransaction('readonly')
   let [record, summary, progress] = await Promise.all([

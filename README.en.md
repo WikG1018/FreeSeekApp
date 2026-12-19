@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [Download](https://github.com/WikG1018/FreeSeekApp/releases/latest) · [Open the web app](https://wikg1018.github.io/FreeSeekApp/) · [User guide](docs/guides/user-guide.en.md)
 
-FreeSeek is an open-source chat client for Android, Windows, and the web. Connect DeepSeek or another supported model service with your own API key. Chats and attachments are stored in the current app or browser and can be moved using ZIP backups.
+FreeSeek is an open-source chat client for Android, Windows, and the web. Connect DeepSeek or another model service with your own API key. Chats and attachments stay on your device by default. Move them with a ZIP backup or sync through your own cloud drive or local network.
 
 [![Latest release](https://img.shields.io/github/v/release/WikG1018/FreeSeekApp.svg)](https://github.com/WikG1018/FreeSeekApp/releases/latest) [![MIT license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -23,7 +23,9 @@ Install updates over the existing app to keep its local data. Export a backup un
 2. **Connect another service.** Open the advanced custom configuration at the bottom of API service. Enter the endpoint, key, and model. A connection can contain multiple models.
 3. **Read your existing chats.** Choose **Bring my old chats here** on first launch or import a DeepSeek or FreeSeek ZIP under Settings → Data management. Importing and reading existing conversations requires no API key.
 
-[Connect a model](docs/guides/user-guide.en.md#connect-a-model) · [Back up and restore](docs/guides/user-guide.en.md#backup-import-and-restore)
+Your model provider handles top-ups and billing. FreeSeek shows estimates. The developer does not collect API fees.
+
+[Connect a model](docs/guides/user-guide.en.md#connect-a-model) · [Back up and restore](docs/guides/user-guide.en.md#backup-import-and-restore) · [Device sync](docs/guides/user-guide.en.md#device-sync) · [Android phone assistance](docs/guides/user-guide.en.md#android-phone-assistance)
 
 ## Features
 
@@ -34,10 +36,12 @@ Install updates over the existing app to keep its local data. Export a backup un
 | **Select and share messages** | Press and hold a message to select text. Drag the handles across paragraphs and keep your selection while scrolling. Choose messages to share as text or a long image. |
 | **Work with long conversations** | The ring beside the composer shows estimated context use. Compress older turns from a conversation's menu, or enable automatic compression in Chat preferences. |
 | **Read attachments and results** | Use the composer’s plus button to attach files or photos. Supported inputs depend on the model. Zoom into images and preview supported PDF, Word, Excel, PowerPoint, and 3D results. |
-| **Use voice and character voices** | Transcribe microphone input or play a reply aloud. Set up Xiaomi MiMo and choose Character voices in Chat preferences to give narration and characters separate voices. |
-| **Use personas, memory, and agents** | Manage personas and automatic memory in Settings. Enable Agent on Android or the web for multi-step tasks and file creation. Available tools and background behavior depend on the platform. |
+| **Listen to replies** | Transcribe microphone input. Choose DeepSeek or Google Gemini for single-voice reading, or assign separate voices to characters and narration with Xiaomi MiMo or Gemini. |
+| **Use personas and memory** | Apply a persona to one chat or set a default for new chats. Automatic memory starts off. Review and undo saved preferences at any time. |
+| **Work with Agent** | On Android and mobile browsers, review a plan before execution and preview files by turn. Android also offers an optional Python and Node.js environment and separately authorized assistance in other apps. |
+| **Continue on another device** | Android and Windows support automatic cloud sync and local pairing. The web app supports manual sync with a WebDAV service that allows cross-origin requests. Sync starts off. |
 | **Review usage and time** | Usage & cost shows tokens, cache hit rates, and estimated charges by chat and model. Screen time shows activity and conversation rankings. |
-| **Change the theme and font** | Choose Classic Blue, Morning Clay, Dusk Terracotta, or Firefly Moss in Appearance & language. Use the system font or select MiSans. |
+| **Change the theme, font, and icon** | Choose Classic Blue, Morning Clay, Dusk Terracotta, or Firefly Moss in Appearance & language. Switch from the system font to MiSans or from the two whales to the classic icon. |
 | **Move chats and report issues** | Back up or merge chat history in Data management. Choose which copy to keep when a conversation is duplicated. Save or share diagnostics from About FreeSeek. |
 
 On Android, choose **Share installer** in About FreeSeek to send the installed standalone APK through the system share sheet.
@@ -64,8 +68,8 @@ Screenshots show the FreeSeek 3.3.1 Android and Windows release builds in Englis
 
 ## Documentation and feedback
 
-- [User guide](docs/guides/user-guide.en.md) covers installation, providers, chats, speech, backups, troubleshooting, and data storage.
-- [Build and development](docs/guides/development.md) lists commands for the web app, Android, and Windows.
+- The [user guide](docs/guides/user-guide.en.md) covers setup, chat, speech, backups, sync, and troubleshooting. See [where your data goes](docs/guides/user-guide.en.md#where-your-data-goes) before enabling search, speech, or phone assistance.
+- [Documentation index](docs/README.md) links to guides in both languages. [Build and development](docs/guides/development.md) covers build commands, tests, and upgrade checks in Chinese.
 - [Changelog](CHANGELOG.en.md) records release changes. You can also read the current release notes under About FreeSeek.
 - [Report an issue](https://github.com/WikG1018/FreeSeekApp/issues/new) with your platform, version, and reproduction steps. Review any diagnostic bundle before sharing it.
 

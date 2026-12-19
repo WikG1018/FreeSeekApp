@@ -11,6 +11,7 @@ import {
   continueReply,
   regenerateReply,
   newChat,
+  resumeSendQueue,
   retryContextReply,
   setConversationRoleVoiceLive,
   useChatStore,
@@ -32,7 +33,7 @@ import { roleVoiceActive } from '../../services/speech/roleVoiceBridge.js'
 import { RoleSpeechControls, RoleSpeechDetails } from './RoleSpeechControls.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
-import { openContextSummary } from './ContextSummaryDialog.js'
+import { openContextSummary } from './ContextSummary.js'
 import { useReplyView } from './useReplyView.js'
 import {
   AgentOutputs,
@@ -56,6 +57,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   message,
   round,
   revealTrace,
+  matchedText,
   isLast,
   streaming,
   busy,
@@ -68,6 +70,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   message: AssistantMessageType
   round?: number
   revealTrace?: boolean
+  matchedText?: string
   isLast: boolean
   streaming: boolean
   busy: boolean
@@ -93,7 +96,12 @@ export const AssistantMessage = memo(function AssistantMessage({
   const [replySettling, setReplySettling] = useState<ReplySettling>(null)
   const panelEntry = useSearchPanel((state) => state.entry)
   const compressionPrompt = message.error?.localMessage?.key === 'compressionSuggested'
-  const notice = streaming || (isLast && compressionPrompt) ? null : describeReply(message)
+  const notice = streaming ? null : describeReply(message)
+  const awaitingChoice = isLast && compressionPrompt
+  const choosingBlocked = useChatStore((state) => {
+    const queue = awaitingChoice && state.sendQueues.get(sessionId)
+    return Boolean(queue && (queue.working || queue.editing))
+  })
   const rejectedContext = contextReplyWasRejected(message.error?.localMessage)
   const compressionRefused = !rejectedContext && message.error?.localMessage?.key === 'compressionFailedRefused'
   const summaryExhausted = message.error?.localMessage?.key === 'compressionStillTooLong' ||
@@ -188,11 +196,13 @@ export const AssistantMessage = memo(function AssistantMessage({
   const renderedAnswer = answer ? (
     <ExpandableContent
       text={answer.markdown}
+      matchedText={matchedText}
       messageBody
       streaming={streaming}
-      render={(content) => (
+      render={(content, expanded) => (
         <Markdown
           className="ds-assistant-message-main-content"
+          expanded={expanded}
           content={content}
           loading={streaming}
           cacheKey={message.id}
@@ -201,6 +211,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           stabilizeLinks
           revealText={streaming || message.status === 'done'}
           onRevealSettling={setReplySettling}
+          deferOffscreen={!isLast && message.status === 'done' && !agentMode && playback === 'idle' && !replySettling}
         />
       )}
     />
@@ -293,13 +304,8 @@ export const AssistantMessage = memo(function AssistantMessage({
         <div className={clsx(styles.notice, compressionPrompt && styles.compressionPrompt)}>
           {compressionPrompt ? null : <IconWarningOutline16 />}
           <div>
-            {compressionPrompt && <strong>{t('compressionPromptTitle')}</strong>}
-            {notice.text}
-            {projection?.before !== undefined && projection.after !== undefined && (
-              <div className={styles.compressionEstimate}>
-                {t('compressionEstimatedResult', projection)}
-              </div>
-            )}
+            {compressionPrompt && <strong>{t(projection?.unknownLimit ? 'compressionLongHistoryTitle' : 'compressionPromptTitle')}</strong>}
+            {compressionPrompt && projection?.unknownLimit ? t('compressionLongHistory') : notice.text}
             {notice.action === 'apiKey' ? (
               <>
                 {' '}
@@ -341,12 +347,12 @@ export const AssistantMessage = memo(function AssistantMessage({
                     <Button
                       size="s"
                       variant={notice.action === 'compression' ? 'primary' : 'outlined'}
-                      disabled={busy}
-                      onClick={() => retryContextReply(sessionId, message.id, 'compress')}
+                      disabled={busy || choosingBlocked}
+                      onClick={() => awaitingChoice ? resumeSendQueue(sessionId, 'compress') : retryContextReply(sessionId, message.id, 'compress')}
                     >
                       {t(
                         compressionPrompt
-                          ? 'compressTitle'
+                          ? 'compressionConfirmSend'
                           : notice.action === 'newChat'
                             ? 'compressionRetry'
                             : 'compressionResume'
@@ -382,9 +388,9 @@ export const AssistantMessage = memo(function AssistantMessage({
                 {!rejectedContext && !compressionRefused && notice.action === 'compression' && (
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || choosingBlocked}
                     className={styles.noticeAction}
-                    onClick={() => retryContextReply(sessionId, message.id, 'send')}
+                    onClick={() => awaitingChoice ? resumeSendQueue(sessionId, 'send') : retryContextReply(sessionId, message.id, 'send')}
                   >
                     {t('compressionSendOnce')}
                   </button>

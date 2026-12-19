@@ -69,6 +69,8 @@ try {
     }
   } else if (jobFile) {
     assert.ok(info.installed)
+    assert.equal((await invoke('job', { id })).state, 'new')
+    assert.equal((await invoke('checkConnection')).connected, true)
     const input = await readFile(jobFile)
     for (let i = 0; i < input.length; i += 49152)
       await invoke('chunk', {

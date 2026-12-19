@@ -214,7 +214,10 @@ export const ReplyArea = memo(function ReplyArea({
       : undefined
     const batch = active ? task?.readBatch : undefined
     const readings = batch ? task?.steps.filter(step => batch.ids.includes(step.id)) : undefined
-    const failed = unfinished.filter(step => !batch?.ids.includes(step.id)).at(-1)
+    // Keep the attempts in the trace when the reply already shows a reconnect prompt.
+    const failed = agent.quickRecovery && task?.run?.reason === 'runtime-offline'
+      ? undefined
+      : unfinished.filter(step => !batch?.ids.includes(step.id)).at(-1)
     const history: Step[] = []
     for (const step of visibleSteps) {
       if (step === activeThought || step === note) {

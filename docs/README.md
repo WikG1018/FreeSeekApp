@@ -1,0 +1,34 @@
+# FreeSeek 文档
+
+[项目首页](../README.md) · [使用指南](guides/user-guide.md) · [English guide](guides/user-guide.en.md)
+
+## 从这里开始
+
+| 现在要做什么 | 中文 | English |
+| --- | --- | --- |
+| 第一次使用 | [安装与更新](guides/user-guide.md#安装与更新) · [连接模型](guides/user-guide.md#连接模型) | [Install](guides/user-guide.en.md#install-and-update) · [Connect a model](guides/user-guide.en.md#connect-a-model) |
+| 管理长对话和附件 | [搜索、分享和压缩](guides/user-guide.md#聊天搜索与长对话) | [Chats, search, and context](guides/user-guide.en.md#chats-search-and-context) |
+| 让角色用不同的声音说话 | [语音与角色配音](guides/user-guide.md#语音与角色配音) | [Voice and character voices](guides/user-guide.en.md#voice-and-character-voices) |
+| 设置人设、记忆和任务工具 | [人设、记忆与 Agent](guides/user-guide.md#人设记忆与-agent) | [Personas, memory, and Agent](guides/user-guide.en.md#personas-memory-and-agent) |
+| 让安卓手机帮忙搜索或翻页 | [手机协助与授权](guides/user-guide.md#安卓手机协助) | [Android phone assistance](guides/user-guide.en.md#android-phone-assistance) |
+| 升级后找回聊天或附件 | [安卓恢复步骤](guides/user-guide.md#安卓升级与找回聊天) | [Android recovery](guides/user-guide.en.md#android-upgrades-and-recovery) |
+| 换手机或重装 | [导出和导入 ZIP](guides/user-guide.md#导出和导入-zip) | [Export and import ZIP files](guides/user-guide.en.md#export-and-import-zip-files) |
+| 在手机和电脑之间接着聊 | [网盘与局域网](guides/user-guide.md#多设备同步) | [Device sync](guides/user-guide.en.md#device-sync) |
+| 查费用、数据去向或报错原因 | [用量](guides/user-guide.md#用量费用与偏好) · [数据去向](guides/user-guide.md#数据去向) · [诊断](guides/user-guide.md#常见问题与诊断) | [Usage](guides/user-guide.en.md#usage-and-preferences) · [Data](guides/user-guide.en.md#where-your-data-goes) · [Troubleshooting](guides/user-guide.en.md#troubleshooting-and-diagnostics) |
+
+## 各端功能
+
+| 功能 | 安卓应用 | Windows 应用 | 网页版 |
+| --- | --- | --- | --- |
+| 聊天、搜索、导入与导出 ZIP | 支持 | 支持 | 支持，模型服务需允许跨域访问 |
+| 本机聊天备份与自动找回 | 支持 | 可手动导出 ZIP | 可手动导出 ZIP |
+| WebDAV 网盘同步 | 手动或自动 | 手动或自动 | 仅手动，网盘需允许跨域访问 |
+| 同一网络直接配对 | 支持 | 支持 | 无此入口 |
+| 新建 Agent 任务 | 支持 | 可查看已有记录 | 移动设备支持，工具受浏览器限制 |
+| 跨应用协助、本机 Python 和 Node.js 环境 | 按需开启，受系统权限和设备兼容性限制 | 无此入口 | 无此入口 |
+
+## 开发与维护
+
+- [开发与构建](guides/development.md)包含各端构建、测试、升级验收和源码入口。[iPhone 与 iPad](guides/iphone-web-app.md)使用网页版。
+- [安卓开发环境](../runtime/README.md)说明独立运行组件的构建与验收。[聊天存储与备份格式](../src/services/chat/history/README.md)说明主库、本机备份、导入合并和格式兼容。
+- 当前版本变化请查[中文版本记录](../CHANGELOG.md)或 [English changelog](../CHANGELOG.en.md)。[早期评审](reviews)保留了当时的版本和测试条件，当前用法请以使用指南为准。

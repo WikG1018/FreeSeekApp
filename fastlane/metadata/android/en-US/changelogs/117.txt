@@ -1,0 +1,4 @@
+Typing and paging through long chats feel smoother. Search opens the matching text, including in folded messages. Cancelling search restores your sidebar position.
+Summary progress now appears in the chat.
+Android Agent can skip recognizable launch ads and resume interrupted tasks. It pauses when you need to sign in or grant access.
+Settings leave more space for reading. Editing long text keeps the caret steady.

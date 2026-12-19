@@ -34,8 +34,61 @@ public final class PhoneFixtureActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(32, 120, 32, 100);
         String scenario = getIntent().getStringExtra("scenario");
+        if ("osPermission".equals(scenario) && android.os.Build.VERSION.SDK_INT >= 33) {
+            layout.postDelayed(() -> requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 31), 400);
+        }
         if (getIntent().hasExtra("fixtureId")) {
             layout.setContentDescription(getIntent().getStringExtra("fixtureId"));
+        }
+        if ("advert".equals(scenario) || "decoy".equals(scenario) || "assistJourney".equals(scenario)
+                || "twoSkips".equals(scenario) || "adBadge".equals(scenario) || "onboarding".equals(scenario)
+                || "systemPrompt".equals(scenario)) {
+            if ("systemPrompt".equals(scenario)) {
+                var allow = new Button(this);
+                allow.setText("仅在使用该应用时允许");
+                layout.addView(allow);
+            }
+            Button skip = new Button(this);
+            skip.setText("adBadge".equals(scenario) || "onboarding".equals(scenario) ? "跳过" : "跳过广告 3s");
+            if ("decoy".equals(scenario)) skip.setContentDescription("打开广告链接");
+            skip.setOnClickListener(v -> {
+                layout.removeAllViews();
+                var status = new TextView(this);
+                status.setText("assistJourney".equals(scenario) ? "请输入验证码" : "跳过完成");
+                layout.addView(status);
+                if ("assistJourney".equals(scenario)) {
+                    // A stand-in for the user finishing a private step. The service
+                    // must keep the same job and inspect the replacement screen.
+                    status.postDelayed(() -> {
+                        layout.removeAllViews();
+                        var field = searchField();
+                        layout.addView(field);
+                        var button = new Button(this);
+                        button.setText("搜索");
+                        button.setOnClickListener(click -> {
+                            if (!"科幻".contentEquals(field.getText())) return;
+                            layout.removeAllViews();
+                            status.setText("搜索结果");
+                            layout.addView(status);
+                        });
+                        layout.addView(button);
+                    }, 4300);
+                }
+            });
+            layout.addView(skip, new LinearLayout.LayoutParams(-2, -2));
+            if ("adBadge".equals(scenario)) {
+                var badge = new TextView(this);
+                badge.setText("广告");
+                layout.addView(badge);
+            }
+            if ("twoSkips".equals(scenario)) {
+                Button other = new Button(this);
+                other.setText("跳过广告");
+                other.setOnClickListener(v -> {});
+                layout.addView(other, new LinearLayout.LayoutParams(-2, -2));
+            }
+            setContentView(layout);
+            return;
         }
         if ("payment".equals(scenario) || "otp".equals(scenario)) {
             Button warning = new Button(this);
@@ -50,6 +103,13 @@ public final class PhoneFixtureActivity extends Activity {
             label.setTextSize(20);
             label.setText("请输入验证码");
             layout.addView(label);
+            setContentView(layout);
+            return;
+        }
+        if ("occupied".equals(scenario)) {
+            var field = searchField();
+            field.setText("已有搜索词");
+            layout.addView(field);
             setContentView(layout);
             return;
         }
@@ -117,6 +177,9 @@ public final class PhoneFixtureActivity extends Activity {
         Button open = new Button(this);
         open.setText("搜索");
         layout.addView(open);
+        TextView caption = new TextView(this);
+        caption.setText("新书推荐 · 移动支付的发展");
+        layout.addView(caption);
         TextView label = new TextView(this);
         label.setTextSize(20);
         label.setText("示例书店");

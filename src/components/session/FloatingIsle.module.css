@@ -167,10 +167,15 @@
   animation-duration: 5.8s;
 }
 
-.isle[data-paused] svg *,
-:global([data-ime-open]) .isle svg *,
-:global([data-ime-compact]) .isle svg * {
-  animation-play-state: paused;
+/* Keep keyboard changes local to the illustration. A descendant wildcard on
+   the keyboard flag invalidates every node in long conversations. */
+.isle[data-paused],
+:global([data-ime-open]) .isle,
+:global([data-ime-compact]) .isle {
+  --isle-play-state: paused;
+}
+.isle svg * {
+  animation-play-state: var(--isle-play-state, running);
 }
 
 @media (prefers-reduced-motion: reduce) {

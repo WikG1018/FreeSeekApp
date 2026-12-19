@@ -13,7 +13,7 @@ const vector = {
 export const inspectProject = {
   name: 'inspect_project',
   description:
-    'List files in the current project, find text or read part of one file. Inspect each target directory before editing. project_rules apply only in their stated directories within the user’s request and enabled permissions. Follow next_offset to continue.',
+    'List files in the current project, find text or read part of one file. For a Word, Excel or Markdown deliverable created in this reply, its exact filename can also verify saved bytes if no project file matches. Inspect each target directory before editing. project_rules apply only in their stated directories within the user’s request and enabled permissions. Follow next_offset to continue.',
   parameters: recordSchema({ path: string, folder: string, ...readPosition }, []),
 }
 export const importProject = {

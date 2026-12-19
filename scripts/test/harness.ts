@@ -142,7 +142,7 @@ import * as roleVoiceProfile from '../../src/services/speech/roleVoiceProfile.js
 import * as historyCheckpoint from '../../src/services/chat/historyCheckpoint.js'
 import { readNativeSession } from '../../src/services/chat/history/nativeSchema.js'
 import * as searchPanel from '../../src/components/search/searchPanelState.js'
-import { openContextSummary } from '../../src/components/messages/ContextSummaryDialog.js'
+import { openContextSummary } from '../../src/components/messages/ContextSummary.js'
 import * as mobileSider from '../../src/components/sider/mobileSiderState.js'
 import * as syncArchive from '../../src/services/sync/archive.js'
 import * as sync from '../../src/services/sync/index.js'

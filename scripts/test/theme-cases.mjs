@@ -495,6 +495,14 @@ export const runThemeCases = async ({ run }) => {
             blade: svg.querySelectorAll('[class*="blade"]').length,
           }
           out.pointerEvents = getComputedStyle(svg.parentElement).pointerEvents
+          const cloud = svg.querySelector('[class*="cloud"]')
+          const frame = svg.closest('[data-fs-app-frame]')
+          const animation = () => getComputedStyle(cloud).animationPlayState
+          out.beforeKeyboard = animation()
+          frame.setAttribute('data-ime-open', '')
+          out.duringKeyboard = [getComputedStyle(svg).visibility, animation()]
+          frame.removeAttribute('data-ime-open')
+          out.afterKeyboard = animation()
           // 窗户颜色必须解析成功（曾因变量名不匹配渲染成黑色）
           const win = svg.querySelector('rect[class*="win"]')
           out.windowFill = win ? getComputedStyle(win).fill : null
@@ -539,6 +547,8 @@ export const runThemeCases = async ({ run }) => {
       assert.equal(result.classicIsle, false)
       assert.equal(result.onWelcome, true, '欢迎页应显示浮岛')
       assert.equal(result.pointerEvents, 'none', '浮岛不能拦截点击')
+      assert.deepEqual(result.duringKeyboard, ['hidden', 'paused'])
+      assert.equal(result.afterKeyboard, result.beforeKeyboard)
       assert.equal(result.elements.path, 66)
       assert.equal(result.elements.circle, 29)
       assert.equal(result.elements.rect, 23)

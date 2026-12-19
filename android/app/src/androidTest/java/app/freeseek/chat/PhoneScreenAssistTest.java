@@ -80,6 +80,65 @@ public class PhoneScreenAssistTest {
         }
     }
 
+    @Test public void onlyAnUnambiguousAdSkipCanBeClicked() throws Exception {
+        for (String scenario : new String[]{"systemPrompt", "decoy", "twoSkips", "onboarding"}) {
+            start(scenario);
+            try (PhoneScreen page = awaitPage(p -> p.sensitive || p.splash)) {
+                assertFalse(scenario, page.skipAd());
+                if ("systemPrompt".equals(scenario)) assertEquals("permission", page.barrier);
+            }
+        }
+        for (String scenario : new String[]{"advert", "adBadge"}) {
+            start(scenario);
+            try (PhoneScreen page = awaitPage(PhoneScreen::canSkip)) {
+                assertTrue(page.skipAd());
+            }
+            try (PhoneScreen page = awaitPage(p -> !p.splash)) {
+                assertFalse(page.skipAd());
+            }
+        }
+        assertTrue(PhoneScreen.skipLabel("5 秒 跳过"));
+        assertTrue(PhoneScreen.skipLabel("Skip ad"));
+        assertFalse(PhoneScreen.skipLabel("跳过并下载"));
+        assertFalse(PhoneScreen.skipLabel("Skip and buy"));
+    }
+
+    @Test public void chatApprovalsStayOnThisDeviceAndCanBeRevoked() {
+        var prefs = inst.getTargetContext().getSharedPreferences("fixture-approvals", 0);
+        prefs.edit().clear().putBoolean("disclosed", true).apply();
+        try {
+            var a = new PhoneAccess(prefs);
+            assertFalse("Old disclosure did not cover screenshots", a.consent());
+            a.consent(true);
+            assertFalse(a.automatic());
+            a.grant("first-chat", true);
+            assertTrue(new PhoneAccess(prefs).granted("first-chat", true));
+            assertFalse(a.granted("another-chat", true));
+            assertFalse(prefs.getAll().toString().contains("first-chat"));
+            a.forget("first-chat");
+            assertFalse(a.hasChats());
+            a.grant("open", false);
+            assertFalse(a.granted("open", true));
+            a.automatic(true);
+            assertTrue(a.granted("fresh", true));
+            assertFalse(a.granted("", true));
+            a.automatic(false);
+            assertFalse(a.granted("fresh", true));
+            assertFalse(a.granted("open", false));
+            a.automatic(true);
+            a.consent(false);
+            assertFalse(a.granted("fresh", true));
+            assertFalse(a.automatic());
+            String[] apps = {"书店", "书店助手", "Book Store"};
+            String[] ids = {"book", "other", "third"};
+            assertEquals(0, PhoneAccess.match("书店", apps, ids));
+            assertEquals(2, PhoneAccess.match("bookstore", apps, ids));
+            assertEquals(-1, PhoneAccess.match("书", apps, ids));
+            apps[1] = "书店";
+            assertEquals(-2, PhoneAccess.match("书店", apps, ids));
+        } finally { prefs.edit().clear().apply(); }
+    }
+
     @Test public void privatePromptsStopEvenIfClickable() throws Exception {
         for (String scenario : new String[] {"sensitive", "payment", "otp"}) {
             start(scenario);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { selectSession } from '../../services/chat/store.js'
 import { useSettings } from '../../services/settings.js'
@@ -13,7 +13,17 @@ import {
 } from './useSessionSearch.js'
 import styles from './SessionItem.module.css'
 
-export const SessionSearchResults = ({
+const formatters = new Map<string, Intl.DateTimeFormat>()
+const matchTime = (locale: string) => {
+  let formatter = formatters.get(locale)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    formatters.set(locale, formatter)
+  }
+  return formatter
+}
+
+export const SessionSearchResults = memo(function SessionSearchResults({
   sessionId,
   matches,
   readPage,
@@ -21,13 +31,10 @@ export const SessionSearchResults = ({
   sessionId: string
   matches: SessionMatches
   readPage: ReadMatchPage
-}) => {
+}) {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
-  const formatter = useMemo(
-    () => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
-    [locale]
-  )
+  const formatter = matchTime(locale)
   const [expanded, setExpanded] = useState(false)
   const [page, setPage] = useState<{ index: number; items: MessageMatch[] }>()
   const [loading, setLoading] = useState(false)
@@ -45,7 +52,7 @@ export const SessionSearchResults = ({
     setFailedPage(undefined)
     setLoading(true)
     try {
-      const items = await readPage(sessionId, index * SEARCH_PAGE_SIZE, request.signal)
+      const items = await readPage(sessionId, matches.pageStarts[index], request.signal)
       if (request.signal.aborted) {
         return
       }
@@ -103,7 +110,7 @@ export const SessionSearchResults = ({
             key={item.messageId}
             data-search-message-id={item.messageId}
             onClick={() => {
-              selectSession(sessionId, item.messageId)
+              selectSession(sessionId, item.messageId, item.matchedText)
               closeMobileSider()
             }}
           >
@@ -148,4 +155,4 @@ export const SessionSearchResults = ({
       )}
     </div>
   )
-}
+})

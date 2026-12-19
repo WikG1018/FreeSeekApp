@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [下载最新版](https://github.com/WikG1018/FreeSeekApp/releases/latest) · [打开网页版](https://wikg1018.github.io/FreeSeekApp/) · [使用指南](docs/guides/user-guide.md)
 
-FreeSeek 是一个自带模型 API Key 的开源聊天客户端，支持 Android、Windows 和浏览器。可以接入 DeepSeek 官方模型，也可以使用自己的模型服务。聊天记录和附件保存在当前应用或浏览器中，可用 ZIP 备份迁移。
+FreeSeek 是一个开源聊天客户端，支持 Android、Windows 和浏览器。用自己的 API Key 接入 DeepSeek 或其他模型服务。聊天和附件默认保存在本机。换设备时可以导入 ZIP，也可以用自己的网盘或局域网接着聊。
 
 [![最新版本](https://img.shields.io/github/v/release/WikG1018/FreeSeekApp.svg)](https://github.com/WikG1018/FreeSeekApp/releases/latest) [![MIT 许可](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -23,7 +23,9 @@ FreeSeek 是一个自带模型 API Key 的开源聊天客户端，支持 Android
 2. **接入其他服务。** 在「API 服务」底部打开「高级自定义配置」，填写服务地址、密钥和模型。一个服务连接可以保存多个模型。
 3. **先看旧聊天。** 在首次引导选择「把以前的聊天搬过来」，或到「设置 → 数据管理」导入 DeepSeek 或 FreeSeek 导出的 ZIP。导入和阅读旧聊天无需密钥。
 
-[模型配置步骤](docs/guides/user-guide.md#连接模型) · [备份与换机步骤](docs/guides/user-guide.md#备份导入与恢复)
+充值和扣费由你选择的模型服务商处理。FreeSeek 显示的是估算费用，作者不收取 API 费用。
+
+[连接模型](docs/guides/user-guide.md#连接模型) · [备份与找回](docs/guides/user-guide.md#备份导入与恢复) · [多设备同步](docs/guides/user-guide.md#多设备同步) · [安卓手机协助](docs/guides/user-guide.md#安卓手机协助)
 
 ## 当前功能
 
@@ -34,10 +36,12 @@ FreeSeek 是一个自带模型 API Key 的开源聊天客户端，支持 Android
 | **选字与分享对话** | 长按消息选中文字，拖动手柄跨段选择，滚动时保留选区。也可勾选几条消息，分享文字或生成长图。 |
 | **阅读长对话** | 输入区圆环查看预计上下文占用。侧边栏会话菜单可整理并压缩较早历史，留下近期原文继续聊。也可以在对话偏好开启自动压缩。 |
 | **处理附件与成果** | 点输入框的「＋」选文件或图片。支持的内容取决于模型。图片可缩放，支持的 PDF、Word、Excel、PowerPoint 和 3D 成果可在应用内预览。 |
-| **听语音和角色配音** | 麦克风转写语音，回复可朗读。配置小米 MiMo 后，在「对话偏好 → 朗读方式」选角色配音，分别管理旁白和人物音色。 |
-| **使用人设、记忆和 Agent** | 设置中管理人设与自动记忆。在 Android 和网页端开启 Agent 后，可让它查资料、分步执行并生成文件。后台和工具能力随平台而异。 |
+| **朗读和角色配音** | 麦克风可以将语音转成文字。普通朗读可选 DeepSeek 或 Google Gemini。角色配音可用小米 MiMo 或 Gemini，为旁白和人物分别选音色。 |
+| **设置人设和记忆** | 人设可以只用于当前聊天，也可以设为新对话的默认人设。自动记忆默认关闭，开启后可查看和撤销已保存的偏好。 |
+| **用 Agent 完成任务** | 在安卓和手机浏览器里，可以先看计划再执行，按轮次预览和保存成果。安卓还支持按需安装 Python 和 Node.js 环境，以及单独授权的跨应用协助。 |
+| **在不同设备上接着聊** | 安卓和 Windows 支持网盘自动同步和局域网配对。网页版可手动同步到允许跨域访问的 WebDAV 网盘。同步默认关闭。 |
 | **看用量和使用时长** | 「用量与费用」按会话、模型查看 Token、缓存命中率和费用估算。「使用时长」查看记录和会话排行。 |
-| **换主题与字体** | 在「外观与语言」选经典蓝、晨雾陶土、暮色暖陶或萤夜苔绿。默认跟随系统字体，也可切换到 MiSans。 |
+| **换主题、字体和图标** | 在「外观与语言」选经典蓝、晨雾陶土、暮色暖陶或萤夜苔绿。默认使用系统字体和双鲸图标，也可选 MiSans 或经典图标。 |
 | **迁移历史和反馈问题** | 数据管理支持备份和合并导入，对重复会话逐条选择版本。「关于 FreeSeek」可保存或分享诊断包。 |
 
 Android 用户也可以在「关于 FreeSeek」点「分享安装包」，通过系统分享发送已安装的完整 APK。
@@ -64,8 +68,8 @@ Android 用户也可以在「关于 FreeSeek」点「分享安装包」，通过
 
 ## 文档与反馈
 
-- [使用指南](docs/guides/user-guide.md)涵盖安装、API、对话、语音、备份、常见问题和数据去向。
-- [开发与构建](docs/guides/development.md)包含 Web、Android 和 Windows 的构建、检查和项目结构。
+- [使用指南](docs/guides/user-guide.md)涵盖安装、聊天、语音、备份、同步和常见问题。开启联网、语音或手机协助前，可先看[哪些数据会发给其他服务](docs/guides/user-guide.md#数据去向)。
+- [文档目录与各端功能对照](docs/README.md)列出安卓、Windows 和网页版的区别。[开发与构建](docs/guides/development.md)包含各端构建、测试和升级验收步骤。
 - [版本记录](CHANGELOG.md)记录各版改动。应用内也可从「关于 FreeSeek」查看当前版本说明。
 - [报告问题](https://github.com/WikG1018/FreeSeekApp/issues/new)时，请说明平台、版本和复现步骤。诊断包可以在「设置 → 关于 FreeSeek」保存或分享。发布前请检查其中的信息。
 

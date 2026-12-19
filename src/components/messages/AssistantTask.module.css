@@ -452,6 +452,28 @@ button.actionLine, .runtimeLink {
   padding: 0;
   border-top: 0;
 }
+.recovery[data-reconnect] {
+  align-items: flex-start;
+  gap: 9px 7px;
+}
+.recovery[data-reconnect] > svg {
+  margin-top: 2px;
+}
+.recovery[data-reconnect] > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.recovery[data-reconnect] .actions {
+  flex: 1 1 100%;
+  padding: 0 0 0 23px;
+  border-top: 0;
+}
+.recovery[data-reconnect] .actions button {
+  font-size: 13px;
+  min-height: 38px;
+  max-width: 100%;
+  white-space: normal;
+}
 .toolHistory > summary {
   box-sizing: border-box;
   min-height: 28px;

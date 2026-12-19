@@ -16,7 +16,7 @@ import {
   type ContextModel,
 } from '../../services/chat/contextCompression.js'
 import { contextReplyWasRejected, previousOfficialTurnLimit } from '../../services/chat/describe.js'
-import { EMPTY_DRAFT, useDrafts } from '../../services/chat/drafts.js'
+import { EMPTY_DRAFT, getDraft, useDrafts } from '../../services/chat/drafts.js'
 import type { Session } from '../../services/chat/types.js'
 import {
   replySystemPrompt,
@@ -34,6 +34,9 @@ import { SwitchRow } from '../settings/SettingsRows.js'
 import styles from './ContextUsage.module.css'
 
 const RING_LENGTH = 2 * Math.PI * 8
+// Reopening the same search result should not recount the entire conversation.
+// Session snapshots are replaced on edits, branch changes and compression.
+const historyEstimates = new WeakMap<Session, { tokens: number; recentOnly?: boolean }>()
 
 export const ContextUsage = memo(function ContextUsage({
   sessionId,
@@ -75,7 +78,6 @@ export const ContextUsage = memo(function ContextUsage({
       ? localizePersona(selectedPersona(state, draftId), locale).prompt
       : undefined
   )
-  const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)
   const visible = useMemo(() => (session ? getVisibleMessages(session) : []), [session])
   const lastReply = visible.at(-1)
   const memoryUse =
@@ -109,16 +111,45 @@ export const ContextUsage = memo(function ContextUsage({
     if (sessionId !== null && !session) {
       return undefined
     }
+    const cached = session && historyEstimates.get(session)
+    if (cached) {
+      return cached
+    }
     const rounds = contextRounds(visible, session?.inherited ?? inheritance)
     const summary = applicableSummary(
       session?.contextSummary ?? inheritance?.contextSummary,
       rounds
     )
-    return {
+    const estimate = {
       tokens: estimateContextHistory(rounds, summary).tokens,
       recentOnly: summary?.recentOnly,
     }
+    if (session) {
+      historyEstimates.set(session, estimate)
+    }
+    return estimate
   }, [inheritance, session, sessionId, visible])
+  const title = t('contextUsageTitle')
+  const panel = useOptionPanel(title, {
+    side: 'top',
+    kind: 'details',
+    align: 'end',
+    editorRef,
+    disabled,
+    measureKey: getDraft(sessionId),
+  })
+  // The closed ring shows history only. Track the empty dot without scanning
+  // the whole draft or rendering the breakdown on every composition update.
+  const noHistory = visible.length === 0 && !session?.inherited && !inheritance
+  const empty = useDrafts((state) => {
+    if (!noHistory) {
+      return false
+    }
+    const current = state.drafts.get(sessionId)
+    return !current || (!/\S/.test(current.text) &&
+      !current.attachments.some((file) => file.isImage || file.file.size > 0))
+  })
+  const draft = useDrafts((state) => panel.open ? state.drafts.get(sessionId) ?? EMPTY_DRAFT : EMPTY_DRAFT)
   const draftTokens = useMemo(
     () =>
       estimatedTokens(draft.text.trim()) +
@@ -147,22 +178,12 @@ export const ContextUsage = memo(function ContextUsage({
   const roundedPercent = Math.round((ratio ?? 0) * 100)
   const percent = (ratio ?? 0) < 1 ? Math.min(99, roundedPercent) : roundedPercent
   const percentText = ratio === null ? null : ratio > 0 && ratio < 0.01 ? '<1%' : `${percent}%`
-  const empty = visible.length === 0 && !session?.inherited && !inheritance && draftTokens === 0
   const progress = Math.min(1, ratio ?? 0)
   const level = progress >= 1 ? 'full' : progress >= CONTEXT_NEAR_LIMIT ? 'near' : undefined
-  const title = t('contextUsageTitle')
   const label = percentText === null
     ? history !== undefined && connection && !limit ? t('contextUsageLimitUnknown') : title
     : t('contextUsageLabel', { percent: percentText })
   const displayModel = providerModelLabel(model, profile)
-  const panel = useOptionPanel(title, {
-    side: 'top',
-    kind: 'details',
-    align: 'end',
-    editorRef,
-    disabled,
-    measureKey: draft,
-  })
 
   return (
     <>
@@ -203,7 +224,7 @@ export const ContextUsage = memo(function ContextUsage({
           </svg>
         </span>
       </button>
-      {panel.render(
+      {panel.open && panel.render(
         <div className={styles.detail} data-level={level}>
           <div className={styles.heading}>
             <div className={styles.headingText}>

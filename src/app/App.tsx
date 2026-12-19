@@ -1,4 +1,3 @@
-import { ContextSummaryDialog } from '../components/messages/ContextSummaryDialog.js'
 import { bindAutomaticSync } from '../services/sync/automatic.js'
 import { useStorageHeadroom, watchStorageHeadroom } from '../services/storageHeadroom.js'
 import { useHistoryMigration } from '../services/chat/historyMigration.js'
@@ -523,7 +522,6 @@ export const App = () => {
           guidance.finishIntro('author-note')
         }} />
       )}
-      <ContextSummaryDialog />
       <SettingsDialog onVaultResult={setVaultResult} />
       {vaultResult && <HistoryVaultOutcome result={vaultResult} close={() => setVaultResult(undefined)} />}
       {unreadableDelete !== null && unreadableDelete === activeId && sessionLoadError && (

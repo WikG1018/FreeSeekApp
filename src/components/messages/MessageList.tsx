@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -28,10 +29,12 @@ import type { Session } from '../../services/chat/types.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
+import { useCompressionRow } from './ContextSummary.js'
 import { REPLY_REVEAL_ANIMATION } from '../markdown/renderRevealedText.js'
 import { ReplyBranchDialog } from './ReplyBranchDialog.js'
 import { UserMessage } from './UserMessage.js'
 import { useMessageActions } from './useMessageActions.js'
+import { revealSearchHit } from './messageSearchHit.js'
 import type { Message } from '../../services/chat/types.js'
 
 /**
@@ -57,42 +60,127 @@ const READING_SCROLL_PX_PER_MS = 0.72
 const RECENT_MESSAGES = 12
 const HISTORY_PAGE_SIZE = 40
 const HISTORY_WINDOW_LIMIT = HISTORY_PAGE_SIZE * 3
-const HISTORY_PAGE_DISTANCE = 180
+const HISTORY_PAGE_DISTANCE = 900
 const HISTORY_SCROLL_IDLE_MS = 120
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
+
+// A WebView can consume the first tap to stop a fling without sending a click.
+// Complete only a short stationary tap on the jump button. Mouse, keyboard
+// and assistive activation still use the button's regular click handler.
+function bindJumpTap(button: HTMLButtonElement) {
+  let tap: { id: number; x: number; y: number; time: number } | undefined
+  const cancel = () => { tap = undefined }
+  const start = (event: TouchEvent) => {
+    const point = event.touches[0]
+    tap = event.touches.length === 1
+      ? { id: point.identifier, x: point.clientX, y: point.clientY, time: event.timeStamp }
+      : undefined
+  }
+  const move = (event: TouchEvent) => {
+    const point = event.changedTouches[0]
+    if (!point || !tap || point.identifier !== tap.id ||
+      Math.hypot(point.clientX - tap.x, point.clientY - tap.y) > 8) {
+      cancel()
+    }
+  }
+  const end = (event: TouchEvent) => {
+    move(event)
+    if (tap && event.touches.length === 0 && event.timeStamp - tap.time < 450 &&
+      event.cancelable && !event.defaultPrevented && !button.disabled) {
+      event.preventDefault()
+      button.click()
+    }
+    cancel()
+  }
+  button.addEventListener('touchstart', start, { passive: true })
+  button.addEventListener('touchmove', move, { passive: true })
+  button.addEventListener('touchcancel', cancel)
+  button.addEventListener('touchend', end, { passive: false })
+  return () => {
+    button.removeEventListener('touchstart', start)
+    button.removeEventListener('touchmove', move)
+    button.removeEventListener('touchcancel', cancel)
+    button.removeEventListener('touchend', end)
+  }
+}
 
 // DOMRect includes the app transform. scrollTop and scroll padding use layout pixels.
 const readingScale = () =>
   Number.parseFloat(document.documentElement.style.getPropertyValue('--fs-ui-scale')) || 1
 
-// Dense lists and headings cost much more to parse and lay out than a plain transcript.
-// Bound the first paint and upward paging, keeping whole turns and the full branch in the store.
-const historyStart = (messages: readonly Message[], end: number, opening: boolean) => {
-  const limit = opening && end > HISTORY_PAGE_SIZE ? RECENT_MESSAGES : HISTORY_PAGE_SIZE
-  const first = Math.max(0, end - limit)
-  let remaining = opening ? 6_000 : 20_000
-  for (let index = end - 1; index > first; index--) {
-    const message = messages[index]
-    if (message.role === 'assistant') {
-      for (const block of message.blocks) {
-        if (block.type !== 'text') {
-          continue
-        }
-        const text = block.text
-        remaining -= text.length
-        for (let line = text.indexOf('\n'); line !== -1 && remaining > 0; line = text.indexOf('\n', line + 1)) {
-          remaining -= 32
-        }
+// Bound work by both message count and layout cost. A list with many short
+// lines is much heavier than a paragraph with the same number of characters.
+const OPENING_BUDGET = 12_000
+const PAGE_BUDGET = 40_000
+const WINDOW_BUDGET = 6 * PAGE_BUDGET
+const MIN_WINDOW_MESSAGES = 24
+const FORMATTED_LINE_COST = 224
+const layoutCost = (message: Message) => {
+  if (message.role === 'user') {
+    return Math.min(message.content.length, 16_000)
+  }
+  let cost = 0
+  for (const block of message.blocks) {
+    if (block.type === 'text') {
+      cost += block.text.length
+      for (let line = block.text.indexOf('\n'); line !== -1 && cost < PAGE_BUDGET; line = block.text.indexOf('\n', line + 1)) {
+        cost += FORMATTED_LINE_COST
       }
-    } else if (remaining <= 0 && end - index >= 4) {
-      return index
     }
   }
-  return first
+  return cost
+}
+
+// Both boundaries are offsets between messages. Stop between turns, and
+// leave enough overlap to hold the reader's position when trimming the far end.
+const historyBoundary = (
+  messages: readonly Message[],
+  edge: number,
+  direction: -1 | 1,
+  limit = HISTORY_PAGE_SIZE,
+  budget = PAGE_BUDGET,
+  minimum = 4
+) => {
+  const length = Math.min(limit, direction === 1 ? messages.length - edge : edge)
+  let cursor = edge
+  for (let count = 0; count < length; count++) {
+    if (count >= minimum && budget <= 0 &&
+      (messages[cursor].role === 'user' || messages[cursor - 1].role !== 'user')) {
+      break
+    }
+    budget -= layoutCost(messages[direction === 1 ? cursor : cursor - 1])
+    cursor += direction
+  }
+  return cursor
+}
+
+// Keep the hit and its question together. Only widen the window around it
+// when adjacent turns are cheap, including on a different reply branch.
+const historyAround = (messages: readonly Message[], index: number, limit: number) => {
+  const last = Math.min(messages.length, Math.max(limit, index + 1 + Math.min(20, Math.floor(limit / 2))))
+  const first = Math.max(0, last - limit)
+  let start = index
+  let end = index + 1
+  let remaining = OPENING_BUDGET - layoutCost(messages[index])
+  while ((start > first || end < last) && (remaining > 0 || end - start < 3)) {
+    if (start > first && (end === last || index - start < end - index)) {
+      remaining -= layoutCost(messages[--start])
+    } else {
+      remaining -= layoutCost(messages[end++])
+    }
+  }
+  if (start > first && messages[start].role === 'assistant' && messages[start - 1].role === 'user') {
+    start--
+  }
+  if (end < last && messages[end - 1].role === 'user' && messages[end].role === 'assistant') {
+    end++
+  }
+  return { end, count: start === 0 && end === messages.length ? HISTORY_PAGE_SIZE : end - start }
 }
 
 const openingCount = (messages: readonly Message[]) => {
-  const start = historyStart(messages, messages.length, true)
+  const limit = messages.length > HISTORY_PAGE_SIZE ? RECENT_MESSAGES : HISTORY_PAGE_SIZE
+  const start = historyBoundary(messages, messages.length, -1, limit, OPENING_BUDGET)
   return start === 0 ? HISTORY_PAGE_SIZE : messages.length - start
 }
 
@@ -152,21 +240,22 @@ export const MessageList = ({
     sessionId: session.id,
     count: openingCount(allMessages),
   }))
-  const target = useChatStore((state) =>
-    state.activeId === session.id ? state.targetMessageId : null
+  const navigation = useChatStore((state) =>
+    state.activeId === session.id ? state.messageTarget : null
   )
+  const target = navigation?.id
+  const clearHit = useRef<() => void>()
+  useLayoutEffect(() => () => clearHit.current?.(), [session.id])
   const targetIndex = target ? allMessages.findIndex((message) => message.id === target) : -1
   const latest = allMessages.at(-1)?.id
+  const compression = useCompressionRow(session, latest, allMessages.at(-2)?.id)
   const windowForSession = historyWindow.sessionId === session.id ? historyWindow : null
   const through =
     windowForSession?.through?.latest === latest ? windowForSession?.through : undefined
-  const visibleEnd =
-    targetIndex >= 0
-      ? Math.min(allMessages.length, Math.max(HISTORY_PAGE_SIZE, targetIndex + 21))
-      : (through?.end ?? allMessages.length)
-  const visibleCount = targetIndex >= 0 ? HISTORY_PAGE_SIZE
-    : !windowForSession || (windowForSession.through && !through)
-      ? openingCount(allMessages) : windowForSession.count
+  const targetWindow = targetIndex >= 0 ? historyAround(allMessages, targetIndex, HISTORY_PAGE_SIZE) : null
+  const visibleEnd = targetWindow?.end ?? through?.end ?? allMessages.length
+  const visibleCount = targetWindow?.count ?? (!windowForSession || (windowForSession.through && !through)
+    ? openingCount(allMessages) : windowForSession.count)
   const visibleStart = Math.max(0, visibleEnd - visibleCount)
   const showingEarlier = visibleEnd < allMessages.length
   const messages = allMessages.slice(visibleStart, visibleEnd)
@@ -299,6 +388,8 @@ export const MessageList = ({
   }, [cancelScrollMotion, selectedBody])
 
   const releaseTurn = useCallback(() => {
+    clearHit.current?.()
+    clearHit.current = undefined
     cancelScrollMotion()
     readingTurn.current = null
     scrollRef.current?.removeAttribute('data-reading-turn')
@@ -386,10 +477,11 @@ export const MessageList = ({
       // 跳到第一批消息，长历史可以向后分批加载。
       jumpAfterPaging.current = true
       pagingScroll.current = null
+      const end = historyBoundary(pagingMessages.current, 0, 1, HISTORY_PAGE_SIZE, OPENING_BUDGET)
       setHistoryWindow({
         sessionId: session.id,
-        count: HISTORY_PAGE_SIZE,
-        through: allMessages.length > HISTORY_PAGE_SIZE ? { end: HISTORY_PAGE_SIZE, latest } : undefined,
+        count: end === allMessages.length ? HISTORY_PAGE_SIZE : end,
+        through: allMessages.length > end ? { end, latest } : undefined,
       })
       return
     }
@@ -419,6 +511,16 @@ export const MessageList = ({
     setAtBottom(true)
   }, [moveScroll, releaseTurn, session.id, showingEarlier, allMessages])
 
+  // Only an explicit menu selection should leave a search result or move the reader.
+  const request = compression?.request
+  const lastRequest = useRef<typeof request>()
+  useLayoutEffect(() => {
+    if (request && request !== lastRequest.current) {
+      lastRequest.current = request
+      goToBottom()
+    }
+  }, [request, goToBottom])
+
   const pageHistory = useCallback((direction: 'earlier' | 'later') => {
     const scroll = scrollRef.current
     if (!scroll || pagingScroll.current) {
@@ -426,21 +528,32 @@ export const MessageList = ({
     }
     let start = visibleStart
     let end = visibleEnd
-    // Drop the far end of the loaded range only after three full pages are visible.
+    const path = pagingMessages.current
     if (direction === 'earlier') {
-      start = historyStart(pagingMessages.current, start, false)
-      end = Math.min(end, start + HISTORY_WINDOW_LIMIT)
+      start = historyBoundary(path, start, -1)
+      end = historyBoundary(path, start, 1, Math.min(end - start, HISTORY_WINDOW_LIMIT), WINDOW_BUDGET, MIN_WINDOW_MESSAGES)
     } else {
-      end = Math.min(allMessages.length, end + HISTORY_PAGE_SIZE)
-      start = Math.max(start, end - HISTORY_WINDOW_LIMIT)
+      end = historyBoundary(path, end, 1)
+      start = historyBoundary(path, end, -1, Math.min(end - start, HISTORY_WINDOW_LIMIT), WINDOW_BUDGET, MIN_WINDOW_MESSAGES)
     }
     if (start === visibleStart && end === visibleEnd) {
       return
     }
     const inset = Number.parseFloat(getComputedStyle(scroll).scrollPaddingTop) || 0
     const viewportTop = scroll.getBoundingClientRect().top + inset * readingScale()
-    const anchor = Array.from(scroll.querySelectorAll<HTMLElement>('[data-message-id]'))
-      .find((message) => message.getBoundingClientRect().bottom > viewportTop)
+    const rows = Array.from(contentRef.current?.children ?? [])
+      .filter((node): node is HTMLElement => node instanceof HTMLElement && node.hasAttribute('data-message-id'))
+    let low = 0
+    let high = rows.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (rows[middle].getBoundingClientRect().bottom > viewportTop) {
+        high = middle
+      } else {
+        low = middle + 1
+      }
+    }
+    const anchor = rows[low]
     pagingScroll.current = {
       sessionId: session.id,
       messageId: anchor?.dataset.messageId,
@@ -532,21 +645,31 @@ export const MessageList = ({
       stickyRef.current = false
       setHistoryWindow({
         sessionId: session.id,
-        count: HISTORY_PAGE_SIZE,
+        count: visibleCount,
         through: showingEarlier ? { end: visibleEnd, latest } : undefined,
       })
       const inset = Number.parseFloat(getComputedStyle(scroll).scrollPaddingTop) || 0
-      scroll.scrollTop = found.offsetTop - inset
-      scrollTopRef.current = scroll.scrollTop
-      setAtBottom(
-        !showingEarlier && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < STICKY_THRESHOLD
-      )
+      const align = (top: number) => {
+        scroll.scrollTop = top
+        scrollTopRef.current = scroll.scrollTop
+        setAtBottom(
+          !showingEarlier && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < STICKY_THRESHOLD
+        )
+      }
+      const start = found.offsetTop - inset
+      align(start)
+      if (navigation.text) {
+        clearHit.current = revealSearchHit(found, navigation.text, (top) => {
+          const y = (top - scroll.getBoundingClientRect().top) / readingScale()
+          align(Math.max(start, scroll.scrollTop + y - inset - Math.min(100, scroll.clientHeight / 6)))
+        })
+      }
     } else {
       logEvent('ui', 'history.target-unavailable', { sessionId: session.id })
       showToast({ key: 'messageTargetUnavailable', type: 'error' })
     }
     clearMessageTarget(session.id, target)
-  }, [session.id, target, targetIndex, latest, showingEarlier, visibleEnd, releaseTurn])
+  }, [session.id, navigation, target, targetIndex, latest, showingEarlier, visibleCount, visibleEnd, releaseTurn])
 
   useEffect(closeSearchPanel, [session.id, lastMessageId])
 
@@ -565,13 +688,10 @@ export const MessageList = ({
         const path = getVisibleMessages(selectBranch(current, messageId))
         const selectedIndex = path.findIndex((message) => message.id === messageId)
         if (selectedIndex >= 0) {
-          // A dense conversation may mount only four messages. Keep the selected version
-          // inside that window even if the alternate branch has many later replies.
-          const after = Math.min(20, Math.floor(visibleCount / 2))
-          const end = Math.min(path.length, Math.max(visibleCount, selectedIndex + 1 + after))
+          const { end, count } = historyAround(path, selectedIndex, visibleCount)
           setHistoryWindow({
             sessionId: session.id,
-            count: visibleCount,
+            count,
             through: end < path.length ? { end, latest: path.at(-1)?.id } : undefined,
           })
         }
@@ -624,23 +744,27 @@ export const MessageList = ({
         })
       }
     }
-    const schedulePage = () => {
+    const pageDistance = () => Math.min(HISTORY_PAGE_DISTANCE, el.clientHeight)
+    const onScrollEnd = () => {
       clearTimeout(pageTimer)
       if (touching || !nextPage) {
         return
       }
-      // Legacy WebView can apply an old scroll offset while a fling is still moving.
-      // Shift the loaded range only once that motion has settled.
-      pageTimer = window.setTimeout(() => {
-        const direction = nextPage
-        nextPage = null
-        if (direction === 'later' && showingEarlier &&
-          el.scrollHeight - el.clientHeight - el.scrollTop <= HISTORY_PAGE_DISTANCE) {
-          pageHistory(direction)
-        } else if (direction === 'earlier' && visibleStart > 0 && el.scrollTop <= HISTORY_PAGE_DISTANCE) {
-          pageHistory(direction)
-        }
-      }, HISTORY_SCROLL_IDLE_MS)
+      const direction = nextPage
+      nextPage = null
+      if (direction === 'later' && showingEarlier &&
+        el.scrollHeight - el.clientHeight - el.scrollTop <= pageDistance()) {
+        pageHistory(direction)
+      } else if (direction === 'earlier' && visibleStart > 0 && el.scrollTop <= pageDistance()) {
+        pageHistory(direction)
+      }
+    }
+    const schedulePage = () => {
+      clearTimeout(pageTimer)
+      if (!touching && nextPage) {
+        // Legacy WebViews may not dispatch scrollend. Never shift the window mid-fling.
+        pageTimer = window.setTimeout(onScrollEnd, HISTORY_SCROLL_IDLE_MS)
+      }
     }
     const onTouchStart = () => {
       touching = true
@@ -651,6 +775,8 @@ export const MessageList = ({
       schedulePage()
     }
     const takeOverScroll = () => {
+      clearHit.current?.()
+      clearHit.current = undefined
       cancelScrollMotion()
       if (readingTurn.current) {
         readingTurn.current.follow = false
@@ -690,10 +816,10 @@ export const MessageList = ({
       setAtBottom(nearBottom || (stickyRef.current && !!scrollMotion.current))
       if (moved) {
         if (showingEarlier && el.scrollTop > previousTop &&
-          latest - el.scrollTop <= HISTORY_PAGE_DISTANCE) {
+          latest - el.scrollTop <= pageDistance()) {
           nextPage = 'later'
         } else if (visibleStart > 0 && el.scrollTop < previousTop &&
-          el.scrollTop <= HISTORY_PAGE_DISTANCE) {
+          el.scrollTop <= pageDistance()) {
           nextPage = 'earlier'
         } else {
           nextPage = null
@@ -708,6 +834,7 @@ export const MessageList = ({
       }
     }
     el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('scrollend', onScrollEnd)
     el.addEventListener('click', onReadingToggle, true)
     el.addEventListener('animationstart', onGlyphReveal)
     el.addEventListener('wheel', takeOverScroll, { passive: true })
@@ -723,6 +850,7 @@ export const MessageList = ({
         cancelAnimationFrame(revealFrame)
       }
       el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('scrollend', onScrollEnd)
       el.removeEventListener('click', onReadingToggle, true)
       el.removeEventListener('animationstart', onGlyphReveal)
       el.removeEventListener('wheel', takeOverScroll)
@@ -736,6 +864,13 @@ export const MessageList = ({
   const latestIndex = allMessages.length - 1
   const uploadRetryId = getUploadRetryId(allMessages, streaming)
   const showJump = messages.length > 0 && (showingEarlier || !atBottom)
+  const jumpButton = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (showJump && jumpButton.current) {
+      return bindJumpTap(jumpButton.current)
+    }
+    return undefined
+  }, [showJump, session.id])
   return (
     <div className={styles.container}>
       <div
@@ -758,37 +893,41 @@ export const MessageList = ({
               {t('loadEarlierMessages', { count: visibleStart })}
             </button>
           ) : null}
-          {messages.map((message, index) =>
-            message.role === 'user' ? (
-              <UserMessage
-                key={message.id}
-                sessionId={session.id}
-                message={message}
-                retryUploadId={uploadRetryId}
-                onMessageActions={messageActions.openFromButton}
-                isFirst={visibleStart + index === 0}
-                isLast={visibleStart + index >= latestIndex - 1}
-                busy={streaming}
-                versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                onSelectVersion={selectVersion}
-              />
-            ) : (
-              <AssistantMessage
-                key={message.id}
-                sessionId={session.id}
-                message={message}
-                revealTrace={target === message.id}
-                round={rounds?.get(message.id)}
-                isLast={visibleStart + index === latestIndex}
-                streaming={streaming && !manualCompression && visibleStart + index === latestIndex}
-                busy={streaming}
-                versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                onSelectVersion={selectVersion}
-                onBranchReply={requestBranch}
-                onMessageActions={messageActions.openFromButton}
-              />
-            )
-          )}
+          {messages.map((message, index) => (
+            <Fragment key={message.id}>
+              {message.role === 'user' ? (
+                <UserMessage
+                  sessionId={session.id}
+                  message={message}
+                  retryUploadId={uploadRetryId}
+                  matchedText={target === message.id ? navigation?.text : undefined}
+                  onMessageActions={messageActions.openFromButton}
+                  isFirst={visibleStart + index === 0}
+                  isLast={visibleStart + index >= latestIndex - 1}
+                  busy={streaming}
+                  versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+                  onSelectVersion={selectVersion}
+                />
+              ) : (
+                <AssistantMessage
+                  sessionId={session.id}
+                  message={message}
+                  revealTrace={target === message.id}
+                  matchedText={target === message.id ? navigation?.text : undefined}
+                  round={rounds?.get(message.id)}
+                  isLast={visibleStart + index === latestIndex}
+                  streaming={streaming && !manualCompression && visibleStart + index === latestIndex}
+                  busy={streaming}
+                  versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+                  onSelectVersion={selectVersion}
+                  onBranchReply={requestBranch}
+                  onMessageActions={messageActions.openFromButton}
+                />
+              )}
+              {message.id === compression?.after && compression.node}
+            </Fragment>
+          ))}
+          {compression && !compression.after && !showingEarlier && compression.node}
           {showingEarlier && (
             <button
               type="button"
@@ -812,6 +951,7 @@ export const MessageList = ({
       {branchTarget && <ReplyBranchDialog {...branchTarget} onClose={closeBranch} />}
       {messages.length > 0 && (
         <button
+          ref={jumpButton}
           type="button"
           className={styles.toBottom}
           disabled={!showJump}

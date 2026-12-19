@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 export const runRetainedCompressionCases = async (run) => {
   await run(
-    'retained compression retries technical originals from the dialog after a model switch',
+    'retained compression retries technical originals inline after a model switch',
     async (page) => {
       const initial = await page.evaluate(async () => {
         const a = window.__audit
@@ -154,8 +154,32 @@ export const runRetainedCompressionCases = async (run) => {
         fixture.setStage('retained')
         a.openContextSummary(fixture.id)
       })
-      await page.getByText('下次重试第 2 轮。').waitFor()
-      await page.getByRole('button', { name: '重试保留轮次', exact: true }).click()
+      await page.getByTestId('compression-inline').locator('summary').click()
+      await page.getByText('下次只重试第 2 轮。').waitFor()
+      await page.getByRole('button', { name: '重试 1 轮', exact: true }).click()
+      await page.getByText('重试成功', { exact: true }).waitFor()
+      assert.equal(await page.getByRole('dialog').count(), 0)
+      assert.equal(await page.getByRole('button', { name: '查看摘要' }).count(), 0)
+      await page.getByRole('button', { name: /重试成功/ }).click()
+      assert.doesNotMatch(await page.getByTestId('compression-inline').innerText(), /保留原文|已补充|模型拒绝/)
+      const savings = await page.evaluate(() => {
+        const { store, compression, branches } = window.__audit
+        const session = store.useChatStore.getState().sessionCache[window.__retainedFixture.id]
+        const { historyEstimate } = session.contextSummary
+        const rounds = compression.contextRounds(branches.getVisibleMessages(session))
+        const full = compression.estimateContextHistory(rounds).tokens
+        return {
+          total: full - historyEstimate.after,
+          latest: historyEstimate.before - historyEstimate.after,
+        }
+      })
+      assert.ok(savings.total > savings.latest && savings.latest > 0)
+      const row = page.getByTestId('compression-inline')
+      await row.locator('summary').click()
+      await row.getByText('已补充 1 轮', { exact: true }).waitFor()
+      await row.getByText('1 轮 · 模型拒绝生成摘要。').waitFor()
+      await row.getByText('累计节省约 ' + savings.total.toLocaleString('en-US') + ' tokens').waitFor()
+      await page.getByRole('button', { name: '查看摘要', exact: true }).click()
       await page.getByText(/历史补充 · 第 2 轮/).waitFor()
 
       const saved = await page.evaluate(async () => {
@@ -314,7 +338,13 @@ export const runRetainedCompressionCases = async (run) => {
       assert.equal(outcome.calls.length, 1)
       assert.equal(outcome.calls[0].summary, false)
       assert.match(outcome.calls[0].messages, /UNKNOWN_RAW_1.*UNKNOWN_RAW_3/)
-      await page.getByText('旧版未记录原因 · 2 轮').waitFor()
+      await page.evaluate(() => window.__audit.openContextSummary('retained-unknown'))
+      const row = page.getByTestId('compression-inline')
+      const reason = row.getByText('2 轮 · 旧版本没有记录原因。')
+      await row.locator('summary').waitFor()
+      assert.equal(await reason.isVisible(), false)
+      await row.locator('summary').click()
+      await reason.waitFor()
     }
   )
 

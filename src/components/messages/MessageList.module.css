@@ -71,6 +71,11 @@
   margin-inline-start: 5px;
 }
 
+::highlight(freeseek-search-hit) {
+  color: var(--fs-brand-ink);
+  background-color: var(--fs-accent-wash);
+}
+
 .scroll {
   position: relative;
   flex: 1;
@@ -122,12 +127,25 @@
 }
 
 .column {
+  /* The keyboard and fade geometry belongs to the scrollport. Do not restyle
+     the transcript on every frame of a keyboard or composer height change. */
+  --app-viewport-height: initial;
+  --app-viewport-top: initial;
+  --message-mask: initial;
+  --message-fade-top: initial;
+  --message-fade-bottom: initial;
+  --composer-height: initial;
   width: calc(var(--message-list-max-width) - 2 * var(--message-list-padding-horizontal));
   max-width: calc(100% - 40px);
   margin: 0 auto;
   /* 顶部悬浮栏与底部输入栏均为覆盖层，内容可滚到栏边并从栏底穿过 */
   padding-top: var(--message-list-top-inset, 0px);
   padding-bottom: var(--composer-inset, 150px);
+}
+.column > * {
+  /* Only the column consumes these insets. Keep them out of rich message bodies. */
+  --message-list-top-inset: initial;
+  --composer-inset: initial;
 }
 .loadEarlier,
 .loadLater {
@@ -147,6 +165,7 @@
   margin-bottom: 24px;
 }
 
+.scroll[data-reading-compression] ~ .toBottom,
 :global([data-ime-compact]) .toBottom {
   display: none;
 }

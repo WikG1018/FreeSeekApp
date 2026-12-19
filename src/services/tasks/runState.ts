@@ -49,6 +49,7 @@ export type AgentStopReason =
   | 'waiting-browser'
   | 'waiting-foreground'
   | 'waiting-runtime'
+  | 'runtime-offline'
   | 'runtime-interrupted'
   | 'criteria-unmet'
   | 'no-progress'
@@ -214,6 +215,7 @@ export const resumesInForeground = (reason: AgentStopReason | undefined) =>
   reason === 'waiting-browser' ||
   reason === 'waiting-foreground' ||
   reason === 'waiting-runtime' ||
+  reason === 'runtime-offline' ||
   reason === 'checkpoint-missing' ||
   reason === 'host-busy' ||
   reason === 'host-unavailable' ||
@@ -232,7 +234,7 @@ export const planConversation = (history: readonly Message[]) => {
     return undefined
   }
   const files = new Map<string, FileAttachment>()
-  let request = ''
+  const userTurns: string[] = []
   let draft: string[] | undefined
   // Stay on this branch and carry only the files from the current, unresolved planning exchange.
   for (let index = history.length - 1; index >= 1; index -= 2) {
@@ -245,7 +247,7 @@ export const planConversation = (history: readonly Message[]) => {
     ) {
       break
     }
-    request = input.content
+    userTurns.push(input.content)
     if (!draft && reply.task?.run?.status === 'awaiting-review') {
       draft = reply.task.plan.map(({ label }) => label)
     }
@@ -257,7 +259,8 @@ export const planConversation = (history: readonly Message[]) => {
   }
   return {
     revision: waiting.revision + (waiting.status === 'awaiting-review' ? 1 : 0),
-    request,
+    request: userTurns.at(-1) ?? '',
+    userTurns,
     draft,
     question: waiting.question,
     files: [...files.values()],

@@ -293,15 +293,73 @@ export const runCompressionQueueCases = async (run) => {
     assert.equal(await page.evaluate(() => window.__queueTest.calls.filter(({ input }) => !input).length), 1)
   })
 
+  await run('automatic compression stays in the conversation and answers without another tap', async (page) => {
+    await prepare(page, { pressure: true, holdSummary: true })
+    await page.evaluate(() => window.__audit.settings.setAutoCompress(true))
+    await draft(page).fill('请再核对一次设备交接情况。')
+    await composer(page).getByRole('button', { name: '发送', exact: true }).click()
+    await page.waitForFunction(() => window.__queueTest.releaseSummary)
+    const row = page.getByTestId('message-scroll').getByTestId('compression-inline')
+    await row.getByRole('progressbar', { name: '正在整理之前的聊天…' }).waitFor()
+    assert.doesNotMatch(await row.innerText(), /轮|%/)
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.equal(await rail(page).count(), 0)
+    const dir = process.env.FREESEEK_UX_EVIDENCE
+    if (dir) {
+      await row.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
+      await page.screenshot({ path: resolve(dir, 'inline-running.png') })
+    }
+    await page.evaluate(() => window.__queueTest.releaseSummary())
+    await page.evaluate(() => window.__audit.waitIdle())
+    await row.getByText('压缩成功', { exact: true }).waitFor()
+    assert.equal((await row.innerText()).trim(), '压缩成功')
+    assert.equal(await row.getByRole('button', { expanded: false }).count(), 1)
+    assert.equal(await page.getByRole('button', { name: '继续聊天', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.ok(await draft(page).isEditable())
+    const next = await row.evaluate(el => el.nextElementSibling?.getAttribute('data-message-id'))
+    const result = await page.evaluate(id => {
+      const a = window.__audit
+      const session = a.store.useChatStore.getState().sessionCache[id]
+      return { reply: session.messages.at(-1).id, calls: window.__queueTest.calls.filter(c => !c.input).length }
+    }, sessionId)
+    assert.equal(result.calls, 1)
+    assert.equal(next, result.reply, 'the notice belongs between the question and its reply')
+    if (dir) {
+      await row.locator('..').locator('[data-reply-reveal]').first().waitFor({ state: 'hidden' })
+      await page.screenshot({ path: resolve(dir, 'inline-complete.png') })
+    }
+    const summariesBeforeFollowup = await page.evaluate(() => {
+      const a = window.__audit
+      const next = a.providers.useProviders.getState().profiles.find(p => p.model === 'reply-b')
+      a.providers.saveProvider({ ...next, contextWindows: { 'reply-b': 262144 } }, true)
+      return window.__queueTest.calls.filter(c => c.input).length
+    })
+    await draft(page).fill('还有其他建议吗？')
+    await composer(page).getByRole('button', { name: '发送', exact: true }).click()
+    await page.evaluate(() => window.__audit.waitIdle())
+    assert.equal(await page.evaluate(() => window.__queueTest.calls.filter(c => c.input).length), summariesBeforeFollowup)
+    assert.equal(await row.evaluate(el => el.nextElementSibling?.getAttribute('data-message-id')), result.reply,
+      'a follow-up without another compression must leave the notice on the original turn')
+    assert.equal(await page.evaluate(() => window.__queueTest.calls.filter(c => !c.input).length), 2)
+  })
+
   await run('compression queue expands the once-only warning and waits behind its original reply', async (page) => {
     await prepare(page, { pressure: true, holdSummary: true })
     await draft(page).fill('等待确认的第一条。')
     await composer(page).getByRole('button', { name: '发送', exact: true }).click()
-    await rail(page).filter({ hasText: '建议压缩历史' }).waitFor()
+    const transcript = page.getByTestId('message-scroll')
+    await transcript.getByRole('button', { name: '压缩后发送', exact: true }).waitFor()
+    assert.equal(await rail(page).count(), 0)
+    await page.evaluate(id => window.__audit.openContextSummary(id), sessionId)
+    assert.equal(await transcript.getByRole('button', { name: '开始压缩', exact: true }).count(), 0)
+    assert.equal(await page.evaluate(() => window.__queueTest.calls.length), 0)
+    const evidence = process.env.FREESEEK_UX_EVIDENCE
+    if (evidence) await page.screenshot({ path: resolve(evidence, 'inline-choice.png') })
     await fillAndQueue(page, '压缩时排的第二条。', 1)
-    await rail(page).click()
-    await details(page).getByRole('button', { name: '开始压缩', exact: true }).click()
+    await transcript.getByRole('button', { name: '压缩后发送', exact: true }).click()
     await page.waitForFunction(() => window.__queueTest.releaseSummary)
+    await transcript.getByTestId('compression-inline').getByRole('progressbar').waitFor()
     const before = await page.evaluate(() => {
       const fixture = window.__queueTest
       fixture.failSummary = true

@@ -482,7 +482,7 @@ export const runMobileAgentCases = async (run, configure) => {
   )
 
   await run(
-    'mobile Agent scopes cross-app assistance separately and keeps controls and screen contents off the wire',
+    'mobile Agent scopes cross-app assistance separately and keeps screen contents out of task history',
     async (page) => {
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('agentTools'))
       await page.locator('#fs-startup').waitFor({ state: 'hidden' })
@@ -513,6 +513,16 @@ export const runMobileAgentCases = async (run, configure) => {
       await page.getByText(/已就绪。试试/).waitFor()
       assert.equal(await toggle.getAttribute('aria-checked'), 'true')
       assert.equal(await base.getAttribute('aria-checked'), 'false')
+      const auto = page.getByRole('switch', { name: '所有对话免确认', exact: true })
+      assert.equal(await auto.getAttribute('aria-checked'), 'false')
+      await auto.click()
+      assert.equal(await auto.getAttribute('aria-checked'), 'false')
+      await page.getByRole('button', { name: '开启免确认', exact: true }).click()
+      await page.waitForFunction(() => window.__assist.automatic === true)
+      assert.equal(await auto.getAttribute('aria-checked'), 'true')
+      await auto.click()
+      await page.waitForFunction(() => window.__assist.automatic === false)
+      assert.equal(await auto.getAttribute('aria-checked'), 'false')
       if (process.env.FREESEEK_TASK_PREVIEWS) {
         await page.setViewportSize({ width: 320, height: 690 })
         await toggle.scrollIntoViewIfNeeded()
@@ -636,14 +646,75 @@ export const runMobileAgentCases = async (run, configure) => {
         ],
         15,
       ])
+      const decisions = await page.evaluate(async () => {
+        const a = window.__audit
+        const f = window.__assist
+        const reads = []
+        const reports = []
+        const run = async (answer, app = '示例书店', query = '科幻') => {
+          f.screen = true
+          const runner = a.createTaskTools({
+            policy: a.settings.useSettings.getState().agentTools,
+            requestText: '在示例书店里搜索科幻', sessionId: 'fixture-chat', files: [],
+            phoneVision: true,
+            signal: new AbortController().signal,
+            publish: value => reports.push(value), load: async () => {}, save: async () => true,
+            delegate: async (prompt, frame) => {
+              reads.push([JSON.parse(prompt).stage, frame.image === 'temporary-screen-bytes'])
+              return answer
+            },
+          })
+          const result = await runner.execute('assist_phone', { action: 'search', app, query }, 3000)
+          reports.push(result)
+          return result.reason
+        }
+        const reasons = [await run('search'), await run('tap anything'), await run('search', '网页指定应用'),
+          await run('search', '示例书店', '另一个关键词')]
+        if (JSON.stringify(reports).includes('temporary-screen-bytes')) throw Error('frame retained')
+        return [reads, f.decisions, reasons, f.chat]
+      })
+      assert.deepEqual(decisions, [
+        [['search', true], ['search', true]], ['search', 'unavailable'],
+        ['phone-results', 'phone-results', 'phone-clarify', 'phone-clarify'], 'fixture-chat',
+      ])
       await toggle.click()
       await page.waitForFunction(() => !window.__assist.consent)
       assert.equal(await toggle.getAttribute('aria-checked'), 'false')
       assert.equal(await page.evaluate(() => window.__assist.perms), 2)
+      const id = 'phone-vision-chat'
+      await configure(page, id, 'task')
+      const evidence = await page.evaluate(async id => {
+        const a = window.__audit
+        a.settings.setAgentTool('phoneAssist', true)
+        window.__assist.consent = true
+        const original = window.fetch
+        let turns = 0
+        const frames = []
+        window.fetch = async (url, init) => {
+          if (!new URL(url, location.href).pathname.endsWith('/anthropic/v1/messages')) return original(url, init)
+          const body = JSON.parse(init.body)
+          if (init.body.includes('temporary-screen-bytes')) {
+            const image = body.messages[0].content[1]
+            frames.push([body.messages.length, image?.source?.media_type, body.max_tokens, !!body.tools])
+            return a.response('search')
+          }
+          if (turns++) return a.response('已打开搜索结果。')
+          return window.__workflowTools([['assist_phone', { action: 'search', app: '示例书店', query: '科幻' }]], 'screen')
+        }
+        try {
+          a.drafts.setDraftText(id, '请在示例书店里搜索科幻')
+          a.store.sendMessage(id)
+          await a.waitIdle()
+          const session = a.store.useChatStore.getState().sessionCache[id]
+          return [turns, frames, window.__assist.decisions.at(-1), window.__assist.chat,
+            session.messages.at(-1).task?.steps.at(-1)?.detail, JSON.stringify(session).includes('temporary-screen-bytes')]
+        } finally { window.fetch = original }
+      }, id)
+      assert.deepEqual(evidence, [2, [[1, 'image/jpeg', 128, false]], 'search', id, 'phone-results', false])
     },
     (context) =>
       context.addInitScript(() => {
-        const info = (window.__assist = { perms: 0, jobs: 0, ready: false, consent: false })
+        const info = (window.__assist = { perms: 0, jobs: 0, ready: false, consent: false, automatic: false, decisions: [] })
         window.CapacitorCustomPlatform = { name: 'android' }
         window.Capacitor = {
           PluginHeaders: [
@@ -652,6 +723,8 @@ export const runMobileAgentCases = async (run, configure) => {
               methods: [
                 'assistStatus',
                 'setAssist',
+                'setAutomatic',
+                'seeResult',
                 'request',
                 'cancel',
                 'addListener',
@@ -659,9 +732,18 @@ export const runMobileAgentCases = async (run, configure) => {
               ].map((name) => ({ name, rtype: name === 'addListener' ? 'callback' : 'promise' })),
             },
           ],
-          nativeCallback: () => 'listener',
+          nativeCallback: (_, method, options, callback) => {
+            if (method === 'addListener' && options.eventName === 'assistFrame') info.frame = callback
+            return 'listener'
+          },
           nativePromise: async (plugin, method, options) => {
             if (plugin !== 'PhoneActions') return {}
+            if (method === 'setAutomatic') info.automatic = options.enabled
+            if (method === 'seeResult') {
+              info.decisions.push(options.choice)
+              info.complete({ status: 'results' })
+              return {}
+            }
             if (method === 'setAssist') {
               info.consent = options.enabled
               info.perms++
@@ -670,9 +752,20 @@ export const runMobileAgentCases = async (run, configure) => {
               if (!options.assist) throw Error('Unexpected handoff')
               info.jobs++
               info.lastInput = options.input
+              info.chat = options.chat
+              if (info.screen) {
+                if (!options.vision) throw Error('missing screen reader')
+                return new Promise(resolve => {
+                  info.complete = resolve
+                  const send = job => info.frame({ job, stage: 'search', frame: 3, image: 'temporary-screen-bytes' })
+                  send('other-job')
+                  send(options.job)
+                  send(options.job)
+                })
+              }
               return { status: info.outcome, content: 'test private label' }
             }
-            return { ready: info.ready, consent: info.consent }
+            return { ready: info.ready, consent: info.consent, automatic: info.automatic }
           },
         }
       })
@@ -817,4 +910,146 @@ export const runMobileAgentCases = async (run, configure) => {
     await live.waitFor({ state: 'detached' })
     await page.getByText('三份资料都已读取。', { exact: true }).waitFor()
   })
+
+  // Use the real send, plan and approval paths. Only the provider and Android
+  // bridge are synthetic, so a rejected phone call must never reach the device.
+  const phoneBridge = context => context.addInitScript(() => {
+    window.__phoneCalls = []
+    window.CapacitorCustomPlatform = { name: 'android' }
+    window.Capacitor = {
+      PluginHeaders: [{
+        name: 'PhoneActions',
+        methods: ['request', 'cancel', 'addListener', 'removeListener'].map(name => ({
+          name, rtype: name === 'addListener' ? 'callback' : 'promise',
+        })),
+      }],
+      nativeCallback: () => 'listener',
+      nativePromise: async (plugin, method, options) => {
+        if (plugin === 'PhoneActions' && method === 'request') {
+          window.__phoneCalls.push(options.input)
+          return { status: 'results' }
+        }
+        return {}
+      },
+    }
+  })
+
+  const phoneRun = async (page, id, { messages, resume, query = '星巴克' }) => {
+    await configure(page, id, resume ? 'task' : 'plan')
+    return page.evaluate(async ({ id, messages, resume, query }) => {
+      const a = window.__audit
+      a.settings.setAgentTool('phoneAssist', true)
+      const original = window.fetch
+      const calls = window.__phoneCalls = []
+      let rounds = 0
+      if (resume) {
+        await a.seed([a.fixtures.session({
+          id, mode: 'agent', agentRunMode: 'task', title: '继续跨应用任务',
+          messages: [
+            a.fixtures.user('resume-question', '帮我在微信里搜索星巴克'),
+            a.fixtures.assistant('resume-reply', '需要回到前台继续。', {
+              status: 'stopped',
+              task: {
+                steps: resume.steps ?? [], plan: [], artifacts: [],
+                run: {
+                  id: 'resume-reply', mode: 'task', status: 'paused',
+                  reason: resume.reason ?? 'waiting-foreground',
+                  revision: 0, criteria: [], met: [], budgetMinutes: 15, budgetRequests: 30,
+                  requestLimit: 30, segmentRequests: 1, totalRequests: 1, startedAt: Date.now() - 1000,
+                  elapsedMs: 1000,
+                },
+              },
+            }),
+          ],
+        })])
+      }
+      const drafts = resume ? 0 : messages.length
+      window.fetch = async (url, init) => {
+        if (!new URL(url, location.href).pathname.endsWith('/anthropic/v1/messages')) return original(url, init)
+        rounds++
+        if (rounds <= drafts) return window.__workflowTools([['update_task_plan', {
+          steps: [{ label: '在微信搜索' + query, status: 'todo' }],
+        }]], 'draft-' + rounds)
+        if (rounds === drafts + 1) return window.__workflowTools([
+          ['assist_phone', { action: 'search', app: '微信', query }],
+        ], 'phone')
+        return a.response('已处理。')
+      }
+      try {
+        for (const text of messages) {
+          a.drafts.setDraftText(id, text)
+          a.store.sendMessage(id)
+          await a.waitIdle()
+          if (!resume && (await a.db.loadSession(id)).messages.at(-1).task?.run?.status !== 'awaiting-review') {
+            throw Error('Missing draft for ' + id)
+          }
+        }
+        if (!resume) {
+          const draft = (await a.db.loadSession(id)).messages.at(-1)
+          if (!a.store.approveAgentPlan(id, draft.id, draft.task.run.revision)) throw Error('Approval failed')
+          await a.waitIdle()
+        }
+        const last = (await a.db.loadSession(id)).messages.at(-1)
+        const phone = last.task?.steps.findLast(step => step.kind === 'phone')
+        return { status: last.task?.run?.status, detail: phone?.detail, calls, rounds }
+      } finally {
+        window.fetch = original
+      }
+    }, { id, messages, resume, query })
+  }
+
+  await run('mobile Agent keeps the original phone request after plan feedback and conversational resumes', async page => {
+    const expected = {
+      calls: [{ action: 'search', app: '微信', query: '星巴克' }], status: 'completed', detail: 'phone-results',
+    }
+    const plan = await phoneRun(page, 'phone-revision', {
+      messages: ['帮我在微信里搜索星巴克', '第二步改成截屏确认后再搜'],
+    })
+    assert.deepEqual(plan, { ...expected, rounds: 4 })
+    const resumed = await phoneRun(page, 'phone-resume', { messages: ['继续吧'], resume: {} })
+    assert.deepEqual(resumed, { ...expected, rounds: 2 })
+  }, phoneBridge)
+
+  await run('mobile Agent phone instructions survive an export request and intermediate plan edits', async page => {
+    for (const [id, messages] of [
+      ['phone-export', ['帮我在微信里搜索星巴克', '把结果导出为 Excel 表格']],
+      ['phone-revise-keyword', ['帮我在微信里搜咖啡', '把搜索词改成星巴克', '只看前三条']],
+      ['phone-change-query', ['在微信搜索咖啡', '别搜咖啡，改搜星巴克']],
+      ['phone-reinstate', ['不要再操作手机', '现在请在微信搜索星巴克']],
+      ['phone-unrelated-limit', ['在微信搜索星巴克', '不要导出文件，只列出结论']],
+    ]) {
+      const result = await phoneRun(page, id, { messages })
+      assert.equal(result.detail, 'phone-results', id)
+      assert.deepEqual(result.calls, [{ action: 'search', app: '微信', query: '星巴克' }])
+    }
+  }, phoneBridge)
+
+  await run('mobile Agent phone validation never joins tokens across turns or accepts model-only instructions', async page => {
+    for (const [id, messages] of [
+      ['phone-foreign-label', ['在微信查资料', '列出三条']],
+      ['phone-joined-query', ['在微信搜星巴', '克制一点，少写几条']],
+      ['phone-joined-app', ['搜索星巴克，范围略微', '信号差的时候等一下']],
+      ['phone-withdrawn', ['在微信里搜索星巴克', '不要再操作手机，只给文字说明']],
+      ['phone-cancelled-app', ['在微信里搜索星巴克', '不用微信，改用其他方式']],
+      ['phone-cancelled-word', ['在微信里搜索星巴克', '别搜星巴克，改搜书店']],
+      ['phone-replaced-word', ['在微信里搜索星巴克', '搜索词改成书店']],
+      ['phone-withdrawn-en', ['Search 微信 for 星巴克', 'Do not use my phone. Just explain.']],
+    ]) {
+      const result = await phoneRun(page, id, { messages })
+      assert.equal(result.detail, 'phone-clarify', id)
+      assert.deepEqual(result.calls, [])
+    }
+  }, phoneBridge)
+
+  await run('mobile Agent phone continuation respects retry confirmation and never repeats a completed action', async page => {
+    for (const [id, text, resume] of [
+      ['phone-retry-guard', '继续吧', { reason: 'tool-unconfirmed' }],
+      ['phone-already-ran', '继续吧', { steps: [{ id: 'prior', kind: 'phone', status: 'done', detail: 'phone-results' }] }],
+      ['phone-unrelated', '继续写周报，不要操作手机', {}],
+    ]) {
+      const result = await phoneRun(page, id, { messages: [text], resume })
+      assert.deepEqual(result.calls, [], id)
+      if (resume.reason) assert.equal(result.rounds, 0)
+    }
+  }, phoneBridge)
 }

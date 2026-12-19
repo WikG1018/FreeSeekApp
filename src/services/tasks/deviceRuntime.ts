@@ -20,6 +20,7 @@ export type RuntimeInfo = {
   downloadFailure?: string
 }
 export const runtimeStages = [
+  'connecting',
   'preparing',
   'reading',
   'writing',
@@ -32,6 +33,8 @@ export type RuntimeStage = (typeof runtimeStages)[number]
 type Job = { state: string; path?: string; stage?: string; output?: string }
 const native = registerPlugin<{
   status(): Promise<RuntimeInfo>
+  checkConnection(): Promise<{ connected: boolean }>
+  openRuntimeSettings(): Promise<void>
   download(): Promise<RuntimeInfo>
   install(): Promise<void>
   dependency(input: {
@@ -54,6 +57,8 @@ export const runtimeInfo = () =>
     : Promise.resolve<RuntimeInfo>({ compatible: false, installed: false, availableBytes: 0 })
 export const downloadRuntime = () => native.download()
 export const installRuntime = () => native.install()
+export const checkRuntimeConnection = async () => (await native.checkConnection()).connected === true
+export const openRuntimeSettings = () => native.openRuntimeSettings()
 export const runtimeInstallError = (error: unknown) => {
   const code = (error as { code?: string } | undefined)?.code
   if (code === 'runtime-install-permission') {
@@ -358,16 +363,25 @@ export async function executeRuntimeJob(
   onProgress?: (stage: RuntimeStage | undefined, output: string) => void
 ): Promise<Result> {
   let current: Job
+  const connecting = setTimeout(() => {
+    if (!signal.aborted) {
+      onProgress?.('connecting', '')
+    }
+  }, 450)
   try {
     current = await native.job({ id: job.id })
   } catch (error) {
     if (job.submitted) { throw error }
     throw new RuntimeLookupError(error instanceof Error ? error.message : 'runtime-provider-unavailable')
+  } finally {
+    clearTimeout(connecting)
   }
+  signal.throwIfAborted()
   if (current.state === 'new') {
     if (job.submitted) {
       throw Error('runtime-interrupted')
     }
+    onProgress?.('preparing', '')
     const zip = await input()
     const chunkSize = 192 * 1024
     for (let i = 0; i < zip.length; i += chunkSize) {

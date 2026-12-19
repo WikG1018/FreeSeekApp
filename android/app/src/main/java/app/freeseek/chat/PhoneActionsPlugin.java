@@ -17,7 +17,6 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import org.json.JSONObject;
@@ -45,7 +44,7 @@ public final class PhoneActionsPlugin extends Plugin {
         String action = input.optString("action");
         switch (action) {
             case "open_app":
-                return new Proposal(null, zh ? "选择要打开的应用" : "Choose an app to open",
+                return new Proposal(null, zh ? "打开应用" : "Open app",
                     field(input, "text", 60));
             case "map": {
                 String place = field(input, "text", 200);
@@ -117,7 +116,11 @@ public final class PhoneActionsPlugin extends Plugin {
         running = false;
         ui.removeCallbacks(timeout);
         if (prompt != null) { prompt.dismiss(); prompt = null; }
-        if (call != null) call.resolve(new JSObject().put("status", status));
+        if (call != null) {
+            DiagnosticsLog.record(getContext(), "chat", "phone.request.finished", new JSObject()
+                .put("assist", call.getBoolean("assist", false)).put("status", status));
+            call.resolve(new JSObject().put("status", status));
+        }
     }
 
     private boolean active() {
@@ -162,13 +165,30 @@ public final class PhoneActionsPlugin extends Plugin {
         }
     }
 
-    private boolean allowed() {
-        return getContext().getSharedPreferences("phone-assist", 0).getBoolean("disclosed", false);
+    private PhoneAccess access() { return new PhoneAccess(getContext()); }
+
+    private boolean enabledInSystem() {
+        try {
+            var manager = getContext().getSystemService(android.view.accessibility.AccessibilityManager.class);
+            for (var service : manager.getEnabledAccessibilityServiceList(
+                    android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+                var info = service.getResolveInfo().serviceInfo;
+                if (getContext().getPackageName().equals(info.packageName) &&
+                        PhoneAssistService.class.getName().equals(info.name)) return true;
+            }
+        } catch (RuntimeException ignored) { /* Connected service is still authoritative. */ }
+        return false;
     }
 
     private void settle(PluginCall call) {
-        call.resolve(new JSObject().put("ready", PhoneAssistService.current() != null)
-            .put("consent", allowed()));
+        var prefs = access();
+        boolean ready = PhoneAssistService.current() != null;
+        var state = new JSObject().put("ready", ready).put("systemEnabled", ready || enabledInSystem())
+            .put("consent", prefs.consent()).put("automatic", prefs.automatic())
+            .put("hasChats", prefs.hasChats()).put("vision", android.os.Build.VERSION.SDK_INT >= 34)
+            .put("notices", androidx.core.app.NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
+        DiagnosticsLog.record(getContext(), "settings", "phone.service.status", state);
+        call.resolve(state);
     }
 
     @PluginMethod public void assistStatus(PluginCall call) {
@@ -182,33 +202,72 @@ public final class PhoneActionsPlugin extends Plugin {
                 call.reject("Open FreeSeek to enable this feature");
                 return;
             }
-            getContext().getSharedPreferences("phone-assist", 0).edit().putBoolean("disclosed", enable).apply();
             var service = PhoneAssistService.current();
             if (!enable) {
+                access().consent(false);
                 stopPending();
-                if (service != null) service.disableSelf();
+                if (service != null) {
+                    try { service.disableSelf(); } catch (RuntimeException ignored) { /* Grant already cleared. */ }
+                }
             } else if (service == null) {
                 try {
                     getActivity().startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                 } catch (RuntimeException ignored) {
-                    call.reject("Accessibility settings unavailable");
-                    return;
+                    DiagnosticsLog.warn(getContext(), "settings", "phone.settings.unavailable", new JSObject());
+                    try { getActivity().startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+                    catch (RuntimeException unavailable) { call.reject("Accessibility settings unavailable"); return; }
                 }
             }
+            if (enable) access().consent(true);
             settle(call);
+        });
+    }
+
+    @PluginMethod public void setAutomatic(PluginCall call) {
+        ui.post(() -> {
+            boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+            if (enabled && (!active() || pending != null || !getActivity().hasWindowFocus()
+                    || !access().consent() || PhoneAssistService.current() == null)) {
+                call.reject("Open assistance settings first");
+                return;
+            }
+            if (!enabled) stopPending();
+            access().automatic(enabled);
+            settle(call);
+        });
+    }
+
+    @PluginMethod public void forgetAccess(PluginCall call) {
+        ui.post(() -> {
+            String chat = call.getString("chat");
+            if (pending != null && (chat == null || chat.equals(pending.getString("chat")))) stopPending();
+            access().forget(chat);
+            call.resolve();
+        });
+    }
+
+    @PluginMethod public void seeResult(PluginCall call) {
+        ui.post(() -> {
+            var service = PhoneAssistService.current();
+            if (running && pending != null && service != null && pending.getString("job","").equals(call.getString("job"))) {
+                service.decision(call.getString("job"), call.getInt("frame", -1), call.getString("choice", ""));
+            }
+            call.resolve();
         });
     }
 
     private void startFlow(PluginCall call, Intent intent, PhoneFlow flow, boolean zh) {
         if (pending != call || !active()) { finish("cancelled"); return; }
         var service = PhoneAssistService.current();
-        if (service == null || !allowed()) { finish("permission"); return; }
+        if (service == null || !access().consent()) { finish("permission"); return; }
         String job = call.getString("job", "");
         if (job.isEmpty()) { finish("invalid"); return; }
         ui.removeCallbacks(timeout);
         running = true;
         try {
-            if (!service.start(job, intent.getComponent().getPackageName(), flow, zh,
+            boolean vision = Boolean.TRUE.equals(call.getBoolean("vision", false));
+            if (!service.start(job, call.getString("chat", ""), intent.getComponent().getPackageName(), flow, zh,
+                vision ? frame -> { if (pending == call) notifyListeners("assistFrame", frame); } : null,
                 status -> { if (pending == call) finish(status); })) {
                 if (pending == call) finish("unavailable");
                 return;
@@ -221,7 +280,7 @@ public final class PhoneActionsPlugin extends Plugin {
         }
     }
 
-    private void chooseApp(PluginCall call, String suggestion, PhoneFlow flow, boolean zh) {
+    private void resolveApp(PluginCall call, String suggestion, PhoneFlow flow, boolean zh) {
         Activity activity = getActivity();
         var manager = activity.getPackageManager();
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -236,36 +295,54 @@ public final class PhoneActionsPlugin extends Plugin {
                     var item = app.activityInfo;
                     if (!item.exported || activity.getPackageName().equals(item.packageName)) continue;
                     String label = app.loadLabel(manager).toString().replaceAll("[\\p{Cc}\\p{Cf}]", "").trim();
-                    if (flow != null && (PhoneFlow.restricted(item.packageName, label) ||
-                        (home != null && item.packageName.equals(home.activityInfo.packageName)))) continue;
+                    if (PhoneFlow.restricted(item.packageName, label) ||
+                        (home != null && item.packageName.equals(home.activityInfo.packageName))) continue;
                     names.put(app, label);
                     apps.add(app);
                 }
-                String hint = suggestion.toLowerCase(Locale.ROOT);
-                apps.sort(Comparator.comparingInt((ResolveInfo a) -> names.get(a).equalsIgnoreCase(hint) ? 0 :
-                    names.get(a).toLowerCase(Locale.ROOT).contains(hint) ? 1 : 2)
-                    .thenComparing(names::get, String.CASE_INSENSITIVE_ORDER));
+                String[] labels = new String[apps.size()], packages = new String[apps.size()];
+                for (int i = 0; i < apps.size(); i++) {
+                    labels[i] = names.get(apps.get(i));
+                    packages[i] = apps.get(i).activityInfo.packageName;
+                }
+                int index = PhoneAccess.match(suggestion, labels, packages);
                 ui.post(() -> {
                     if (pending != call) return;
-                    if (!active() || apps.isEmpty()) { finish("unavailable"); return; }
-                    String[] labels = new String[apps.size()];
-                    for (int i = 0; i < apps.size(); i++) {
-                        ResolveInfo app = apps.get(i);
-                        labels[i] = names.get(app) + "\n" + app.activityInfo.packageName;
-                    }
+                    if (!active()) { finish("cancelled"); return; }
+                    if (index < 0) { finish(index == -2 ? "ambiguous-app" : "no-app"); return; }
+                    var item = apps.get(index).activityInfo;
+                    Intent intent = new Intent(launcher).setClassName(item.packageName, item.name);
+                    String chat = call.getString("chat", "");
+                    boolean assist = flow != null || access().consent();
+                    boolean approved = access().granted(chat, assist);
+                    Runnable run = () -> {
+                        if (pending != call || !active()) { if (pending == call) finish("cancelled"); return; }
+                        if (flow != null) startFlow(call, intent, flow, zh);
+                        else launch(intent);
+                    };
                     try {
-                        var picker = new PhonePicker(activity, suggestion, flow, zh, labels);
-                        show(builder().setView(picker.layout)
+                        DiagnosticsLog.record(getContext(), "chat", "phone.target.ready",
+                            new JSObject().put("confirmedBefore", approved).put("assist", assist));
+                        if (approved) {
+                            if (!getActivity().hasWindowFocus()) { finish("unavailable"); return; }
+                            run.run();
+                            return;
+                        }
+                        String preview = (zh ? "打开「" + labels[index] + "」" : "Open “" + labels[index] + "”")
+                            + (flow != null ? "\n" + flow.preview(zh) : "") + "\n\n";
+                        String scope = assist
+                            ? (zh ? "此对话可打开你点名的应用、识别页面、跳过开屏广告、搜索和翻页。可识图时，页面截图会发给当前模型。权限和登录由你处理。"
+                                : "This chat can open apps you name, recognize screens, skip startup ads, search and scroll. Screenshots go to the current vision model when supported. You handle sign-in and permissions.")
+                            : (zh ? "本对话以后可以直接打开你点名的应用，不会操作里面的内容。"
+                                : "This chat can open apps you name without asking again. It cannot interact inside them.");
+                        show(builder().setTitle(zh ? "允许这个对话操作手机？" : "Allow this chat to use your phone?")
+                            .setMessage(preview + scope)
                             .setNegativeButton(zh ? "取消" : "Cancel", (dialog, which) -> finish("cancelled"))
-                            .setPositiveButton(flow != null ? (zh ? "开始这次任务" : "Start task") : (zh ? "打开应用" : "Open app"),
-                                (dialog, which) -> {
-                                    if (pending != call || picker.selected < 0) return;
-                                    var item = apps.get(picker.selected).activityInfo;
-                                    Intent intent = new Intent(launcher).setClassName(item.packageName, item.name);
-                                    if (flow == null) launch(intent);
-                                    else startFlow(call, intent, flow, zh);
-                                }));
-                        picker.attach(prompt.getButton(AlertDialog.BUTTON_POSITIVE));
+                            .setPositiveButton(zh ? "允许此对话" : "Allow this chat", (dialog, which) -> {
+                                if (pending != call || !active()) return;
+                                access().grant(chat, assist);
+                                run.run();
+                            }));
                     } catch (RuntimeException failure) { finish("unavailable"); }
                 });
             } catch (RuntimeException failure) {
@@ -286,13 +363,12 @@ public final class PhoneActionsPlugin extends Plugin {
                 String cancel = zh ? "取消" : "Cancel";
                 ui.postDelayed(timeout, 120000);
                 if (Boolean.TRUE.equals(call.getBoolean("assist", false))) {
-                    if (!allowed() || PhoneAssistService.current() == null) { finish("permission"); return; }
                     var flow = PhoneFlow.parse(call.getObject("input"));
-                    chooseApp(call, flow.app, flow, zh);
+                    connect(call, flow, zh, 0);
                     return;
                 }
                 Proposal item = describe(call.getObject("input"), zh);
-                if (item.intent() == null) { chooseApp(call, item.preview(), null, zh); return; }
+                if (item.intent() == null) { resolveApp(call, item.preview(), null, zh); return; }
                 show(builder().setTitle(item.title())
                     .setMessage(item.preview() + (item.preview().isEmpty() ? "" : "\n\n") +
                         (zh ? "由 Agent 提议。请核对本次操作，确认后交给系统处理。" :
@@ -301,6 +377,18 @@ public final class PhoneActionsPlugin extends Plugin {
                     .setPositiveButton(zh ? "允许这一次" : "Allow once", (dialog, which) -> launch(item.intent())));
             } catch (RuntimeException error) { finish("invalid"); }
         });
+    }
+
+    private void connect(PluginCall call, PhoneFlow flow, boolean zh, int attempt) {
+        if (pending != call) return;
+        if (!access().consent()) { finish("permission"); return; }
+        if (PhoneAssistService.current() != null) {
+            resolveApp(call, flow.app, flow, zh);
+        } else if (!enabledInSystem()) {
+            finish("permission");
+        } else if (attempt < 10) {
+            ui.postDelayed(() -> connect(call, flow, zh, attempt + 1), 240);
+        } else finish("disconnected");
     }
 
     private void stopPending() {

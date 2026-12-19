@@ -25,6 +25,7 @@ export const UserMessage = memo(function UserMessage({
   sessionId,
   message,
   retryUploadId,
+  matchedText,
   isFirst,
   isLast,
   busy,
@@ -36,6 +37,7 @@ export const UserMessage = memo(function UserMessage({
   message: UserMessageType
   /** 回答因补传附件失败可重试时为该回答 id */
   retryUploadId: string | null
+  matchedText?: string
   isFirst: boolean
   isLast: boolean
   busy: boolean
@@ -158,7 +160,7 @@ export const UserMessage = memo(function UserMessage({
       ) : (
         <>
           {message.content ? (
-            <ExpandableContent className={styles.bubble} text={message.content} messageBody />
+            <ExpandableContent className={styles.bubble} text={message.content} matchedText={matchedText} messageBody />
           ) : null}
           <div className={styles.bottom}>
             <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
