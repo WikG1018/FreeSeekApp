@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
   undoAutomaticMemory,
+  containsCredential,
   useAssistantLibrary,
   type MemoryActivity,
 } from '../../services/assistants/library.js'
@@ -38,7 +39,7 @@ const ActivityItem = ({ item }: { item: MemoryActivity }) => {
   }
   return (
     <SettingsDisclosure
-      title={item.current.text}
+      title={item.undone ? t('assistantMemoryUndone') : item.current.text}
       description={
         t(
           item.undone
@@ -61,7 +62,7 @@ const ActivityItem = ({ item }: { item: MemoryActivity }) => {
         />
       )}
       <div className={styles.activityActions}>
-        {source === undefined && (
+        {!item.undone && source === undefined && (
           <Button variant="outlined" size="s" disabled={busy} onClick={() => void loadSource()}>
             {t('assistantViewMemorySource')}
           </Button>
@@ -98,7 +99,11 @@ const ActivityItem = ({ item }: { item: MemoryActivity }) => {
 
 export const MemoryActivityPage = () => {
   const t = useTranslate()
-  const { activity, suggestions } = useAssistantLibrary((state) => state.data)
+  const data = useAssistantLibrary((state) => state.data)
+  const activity = data.activity.filter(
+    (e) => !containsCredential(e.current.text) && !containsCredential(e.prior?.text ?? '')
+  )
+  const suggestions = data.suggestions.filter((s) => !containsCredential(s.text))
   return (
     <>
       {activity.length ? (

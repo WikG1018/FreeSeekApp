@@ -35,6 +35,8 @@ import org.json.JSONObject;
 
 @CapacitorPlugin(name = "PublicWeb")
 public class PublicWebPlugin extends Plugin {
+    private static final Pattern IMAGE = Pattern.compile(
+        "image/(?:png|jpeg|webp|gif)(?:;.*)?", Pattern.CASE_INSENSITIVE);
     private static final int MAX_BYTES = 1024 * 1024;
     private static final int MAX_REDIRECTS = 4;
     private static final int MAX_TIMEOUT_MS = 15000;
@@ -174,6 +176,12 @@ public class PublicWebPlugin extends Plugin {
     }
 
     static JSObject fetch(String url, boolean raw, boolean sameOrigin, long deadline, Transfer transfer) throws IOException {
+        return fetch(url, raw, sameOrigin, deadline, transfer, false);
+    }
+
+    private static JSObject fetch(String url, boolean raw, boolean sameOrigin, long deadline,
+                                  Transfer transfer, boolean picture) throws IOException {
+        int maxBytes = picture ? 5 * 1024 * 1024 : MAX_BYTES;
         HttpUrl target = validate(HttpUrl.parse(url));
         String initialHost = target.host();
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -181,7 +189,8 @@ public class PublicWebPlugin extends Plugin {
             if (remaining <= 0) throw new ReadFailure("timeout");
             if (transfer.cancelled) throw new ReadFailure("cancelled");
 
-            String accept = raw && target.host().equals("api.github.com")
+            String accept = picture ? "image/jpeg, image/png, image/webp, image/gif"
+                : raw && target.host().equals("api.github.com")
                 ? "application/vnd.github.raw+json"
                 : "text/html, text/plain, application/json, application/xml;q=0.9, */*;q=0.1";
             Request request = new Request.Builder().url(target)
@@ -199,7 +208,7 @@ public class PublicWebPlugin extends Plugin {
                     String location = response.header("Location");
                     if (location == null || hop == MAX_REDIRECTS) throw new ReadFailure("redirect");
                     target = validate(target.resolve(location));
-                    if (sameOrigin && !initialHost.equals(target.host())) throw new ReadFailure("blocked");
+                    if ((sameOrigin || picture) && !initialHost.equals(target.host())) throw new ReadFailure("blocked");
                     continue;
                 }
                 String type = response.header("Content-Type", "");
@@ -215,7 +224,7 @@ public class PublicWebPlugin extends Plugin {
                 result.put("headers", headers);
                 if (!response.isSuccessful()) return result;
                 String encoding = response.header("Content-Encoding", "identity");
-                if (!TEXT.matcher(type).matches() || !encoding.equalsIgnoreCase("identity") ||
+                if (!(picture ? IMAGE : TEXT).matcher(type).matches() || !encoding.equalsIgnoreCase("identity") ||
                     response.body() == null) return result.put("error", "unsupported");
 
                 try (InputStream input = response.body().byteStream()) {
@@ -223,7 +232,7 @@ public class PublicWebPlugin extends Plugin {
                     byte[] buffer = new byte[8192];
                     boolean truncated = false;
                     for (int count; (count = input.read(buffer)) != -1; ) {
-                        int accepted = Math.min(count, MAX_BYTES - bytes.size());
+                        int accepted = Math.min(count, maxBytes - bytes.size());
                         bytes.write(buffer, 0, accepted);
                         if (accepted < count) {
                             truncated = true;
@@ -269,7 +278,7 @@ public class PublicWebPlugin extends Plugin {
             try {
                 result = fetch(call.getString("url", ""), call.getBoolean("raw", false),
                     call.getBoolean("sameOrigin", false),
-                    started + timeout, transfer);
+                    started + timeout, transfer, call.getBoolean("picture", false));
             } catch (IOException | IllegalArgumentException error) {
                 String code = fetchError(transfer, error);
                 result = new JSObject().put("error", code);

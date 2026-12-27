@@ -1,5 +1,6 @@
 import type { MouseEvent } from 'react'
 import type { Source } from '../../services/chat/view.js'
+import { openWebsite } from '../base/openWebsite.js'
 import { httpLink } from '../../utils/openExternal.js'
 import { HoverCard, type HoverCardTrigger } from './HoverCard.js'
 import { SourceCard } from './SourceCard.js'
@@ -16,7 +17,7 @@ export const CitationLink = ({ source }: { source: Source }) => {
   const open = (event: MouseEvent<HTMLElement>) => {
     event.preventDefault()
     event.stopPropagation()
-    window.open(url, '_blank', 'noopener,noreferrer')
+    void openWebsite(url)
   }
   const renderTrigger: HoverCardTrigger = ({ domRef, domProps }) => (
     <span ref={domRef} className="ds-markdown-cite" {...domProps} role="link" onClick={open}>

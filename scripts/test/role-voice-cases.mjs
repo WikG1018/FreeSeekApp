@@ -5,6 +5,27 @@ import { runRoleEditorCases } from './role-editor-cases.mjs'
 
 /** 回归覆盖角色配音标记、语音输入与对话内朗读。 */
 export const runRoleVoiceCases = async (run) => {
+  await run('role markers preserve ordinary profiles, access rules, tables, math and indented code', async page => {
+    const samples = [
+      '配电室｜角色：项目经理｜权限：只读',
+      '姓名：张三 | 性别：男 | 部门：设计部',
+      '文件名 | 别名：合同A',
+      '姓名 | 信息\n--- | ---\n张三 | 性别：男',
+      '| 注册人 | 信息 |\n|---|---|\n| A | 【性别：男｜年龄：30】 |',
+      '【角色：财务｜权限：导出】有权限访问。',
+      '这里的符号 ⟦a+b⟧ 表示取整。',
+      '    旁白｜音色：茉莉｜语气：平缓',
+    ]
+    const actual = await page.evaluate(async texts => {
+      const a = window.__audit
+      const share = await a.photoShare()
+      return texts.map(text => {
+        const msg = a.fixtures.assistant('msg', text)
+        return [a.roleMarkers.stripRoleMarkers(text), a.chatView.buildReplyView(msg,false).answer?.text?.trim(), share.shareReplyText(msg).trim()]
+      })
+    }, samples)
+    assert.deepEqual(actual, samples.map(text => [text,text.trim(),text.trim()]))
+  })
   await run('ASR retries the same recording and adds the Chinese transcript to the draft', async (page) => {
     const recordings = []
     await page.route('**/v1/tools/asr', async (route) => {
@@ -361,6 +382,79 @@ export const runRoleVoiceCases = async (run) => {
       assert.equal(r.plain, '你别管我。')
     }
   )
+
+  await run('role markers preserve citations, intervals and Markdown table cells while streaming', async (page) => {
+    await page.evaluate(() => {
+      const a = window.__audit
+      const samples = [
+        '参考［1］、［2］的结果。',
+        '公差范围［0, 1）且取值应小于1。',
+        '前文［括号尚未结束，后文仍应保留。',
+        '| 人物 | 职务 |\n|---|---|\n| 张三 | 角色：项目经理 |\n| 姓名 | 性别：男 |\n| Name | Speaker: Mary |',
+        '人物 | 职务\n--- | ---\n张三 | 角色：项目经理\n时间 | 周一',
+      ]
+      for (const enabled of [false, true]) {
+        a.settings.setRoleVoice({ enabled })
+        for (const sample of samples) {
+          for (let i = 1; i <= sample.length; i++) {
+            const text = sample.slice(0, i)
+            const reply = a.fixtures.assistant('answer', text)
+            const visible = a.chatView.buildReplyView(reply, i < sample.length).answer
+            if (visible?.text !== text || visible.markdown !== text) {
+              throw new Error('Changed visible text: ' + text)
+            }
+          }
+          if (a.roleMarkers.parseRoleMarkers(sample, []).newRoles.length) throw new Error('Unexpected role')
+        }
+      }
+    })
+    const tagged = await parse(page, '［说话人：林悦｜语气：高兴］好呀！\n林悦｜语气：冷静\n好吧。')
+    assert.equal(tagged.plain, '好呀！\n\n好吧。')
+    assert.equal(tagged.segments.length, 2)
+  })
+
+  await run('role markers leave citations and table rows intact on copy and reload', async page => {
+    const text = '参考［1］，公差范围［0, 1）且取值应小于1。\n\n| 人物 | 职务 |\n|---|---|\n| 张三 | 角色：项目经理 |\n| 李四 | Speaker: Mary |'
+    await page.evaluate(async text => {
+      const a = window.__audit, f = a.fixtures
+      a.settings.setRoleVoice({ enabled: false })
+      await a.seed([f.session({ id: 'references', messages: [
+        f.user('question', '给出参考。'), f.assistant('answer', text),
+      ] })])
+    }, text)
+    const row = page.locator('[data-message-id="answer"]')
+    for (const reload of [false, true]) {
+      if (reload) {
+        await page.reload()
+        await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+        await page.evaluate(() => window.__audit.store.selectSession('references'))
+      }
+      await row.getByText('角色：项目经理', { exact: true }).waitFor()
+      assert.equal(await row.locator('tbody tr').count(), 2)
+      await page.evaluate(() => {
+        Object.defineProperty(navigator.clipboard, 'writeText', {
+          configurable: true, value: async value => { window.copiedReference = value },
+        })
+      })
+      await row.getByRole('button', { name: '复制', exact: true }).click()
+      assert.equal(await page.evaluate(() => window.copiedReference), text)
+    }
+  })
+
+  await run('role markers resolve unique short names in the current reply without merging distinct speakers', async (page) => {
+    const intro = '「说话人：林黛玉｜声线：女声｜音色：茉莉｜重要性：主角」\n我是林黛玉。\n'
+    const next = '「说话人：黛玉｜语气：平静」\n无妨。'
+    const first = await parse(page, intro)
+    const split = await parse(page, next, first.newRoles)
+    const together = await parse(page, intro + next)
+    assert.equal(together.newRoles.length, 1)
+    assert.equal(together.segments[1].roleId, split.segments[0].roleId)
+    for (const suffix of ['⟦新角色：黛玉⟧你好。', '「说话人：黛玉｜声线：男声」\n你好。']) {
+      assert.equal((await parse(page, intro + suffix)).newRoles.length, 2)
+    }
+    const ambiguous = await parse(page, intro + '⟦新角色：王黛玉⟧你好。\n' + next)
+    assert.equal(ambiguous.newRoles.length, 3)
+  })
 
   await run('role markers preserve literal tags inside Markdown code', async (page) => {
     const tick = String.fromCharCode(96)

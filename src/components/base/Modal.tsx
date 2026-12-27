@@ -77,6 +77,7 @@ export const Modal = ({
   mainClassName,
   scrollEdgeFeedback = false,
   onDismissStart,
+  onRequestDismiss,
   onClose,
 }: {
   title: ReactNode
@@ -100,6 +101,8 @@ export const Modal = ({
   scrollEdgeFeedback?: boolean
   /** Called once when dismissal begins, before the visual exit finishes. */
   onDismissStart?: () => void
+  /** Intercept a user-initiated dismissal before starting the exit animation. */
+  onRequestDismiss?: () => void
   onClose: () => void
 }) => {
   const t = useTranslate()
@@ -129,6 +132,10 @@ export const Modal = ({
   const requestCloseRef = useRef<(fromFooter?: boolean) => void>(() => {})
   requestCloseRef.current = (fromFooter = false) => {
     if ((!dismissible && !fromFooter) || closingRef.current) {
+      return
+    }
+    if (!fromFooter && onRequestDismiss) {
+      onRequestDismiss()
       return
     }
     closingRef.current = true

@@ -7,6 +7,14 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from 'react'
+import { PictureActions } from '../search/PictureActions.js'
+import { PhotoCrop } from '../search/PhotoCrop.js'
+import { useGalleryMedia } from './useGalleryMedia.js'
+import {
+  useGalleryTrack,
+  reducedImageMotion as reduceMotion,
+  slideOffset,
+} from './useGalleryTrack.js'
 import { createPortal } from 'react-dom'
 import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16 } from '../base/icons.js'
@@ -44,17 +52,51 @@ const contactFrame = (points: Map<number, Point>) => {
     : { center: a, span: 0 }
 }
 
-const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+function visibleThumbnail(image: PreviewImage, index: number) {
+  if (!image.pictures || index === image.index) {
+    return image.thumbnail
+  }
+  const target = image.thumbnail.closest('.fs-pictures')?.children[index]?.querySelector('button')
+  return target instanceof HTMLButtonElement && target.querySelector('img')?.naturalWidth
+    ? target
+    : null
+}
 
 export const ImageViewer = memo(function ImageViewer({ image }: { image: PreviewImage }) {
   const t = useTranslate()
   const dialog = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLButtonElement>(null)
-  const picture = useRef<HTMLImageElement>(null)
+  const picture = useRef<HTMLElement | null>(null)
   const shade = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const [cropping, setCropping] = useState(false)
+  const gallery = useGalleryTrack(image)
+  const { index, reset } = gallery
+  const { pages, edits, applyEdit, retry } = useGalleryMedia(image, index)
+  const page = pages.get(index)
+  const edit = edits.get(index)
+  const frame = edit ?? page?.original ?? page?.preview
+  const source = image.draft?.originalImage ?? image.draft?.file ?? page?.original?.file
+  const ratio = (frame?.width ?? image.width) / (frame?.height ?? image.height)
+  const thumbnail = visibleThumbnail(image, index)
+  const tapTimer = useRef<number>()
+  const cancelTap = useCallback(() => {
+    clearTimeout(tapTimer.current)
+    tapTimer.current = undefined
+  }, [])
+  const navigate = (delta: number) => {
+    if (state.closing) {
+      return
+    }
+    cancelTap()
+    gallery.navigate(delta)
+  }
+  const bindPicture = useCallback((el: HTMLElement | null) => {
+    picture.current = el
+  }, [])
   const [failed, setFailed] = useState(false)
   const interaction = useRef({
+    index,
     view: FITTED_VIEW,
     fit: null as ImageFit | null,
     frame: 0,
@@ -101,6 +143,8 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
       return
     }
     state.closing = true
+    cancelTap()
+    gallery.finish()
     const img = picture.current
     if (!state.fit || !img?.animate || !shade.current || !closeButton.current || reduceMotion()) {
       closeImageViewer()
@@ -118,12 +162,14 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
     const buttonOpacity = getComputedStyle(closeButton.current).opacity
     cancelMotion()
     cancelAnimationFrame(state.frame)
-    const target = !failed && thumbnailFrame(image.thumbnail, state.fit)
+    const target =
+      !failed && thumbnail && (!image.pictures || frame) && thumbnailFrame(thumbnail, state.fit)
     const animation = img.animate(
       [from, target || { ...from, transform: `${from.transform} scale(0.97)`, opacity: 0 }],
       EXIT
     )
     animation.onfinish = closeImageViewer
+    dialog.current?.setAttribute('data-exiting', '')
     state.motion = [
       animation,
       shade.current.animate([{ opacity: shadeOpacity }, { opacity: 0 }], EXIT),
@@ -134,6 +180,13 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
     ]
   }
 
+  useLayoutEffect(
+    () => () => {
+      cancelTap()
+      cancelMotion()
+    },
+    [cancelTap, cancelMotion]
+  )
   const isTop = useModalStack(close)
   useDialogFocus(dialog, isTop)
 
@@ -147,14 +200,17 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
       return
     }
 
-    const measure = () => {
+    const switched = state.index !== index
+    state.index = index
+    const measure = (force = false) => {
       const area = touchArea.getBoundingClientRect()
       const previous = state.fit
       if (
         state.closing ||
         !area.width ||
         !area.height ||
-        (previous &&
+        (!force &&
+          previous &&
           previous.area.width === area.width &&
           previous.area.height === area.height &&
           previous.area.left === area.left &&
@@ -163,7 +219,7 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
         return
       }
 
-      const fit = fitImage(area, image)
+      const fit = fitImage(area, { width: ratio, height: 1 })
       state.fit = fit
       const { width, height } = fit
       img.style.width = `${width}px`
@@ -171,19 +227,29 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
       img.style.left = `${(area.width - width) / 2}px`
       img.style.top = `${(area.height - height) / 2}px`
       if (previous) {
-        cancelMotion()
-        state.view = boundedView(
-          {
-            scale: state.view.scale,
-            x: (state.view.x * width) / previous.width,
-            y: (state.view.y * height) / previous.height,
-          },
-          fit
-        )
-        state.points.clear()
-        state.baseline = null
-        state.moved = true
-        touchArea.removeAttribute('data-dragging')
+        const resized = previous.area.width !== area.width || previous.area.height !== area.height
+        if (resized) {
+          reset()
+        }
+        if ((switched && force) || resized) {
+          cancelMotion()
+          cancelTap()
+          state.points.clear()
+          state.baseline = null
+          state.moved = true
+          touchArea.removeAttribute('data-dragging')
+        }
+        state.view =
+          switched && force
+            ? FITTED_VIEW
+            : boundedView(
+                {
+                  scale: state.view.scale,
+                  x: (state.view.x * width) / previous.width,
+                  y: (state.view.y * height) / previous.height,
+                },
+                fit
+              )
       }
       cancelAnimationFrame(state.frame)
       paint()
@@ -206,13 +272,17 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
       }
     }
 
-    image.thumbnail.setAttribute('data-image-viewer-source', '')
-    measure()
-    const observer = new ResizeObserver(measure)
+    thumbnail?.setAttribute('data-image-viewer-source', '')
+    measure(true)
+    const observer = new ResizeObserver(() => measure())
     observer.observe(touchArea)
     const wheel = (event: WheelEvent) => {
       event.preventDefault()
-      if (state.fit && !state.closing && img.naturalWidth) {
+      if (
+        state.fit &&
+        !state.closing &&
+        (img instanceof HTMLImageElement ? img : img.querySelector('img'))?.naturalWidth
+      ) {
         cancelMotion()
         const at = point(event)
         const delta = Math.min(120, Math.max(-120, event.deltaY * (event.deltaMode ? 16 : 1)))
@@ -225,11 +295,13 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
     return () => {
       observer.disconnect()
       cancelAnimationFrame(state.frame)
-      cancelMotion()
       touchArea.removeEventListener('wheel', wheel)
-      image.thumbnail.removeAttribute('data-image-viewer-source')
+      thumbnail?.removeAttribute('data-image-viewer-source')
+      if (image.pictures && !state.closing) {
+        img.removeAttribute('style')
+      }
     }
-  }, [cancelMotion, image, moveTo, paint])
+  }, [cancelMotion, cancelTap, image, index, ratio, thumbnail, moveTo, paint, reset])
 
   const start = (event: PointerEvent<HTMLButtonElement>) => {
     if (state.closing || event.button !== 0 || state.points.size >= 2) {
@@ -237,6 +309,15 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
     }
     if (!state.points.size) {
       state.moved = false
+      if (state.view.scale === 1 && image.pictures) {
+        gallery.start(point(event), event.timeStamp)
+      }
+      if (tapTimer.current) {
+        clearTimeout(tapTimer.current)
+      }
+    } else {
+      cancelTap()
+      gallery.finish()
     }
     state.points.set(event.pointerId, point(event))
     state.baseline = { ...contactFrame(state.points), view: state.view }
@@ -254,7 +335,11 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
     const next = contactFrame(points)
     state.moved ||= movedBy(baseline.center, next.center) > 6
     if (state.moved) {
+      cancelTap()
       cancelMotion()
+      if (points.size === 1 && gallery.move(next.center)) {
+        return
+      }
       const scale = baseline.span
         ? (baseline.view.scale * next.span) / baseline.span
         : baseline.view.scale
@@ -266,13 +351,26 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
     if (!state.points.delete(event.pointerId)) {
       return
     }
+    const swiped = gallery.finish(
+      event.type === 'pointerup' ? point(event) : undefined,
+      event.timeStamp
+    )
+    if (swiped || event.type !== 'pointerup') {
+      cancelTap()
+    }
+    state.moved ||= swiped
     state.moved ||= event.type !== 'pointerup'
     state.baseline = state.points.size ? { ...contactFrame(state.points), view: state.view } : null
     if (!state.points.size) {
       event.currentTarget.removeAttribute('data-dragging')
       // Some WebViews suppress the synthetic click after a multi-touch gesture.
       // Complete later taps directly from their pointer event.
-      if (event.type === 'pointerup' && event.pointerType === 'touch' && !state.moved) {
+      if (
+        event.type === 'pointerup' &&
+        !image.pictures &&
+        event.pointerType === 'touch' &&
+        !state.moved
+      ) {
         close()
       }
     }
@@ -281,6 +379,14 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
     const { view, fit } = state
     if (!fit || state.closing || failed) {
+      return
+    }
+    if (cropping) {
+      return
+    }
+    if (image.pictures && view.scale === 1 && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      event.preventDefault()
+      navigate(event.key === 'ArrowRight' ? 1 : -1)
       return
     }
     let next: ImageView
@@ -322,11 +428,19 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
   return createPortal(
     <div
       className={styles.viewer}
+      data-gallery={image.pictures ? '' : undefined}
+      data-draft={image.draft ? '' : undefined}
+      data-cropping={cropping ? '' : undefined}
       role="dialog"
       aria-modal="true"
-      aria-label={image.name}
+      aria-label={image.pictures?.[index].alt ?? image.name}
       ref={dialog}
       onKeyDown={key}
+      onPointerDownCapture={(e) => {
+        if (e.target !== stage.current) {
+          cancelTap()
+        }
+      }}
     >
       <div ref={shade} className={styles.shade} />
       <button
@@ -340,20 +454,104 @@ export const ImageViewer = memo(function ImageViewer({ image }: { image: Preview
         onPointerCancel={end}
         onLostPointerCapture={end}
         onClick={(event) => {
-          if (event.detail === 0 || !state.moved) {
+          if (image.pictures && event.detail !== 0 && !state.moved && state.fit) {
+            if (tapTimer.current) {
+              clearTimeout(tapTimer.current)
+              tapTimer.current = undefined
+              cancelMotion()
+              const at = point(event)
+              moveTo(
+                state.view.scale > 1 ? FITTED_VIEW : zoomAround(state.view, state.fit, at, at, 2.4)
+              )
+            } else {
+              tapTimer.current = window.setTimeout(close, 260)
+            }
+          } else if (event.detail === 0 || !state.moved) {
             close()
           }
         }}
       >
-        <img
-          ref={picture}
-          className={styles.picture}
-          src={image.src}
-          alt={image.name}
-          draggable={false}
-          onError={() => setFailed(true)}
-        />
+        {image.pictures ? (
+          <span ref={gallery.track} className={styles.track} data-gallery-track="">
+            {image.pictures.slice(Math.max(0, index - 1), index + 2).map((hit, j) => {
+              const i = Math.max(0, index - 1) + j
+              const item = pages.get(i)
+              const displayed = edits.get(i) ?? item?.original
+              const active = i === index
+              return (
+                <span
+                  key={i}
+                  className={styles.slide}
+                  data-gallery-index={i}
+                  aria-hidden={!active}
+                  style={{ transform: slideOffset(i - index) }}
+                >
+                  <span ref={active ? bindPicture : undefined} className={styles.frame}>
+                    {item?.preview && !edits.has(i) && (
+                      <img
+                        src={item.preview.url}
+                        draggable={false}
+                        alt={item.original ? '' : hit.alt}
+                        className={styles.preview}
+                      />
+                    )}
+                    {displayed && (
+                      <img
+                        key={displayed.url}
+                        src={displayed.url}
+                        alt={hit.alt}
+                        draggable={false}
+                        className={styles.original}
+                      />
+                    )}
+                  </span>
+                </span>
+              )
+            })}
+          </span>
+        ) : (
+          <img
+            ref={bindPicture}
+            className={styles.picture}
+            src={image.src}
+            alt={image.name}
+            draggable={false}
+            onError={() => setFailed(true)}
+          />
+        )}
       </button>
+      {image.draft && <span className={styles.heading}>{image.name}</span>}
+      {image.pictures && !edit && !page?.original && !page?.error && (
+        <span key={index} className={styles.loading} role="status">
+          {t(page?.preview ? 'photoLoadingFull' : 'photoLoading')}
+        </span>
+      )}
+      {cropping && source && (
+        <PhotoCrop
+          draft={image.draft}
+          source={source}
+          src={page?.original?.url ?? image.src}
+          previous={image.draft?.cropBox ?? edit?.rect}
+          close={() => setCropping(false)}
+          apply={async (file, rect, signal) => {
+            await applyEdit(file, rect, signal)
+            if (!signal.aborted) {
+              moveTo(FITTED_VIEW)
+            }
+          }}
+        />
+      )}
+      {(!failed || image.pictures) && (
+        <PictureActions
+          image={image}
+          index={index}
+          page={page}
+          edit={edit}
+          retry={retry}
+          crop={() => setCropping(true)}
+          navigate={navigate}
+        />
+      )}
       {failed && (
         <p className={styles.error} role="status">
           {t('messageImageUnavailable')}

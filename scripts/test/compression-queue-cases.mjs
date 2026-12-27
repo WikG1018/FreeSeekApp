@@ -84,6 +84,36 @@ const fillAndQueue = async (page, text, count) => {
 }
 
 export const runCompressionQueueCases = async (run) => {
+  for (const withFile of [false, true]) {
+    await run('compression queue restores unfinished changes without sending or changing the saved item ' + withFile, async page => {
+      await prepare(page)
+      await manualCompression(page)
+      if (withFile) {
+        await page.locator('input[type=file][multiple]').first().setInputFiles({
+          name: '方案.txt', mimeType: 'text/plain', buffer: Buffer.from('ORIGINAL'),
+        })
+      }
+      await fillAndQueue(page, '原来的方案', 1)
+      await rail(page).click()
+      await details(page).getByRole('button', { name: /^编辑：原来的方案/ }).click()
+      await composer(page).getByRole('button', { name: '保存待发送消息', exact: true }).waitFor()
+      await draft(page).fill('')
+      await draft(page).fill('修订后的方案')
+      await page.reload()
+      await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+      const result = await page.evaluate(async id => {
+        const a = window.__audit
+        const queue = a.store.useChatStore.getState().sendQueues.get(id)
+        const edit = a.drafts.getDraft(id)
+        const item = (await a.db.loadPendingSends()).find(row => row.sessionId === id).items[0]
+        const file = await edit.attachments[0]?.file.text()
+        const editing = queue.editing === item.id
+        a.store.cancelPendingEdit(id)
+        return [item.text, edit.text, file, editing, queue.pause.kind, a.drafts.getDraft(id).text]
+      }, sessionId)
+      assert.deepEqual(result, ['原来的方案','修订后的方案',withFile ? 'ORIGINAL' : undefined,true,'restored',''])
+    })
+  }
   await run('compression queue defers originals, supports edits, and sends in order on a keyless pinned model', async (page) => {
     await prepare(page, { apiKey: '' })
     await page.setViewportSize({ width: 320, height: 645 })

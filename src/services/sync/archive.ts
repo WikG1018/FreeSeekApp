@@ -19,7 +19,7 @@ import { allSessionMessages, mapSessionFileIds, mapSessionMessages, messageFiles
 import { conversationBusyForSync, mergeHistory, useChatStore } from '../chat/store.js'
 import type { Message, Session } from '../chat/types.js'
 import { useNativeGoalActivity } from '../tasks/goalBridge.js'
-import { hash, hex, isObject, maxBytes } from './common.js'
+import { ConversationBusy, hash, hex, isObject, maxBytes } from './common.js'
 
 type Failure = 'SYNC_BUSY' | 'SYNC_CHANGED' | 'SYNC_INVALID' | 'SYNC_INCOMPLETE' | 'SYNC_STORAGE' | 'SYNC_TOO_LARGE'
 class SyncFailure extends Error {}
@@ -36,7 +36,7 @@ const checked = async <T>(work: () => Promise<T>): Promise<T> => {
     }
     return await work()
   } catch (error) {
-    if (error instanceof SyncFailure) {
+    if (error instanceof SyncFailure || error instanceof ConversationBusy) {
       throw error
     }
     if (error instanceof ArchiveLimitError) {
@@ -48,8 +48,8 @@ const checked = async <T>(work: () => Promise<T>): Promise<T> => {
     if (error instanceof BackupError) {
       switch (error.key) {
         case 'backupOtherTabBusy':
-        case 'backupHistoryBusy':
-        case 'backupConversationBusy': return fail('SYNC_BUSY')
+        case 'backupHistoryBusy': return fail('SYNC_BUSY')
+        case 'backupConversationBusy': throw new ConversationBusy()
         case 'backupMergeChanged': return fail('SYNC_CHANGED')
         case 'backupJsonTooLarge':
         case 'backupSessionJsonTooLarge': return fail('SYNC_TOO_LARGE')
@@ -71,7 +71,7 @@ const assertId = (id: string) => {
 
 const assertIdle = (id: string) => {
   if (conversationBusyForSync(id) || useNativeGoalActivity.getState().sessionId === id) {
-    fail('SYNC_BUSY')
+    throw new ConversationBusy()
   }
 }
 
@@ -88,15 +88,20 @@ const loadIdleConversation = async (id: string) => {
   if (!saved || saved.id !== id) {
     return fail('SYNC_CHANGED')
   }
-  for (const message of allSessionMessages(saved)) {
+  // Planning uses prior drafts to reconstruct the revision chain. A draft
+  // followed by a user turn is historical, even in chats saved by old clients.
+  for (const [index, message] of saved.messages.entries()) {
     if (message.role !== 'assistant') {
       continue
     }
     const task = message.task
+    const next = saved.rootMessageId === undefined ? saved.messages[index + 1]?.id : message.selectedChildId
+    const run = task?.run
     if (message.status === 'pending' || message.status === 'streaming' ||
-      task?.pendingMcp || task?.pendingRuntime || task?.run?.requestInFlight ||
-      (task?.run && ['running', 'planning', 'awaiting-review', 'awaiting-input'].includes(task.run.status))) {
-      fail('SYNC_BUSY')
+      task?.pendingMcp || task?.pendingRuntime || run?.requestInFlight ||
+      run?.status === 'running' || run?.status === 'planning' ||
+      (!next && (run?.status === 'awaiting-review' || run?.status === 'awaiting-input'))) {
+      throw new ConversationBusy()
     }
     if (task?.artifactSyncPending) {
       fail('SYNC_INCOMPLETE')
@@ -111,6 +116,7 @@ const detached = (session: Session, targetId: string): Session => {
     if (message.role === 'user') {
       return {
         ...message,
+        memoryPermit: undefined,
         files: message.files.map((file) => {
           const copy = { ...file, serverId: null }
           delete copy.imageSizeChecked
@@ -145,6 +151,7 @@ const detached = (session: Session, targetId: string): Session => {
   return {
     ...contents,
     id: targetId,
+    ...(targetId !== session.id && { usageOriginId: session.usageOriginId ?? session.id }),
     title: targetId === session.id ? session.title : session.title + '（副本）',
     workspaceId: undefined,
     agent: undefined,
@@ -325,7 +332,7 @@ const restoreLocalFields = async (local: Session, incoming: Session): Promise<Se
     return linked ? fail('SYNC_CHANGED') : incoming
   }
   if (!linked && !local.agentRunMode &&
-    !messages.some((m) => m.role === 'assistant' && (m.latestReminder || m.memoryUse))) {
+    !messages.some((m) => m.role === 'user'?m.memoryPermit:(m.latestReminder || m.memoryUse))) {
     return incoming
   }
   // 选中的下一条分支和原件的本地编号可以改变，已有消息的正文与原件内容必须仍能对上。
@@ -380,6 +387,7 @@ const restoreLocalFields = async (local: Session, incoming: Session): Promise<Se
   }
   const restored = mapSessionMessages(incoming, (message) => {
     const prior = previous.get(message)
+    if(message.role==='user'&&prior?.role==='user'&&prior.memoryPermit){return {...message,memoryPermit:prior.memoryPermit}}
     if (message.role !== 'assistant' || prior?.role !== 'assistant') {
       return message
     }
@@ -413,6 +421,7 @@ export async function importOne(
     const { manifest, entries, total, expandedBytes } = await openSingle(blob, sourceId)
     await assertRevision(targetId, expectedRevision)
     const local = expectedRevision === null ? undefined : await loadIdleConversation(targetId)
+    const expected: db.ExpectedConversation = { id: targetId, revision: expectedRevision, background }
     const result = await mergeHistory(
       async (reserved) => {
         const assigned = new Map<string, string>()
@@ -438,7 +447,12 @@ export async function importOne(
         if (!incoming) {
           return fail('SYNC_INCOMPLETE')
         }
-        await db.addStagingSession(local ? await restoreLocalFields(local, incoming) : incoming)
+        const restored = local ? await restoreLocalFields(local, incoming) : incoming
+        // restoreLocalFields has verified all linked task messages and originals.
+        expected.preserveReminder = !!local && local.createdAt === restored.createdAt &&
+          (local.mode ?? 'chat') === (restored.mode ?? 'chat') &&
+          local.inherited?.fromId === restored.inherited?.fromId
+        await db.addStagingSession(restored)
       },
       async () => {
         if (background?.aborted) { fail('SYNC_BUSY') }
@@ -447,7 +461,7 @@ export async function importOne(
       },
       db.reconcileHistoryWorkspaces,
       undefined,
-      { expected: { id: targetId, revision: expectedRevision, background } }
+      { expected }
     )
     return result?.appliedRevision ?? fail('SYNC_CHANGED')
   })

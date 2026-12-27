@@ -155,6 +155,87 @@ const branchBackup = (sessions, images = {}) => {
 
 export const runImportCases = async ({ run }) => {
   await runPortableSummaryCases(run)
+
+  await run('history protects pending sends and their originals even when added after ZIP preview', async page => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures, id = 'queued-chat'
+      const chat = f.session({ id, title: '本机', messages: [f.user('q', '你好'), f.assistant('a', '答复')] })
+      await a.seed([chat])
+      const zip = new File([await a.exportArchive([{ ...chat, title: '旧版' }])], 'test.zip')
+      const blob = new Blob(['pending attachment'])
+      const item = { id: 'pending-1', text: '未发送', model: 'deepseek-flash', connection: { providerId: 'deepseek' },
+        anchorId: 'a', files: [{ id: 'file', name: 'test.txt', size: blob.size, mimeType: 'text/plain', serverId: null, isImage: false }] }
+      const record = { sessionId: id, revision: 'r1', items: [item] }
+      const attempt = () => a.backup.importHistory(zip, undefined, async () => {
+        if (!(await a.db.loadPendingSends()).length) {
+          await a.db.savePendingSends(id, undefined, record, { id: item.id, files: [{ id: 'file', blob }] })
+        }
+        return new Set([id])
+      }).then(() => 'replaced', e => e.key)
+      const late = await attempt()
+      a.store.useChatStore.setState({ sendQueues: new Map([[id, { saved: record, pause: { kind: 'restored' } }]]) })
+      return [late, await attempt(), (await a.backup.importHistory(zip, undefined, async () => new Set())).kept,
+        (await a.db.loadSession(id)).title, (await a.db.loadPendingSends())[0].items[0].text,
+        await (await a.db.readPendingOriginals(id, item))[0].blob.text()]
+    })
+    assert.deepEqual(result, ['backupPendingSend', 'backupPendingSend', 1, '本机', '未发送', 'pending attachment'])
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().sendQueues.get('queued-chat')?.saved.items[0].text), '未发送')
+  })
+
+  await run('history appends after unanswered official questions and round trips through ZIP and sync', async page => {
+    const bytes = branchBackup([branchSession('tail', [branchMessage(1, null, 'USER', '原问题')], 1)])
+    const result = await page.evaluate(async bytes => {
+      const a = window.__audit
+      await a.backup.importHistory(new File([Uint8Array.from(atob(bytes), c => c.charCodeAt(0))], 'official.zip'))
+      const saved = await a.db.loadSession('tail')
+      await a.seed([saved])
+      a.settings.setApiKey('fixture-key')
+      window.fetch = async () => a.response('新回答')
+      a.drafts.setDraftText('tail', '新问题')
+      if (!a.store.sendMessage('tail')) throw Error('did not send')
+      await a.waitIdle()
+      await a.store.saveChatsBeforeRestart()
+      const archive = await a.backup.exportHistory()
+      await a.backup.importHistory(new File([archive.blob], 'native.zip'), undefined, async () => new Set(['tail']))
+      const version = await a.db.syncConversationRevision('tail')
+      await a.syncArchive.importOne(await a.syncArchive.exportOne('tail', version), 'tail', 'new-copy', null)
+      const read = async id => a.branches.getVisibleMessages(await a.db.loadSession(id))
+        .map(m => m.role === 'user' ? m.content : m.blocks[0]?.text ?? m.status)
+      return [archive.skipped, await read('tail'), await read('new-copy')]
+    }, bytes.toString('base64'))
+    const turns = ['原问题', 'stopped', '新问题', '新回答']
+    assert.deepEqual(result, [0, turns, turns])
+  })
+
+  await run('history can reveal successors of an imported internal cursor without sending a message', async page => {
+    const bytes = branchBackup([branchSession('middle', [
+      branchMessage(1, null, 'USER', '原问题'), branchMessage(2, 1, 'ASSISTANT', '后续回答'),
+      branchMessage(3, 2, 'USER', '后续问题'), branchMessage(4, 2, 'USER', '另一分支'),
+    ], 1)])
+    await page.evaluate(async bytes => {
+      const a = window.__audit
+      await a.backup.importHistory(new File([Uint8Array.from(atob(bytes), c => c.charCodeAt(0))], 'official.zip'))
+      a.store.selectSession('middle')
+    }, bytes.toString('base64'))
+    await page.getByRole('button', { name: '查看后续消息' }).click()
+    await page.getByText('后续回答', { exact: true }).first().waitFor()
+    await page.getByText('另一分支', { exact: true }).first().waitFor()
+    await page.evaluate(async () => {
+      const a = window.__audit
+      a.store.selectMessageVersion('middle', '3')
+      await a.store.saveChatsBeforeRestart()
+      const { blob } = await a.backup.exportHistory()
+      await a.backup.importHistory(new File([blob], 'native.zip'), undefined, async () => new Set(['middle']))
+    })
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    assert.deepEqual(await page.evaluate(async () => {
+      const a = window.__audit, restored = await a.db.loadSession('middle')
+      return [restored.messages.length, a.branches.getVisibleMessages(restored).map(m => m.id)]
+    }), [4, ['1', '2', '3']])
+  })
   await run('history import batches small chats and originals and resolves late shared images', async (page) => {
     const images = {}
     const sessions = Array.from({ length: 96 }, (_, i) => {

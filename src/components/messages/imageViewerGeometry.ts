@@ -9,7 +9,10 @@ export const IMAGE_UNCROPPED = 'inset(0px round 0px)'
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
-export const fitImage = (area: DOMRect, image: PreviewImage): ImageFit => {
+export const fitImage = (
+  area: DOMRect,
+  image: Pick<PreviewImage, 'width' | 'height'>
+): ImageFit => {
   const scale = Math.min(area.width / image.width, area.height / image.height)
   return {
     area,

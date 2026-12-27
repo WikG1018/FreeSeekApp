@@ -57,6 +57,16 @@
   }
 }
 
+button.link {
+  margin: -8px -6px -8px 4px;
+  padding: 8px 6px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 @keyframes enter {
   from {
     opacity: 0;

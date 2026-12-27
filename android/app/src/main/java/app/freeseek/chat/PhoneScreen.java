@@ -10,9 +10,15 @@ import java.util.ArrayList;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-/** An in-memory inspection of one visible, selected application window. No screen text leaves this class. */
+/** An in-memory inspection of one visible, selected application window. Only explicitly approved read requests can return verified excerpts. */
 final class PhoneScreen implements AutoCloseable {
     private final ArrayList<AccessibilityNodeInfo> nodes = new ArrayList<>();
+    private final ArrayList<AccessibilityNodeInfo> parents = new ArrayList<>();
+    private final java.util.BitSet inList = new java.util.BitSet();
+    private static final Pattern SEARCH_LOADING = Pattern.compile(
+        "(?i)^(?:正在搜索|搜索中|正在查找|正在加载(?:结果)?|加载中|searching|loading(?: results)?)[. …。]*$");
+    boolean loading;
+    private int titles, matchingTitles;
     private AccessibilityNodeInfo field, searchButton, scrollable, skip;
     boolean splash;
     private boolean duplicateSkip;
@@ -25,6 +31,9 @@ final class PhoneScreen implements AutoCloseable {
         "(?:\\s*\\|?\\s*[(（]?[0-9]{1,2}\\s*(?:s|秒)?[)）]?)?$");
     private static final Pattern PERMISSION = Pattern.compile(
         "(?i)^(?:权限申请|权限请求|权限说明|请求权限|仅在使用(?:该|此)?应用时允许|仅这一次|允许本次使用|while using the app|only this time|permission request)$");
+    private static final Pattern SKIP_ICON = Pattern.compile("(?i)^(?:btn_|iv_)?(?:skip_ad|ad_skip|splash_skip|skip_splash)(?:_btn|_button)?$");
+    private static final Pattern EXPLANATION = Pattern.compile(
+        "(?i)^(?:请登录后(?:查看更多|查看全部|查看完整内容)|请登录后再试|如何保护(?:密码|验证码)|如何防范验证码诈骗|sign in to see more)[。.!！]?$");
     private static final Pattern AD_BADGE = Pattern.compile("(?i)^(?:广告|廣告|赞助广告|ad|advertisement)$");
     private static final Pattern PAYMENT = Pattern.compile("(?i)^(?:支付|付款|转账|转账金额|支付金额|收款人|确认订单|pay|payment|transfer money|recipient bank)$");
     private static final Pattern VERIFICATION = Pattern.compile(
@@ -51,7 +60,7 @@ final class PhoneScreen implements AutoCloseable {
         return false;
     }
 
-    private static boolean search(String label) {
+    static boolean search(String label) {
         return label.equalsIgnoreCase("search") || label.equalsIgnoreCase("find")
             || label.equals("搜索") || label.equals("搜一搜") || label.equals("查找")
             || label.equals("搜尋") || label.equals("搜索按钮") || label.equalsIgnoreCase("search button");
@@ -73,29 +82,102 @@ final class PhoneScreen implements AutoCloseable {
              variation == InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT);
     }
 
+    final PhoneTargets targets;
+    final PhoneReading.Scan reading;
+    private boolean unsafeReading;
+    boolean safeReadingList() {
+        return !unsafeReading && editors == (entered ? 1 : 0) && !targets.selecting() && !ambiguous;
+    }
+
+    boolean safeExcerpt() {
+        return !unsafeReading && editors == 0 && !incomplete && !sensitive && !splash &&
+            !loading && !suggestions && !targets.selecting() && !targets.termsLink && !targets.promotion;
+    }
+    boolean canOpenTitle(String title) { return targets.canOpenTitle(title); }
+
+    private final PhoneFlow flow;
+    private int cursor, childIndex = -1;
+    private boolean suppressImage, possiblePinAction;
+    private final boolean verifyingDetail;
+    String incompleteReason = "stale";
+
     PhoneScreen(AccessibilityNodeInfo root, String owner, PhoneFlow flow) {
+        this(root, owner, flow, false, false);
+    }
+
+    PhoneScreen(AccessibilityNodeInfo root, String owner, PhoneFlow flow, boolean deferred, boolean verifyingDetail) {
+        this.verifyingDetail = verifyingDetail;
+        reading = flow.readCount > 0 ? new PhoneReading.Scan() : null;
         this.owner = owner;
+        this.flow = flow;
         this.window = root.getWindowId();
+        this.targets = new PhoneTargets(owner, window, bounds, flow.target);
         nodes.add(root);
+        parents.add(null);
+        root.getBoundsInScreen(bounds);
+        if (!deferred) scan(Long.MAX_VALUE);
+    }
+
+    // Yield between batches instead of treating a large feed as a private screen.
+    // No actions, model calls or screenshots until the entire scan is complete.
+    boolean scan(long until) {
         try {
-            root.getBoundsInScreen(bounds);
-            // Stay bounded even on a huge feed. Never operate after a partial inspection.
-            for (int i = 0; i < nodes.size() && !sensitive && !incomplete; i++) {
-                AccessibilityNodeInfo node = nodes.get(i);
-                if (!owner.contentEquals(str(node.getPackageName())) || node.getWindowId() != window) {
-                    incomplete = true;
-                    break;
-                }
-                if (node.isVisibleToUser()) inspect(node, flow);
-                if (node.getChildCount() + nodes.size() > 300) { incomplete = true; break; }
-                for (int j = 0; j < node.getChildCount(); j++) {
-                    var child = node.getChild(j);
-                    if (child != null) nodes.add(child);
+            int work = 0;
+            while (cursor < nodes.size() && !sensitive && !incomplete) {
+                if (until != Long.MAX_VALUE && ++work > 1 &&
+                        (work > 192 || android.os.SystemClock.uptimeMillis() >= until)) return false;
+                AccessibilityNodeInfo node = nodes.get(cursor);
+                if (childIndex < 0) {
+                    if (!owner.contentEquals(str(node.getPackageName())) || node.getWindowId() != window) {
+                        incompleteReason = "window";
+                        incomplete = true;
+                        break;
+                    }
+                    if (!flow.query.isEmpty() && PhoneResultCard.isList(node)) inList.set(cursor);
+                    if (node.isVisibleToUser()) inspect(node, flow);
+                    childIndex = 0;
+                } else if (childIndex < node.getChildCount()) {
+                    if (nodes.size() >= 1600) {
+                        incompleteReason = "complex";
+                        incomplete = true;
+                        break;
+                    }
+                    var child = node.getChild(childIndex++);
+                    if (child != null) {
+                        if (inList.get(cursor)) inList.set(nodes.size());
+                        nodes.add(child);
+                        parents.add(node);
+                    } else incomplete = true;
+                } else {
+                    cursor++;
+                    childIndex = -1;
                 }
             }
+            // "Pin" is also an editor toolbar command. A matching opened note
+            // with only its title and body can be acknowledged locally. Never
+            // interact with this control, or treat any PIN field as a command.
+            if (possiblePinAction && !sensitive && !incomplete && (!targets.openedNote() || editors != 2)) {
+                sensitive = true;
+                barrier = "verification";
+            }
+            signature = 31 * signature + targets.signature;
+            if (reading != null) signature = 31 * signature + reading.signature();
+            signature = 31 * signature + (entered ? 1 : 0) + (occupied ? 2 : 0);
+            if (field != null) signature = 31 * signature + field.hashCode();
         } catch (RuntimeException stale) {
             incomplete = true;
         }
+        return true;
+    }
+
+    boolean readingImageAllowed() {
+        return reading != null && imageAllowed() && !reading.redacted &&
+            (verifyingDetail ? safeExcerpt() && targets.openedTitle() : safeReadingList());
+    }
+
+    boolean imageAllowed() {
+        return !sensitive && !incomplete && !suppressImage && !occupied && !splash &&
+            !targets.termsLink && !targets.promotion && nodes.size() <= 300;
     }
 
     private static String fieldIdentity(AccessibilityNodeInfo field) {
@@ -117,10 +199,14 @@ final class PhoneScreen implements AutoCloseable {
 
     static boolean skipLabel(String text) { return SKIP.matcher(text).matches(); }
 
+    private boolean skipIcon(AccessibilityNodeInfo node) {
+        return SKIP_ICON.matcher(PhoneTargets.id(node)).matches();
+    }
+
     private boolean skipButton(AccessibilityNodeInfo node, String text, String desc) {
         if (!node.isEnabled() || node.isEditable() || node.isCheckable() || !node.isClickable() ||
             !has(node, AccessibilityNodeInfo.ACTION_CLICK) || has(node, AccessibilityNodeInfo.ACTION_SET_TEXT)
-            || (!skipLabel(text) && !skipLabel(desc)) || (!text.isEmpty() && !skipLabel(text))
+            || (!skipLabel(text) && !skipLabel(desc) && !skipIcon(node)) || (!text.isEmpty() && !skipLabel(text))
             || (!desc.isEmpty() && !skipLabel(desc))) return false;
         Rect button = new Rect();
         node.getBoundsInScreen(button);
@@ -150,6 +236,12 @@ final class PhoneScreen implements AutoCloseable {
         // Only a standalone login link is inert. A clickable payment/OTP prompt, a
         // private field or an otherwise sensitive control must still halt the workflow.
         String label = node.isEditable() ? "" : str(node.getText());
+        // Benign explanatory copy can coexist with search. It is never sent to vision.
+        if (!node.isClickable() && !node.isCheckable() && !node.isEditable() && !has(node, AccessibilityNodeInfo.ACTION_SET_TEXT)
+                && hint.isEmpty() && desc.isEmpty() && EXPLANATION.matcher(label).matches()) {
+            suppressImage = true;
+            return;
+        }
         boolean login = node.isClickable() && !node.isEditable() && !node.isCheckable()
             && !has(node, AccessibilityNodeInfo.ACTION_SET_TEXT) && hint.isEmpty()
             && (loginLink(label) || loginLink(desc))
@@ -157,6 +249,13 @@ final class PhoneScreen implements AutoCloseable {
         if (login) return;
         if (PERMISSION.matcher(label).matches() || PERMISSION.matcher(desc).matches()) {
             block(node, "permission");
+            return;
+        }
+        if (verifyingDetail && flow.openDetail && !flow.expand && node.isClickable() && !node.isEditable() &&
+                !node.isCheckable() && label.isEmpty() && hint.isEmpty() && desc.equals("Pin") &&
+                !has(node, AccessibilityNodeInfo.ACTION_SET_TEXT)) {
+            possiblePinAction = true;
+            suppressImage = true;
             return;
         }
         if (SECRET.matcher(desc).find() || SECRET.matcher(label).find() || PhoneFlow.privateText(hint)
@@ -167,12 +266,27 @@ final class PhoneScreen implements AutoCloseable {
                 || VERIFICATION.matcher(hint).find() ? "verification" : "private-control");
             return;
         }
+        if (reading != null) {
+            if (has(node, AccessibilityNodeInfo.ACTION_SET_TEXT) && !node.isEditable()) unsafeReading = true;
+            reading.observe(node, inList.get(cursor), verifyingDetail);
+            // Include scroll position and content bounds in stale-response checks.
+            if (node.isScrollable() || node.getClassName() != null && node.getClassName().toString().endsWith("ImageView")) {
+                Rect rect = new Rect();
+                node.getBoundsInScreen(rect);
+                signature = 31 * signature + rect.hashCode();
+            }
+        }
+        targets.observe(node, parents.get(cursor), label, desc, flow, inList.get(cursor) && !verifyingDetail);
         if (node.isEditable()) {
             editors++;
             if (node.getInputType() != 0 && !safeTextType(node.getInputType())) {
                 block(node, "private-field");
                 return;
             }
+            if (node.getText() != null && node.getText().length() > 0 &&
+                !(Build.VERSION.SDK_INT >= 26 && node.isShowingHintText()) &&
+                !(reading != null && !verifyingDetail && flow.query.contentEquals(node.getText()))) suppressImage = true;
+            if (flow.openDetail) targets.observeEditor(node);
             if (!flow.mode.equals("search") || !node.isEnabled() || !safeTextType(node.getInputType()) ||
                     !has(node, AccessibilityNodeInfo.ACTION_SET_TEXT)) return;
             String marker = fieldIdentity(node);
@@ -190,7 +304,7 @@ final class PhoneScreen implements AutoCloseable {
             return;
         }
         if (has(node, AccessibilityNodeInfo.ACTION_SET_TEXT)) return;
-        if (skipLabel(label) || skipLabel(desc)) {
+        if (skipLabel(label) || skipLabel(desc) || skipIcon(node)) {
             splash = true;
             if (skipButton(node, label, desc)) {
                 if (skip == null) skip = node;
@@ -206,6 +320,13 @@ final class PhoneScreen implements AutoCloseable {
             boolean suggestion = flow.mode.equals("search") && suggestion(label);
             if (suggestion) suggestions = true;
             boolean submit = flow.mode.equals("search") && submitLabel(label, flow.query);
+            if (!flow.query.isEmpty() && !suggestion && !submit) {
+                if (!node.isClickable() && SEARCH_LOADING.matcher(label).matches()) loading = true;
+                if (inList.get(cursor) && PhoneResultCard.titleNode(node)) {
+                    titles++;
+                    if (contains(label, flow.query)) matchingTitles = 31 * matchingTitles + label.hashCode();
+                }
+            }
             if (!suggestion && !submit && !flow.target.isEmpty() && contains(label, flow.target)) found = true;
             if (!flow.query.isEmpty()) {
                 if (label.equals("搜索结果") || label.equalsIgnoreCase("Search results") ||
@@ -271,8 +392,12 @@ final class PhoneScreen implements AutoCloseable {
     }
 
     // Keep only the signals needed to tell newly arrived results from old labels.
-    record Evidence(boolean empty, boolean heading, boolean found, int matches) {}
-    Evidence evidence() { return new Evidence(empty, resultHeading, found, querySignature); }
+    record Evidence(boolean empty, boolean heading, boolean found, int matches, int titles, int matchingTitles) {
+        boolean filteredSince(Evidence prior) {
+            return matchingTitles != 0 && (matchingTitles != prior.matchingTitles || titles < prior.titles);
+        }
+    }
+    Evidence evidence() { return new Evidence(empty, resultHeading, found, querySignature, titles, matchingTitles); }
 
     boolean hasField() { return field != null; }
     boolean hasButton() { return searchButton != null; }
@@ -383,5 +508,6 @@ final class PhoneScreen implements AutoCloseable {
     @Override public void close() {
         for (var node : nodes) node.recycle();
         nodes.clear();
+        parents.clear();
     }
 }

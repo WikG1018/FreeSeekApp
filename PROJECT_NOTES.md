@@ -1,6 +1,6 @@
 # 项目维护说明
 
-FreeSeek 基于 DeepSeek 官方开源 chat-demo 开发。当前公开版本的安装方式、API 设置和备份导入方法见 [使用说明](README.md)。各版本已发布的变化见 [更新日志](CHANGELOG.md)。
+FreeSeek 基于 DeepSeek 官方开源 chat-demo 开发。[项目首页](README.md)和[使用指南](docs/guides/user-guide.md)介绍主分支的功能。[更新日志](CHANGELOG.md)区分源码更新和正式发布。Android 和 Windows 的最新安装包以发行页为准。
 
 ## 本地构建与验证
 

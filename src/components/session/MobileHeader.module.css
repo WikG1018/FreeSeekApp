@@ -130,3 +130,9 @@ button.title:focus:not(:focus-visible) {
     gap: 4px;
   }
 }
+
+:global([data-question-compact]) .header {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+}

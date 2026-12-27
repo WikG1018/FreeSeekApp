@@ -48,6 +48,32 @@ const toolFragment = (tool: ServerToolUseBlock, result: ReplyBlock | undefined):
   const { input } = tool
   if (input.action === 'search') {
     const items = result?.type === 'web_search_tool_result' ? result.content : []
+    if (tool.kind === 'image_search' || tool.kind === 'deep_image_search') {
+      return [
+        {
+          type: 'TOOL_IMAGE_SEARCH',
+          status:
+            result?.type !== 'web_search_tool_result'
+              ? 'WIP'
+              : items.some((item) => item.type === 'web_search_tool_result_error')
+                ? 'FAILED'
+                : 'FINISHED',
+          results: items.flatMap((item) =>
+            item.type === 'web_search_result'
+              ? [
+                  {
+                    title: item.title,
+                    source_page_url: item.url,
+                    snippet: item.snippet ?? '',
+                    site_name: item.site_name ?? null,
+                    published_at: isoOrNull(item.page_age),
+                  },
+                ]
+              : []
+          ),
+        },
+      ]
+    }
     return [
       {
         type: 'TOOL_SEARCH',

@@ -6,7 +6,7 @@ export { ApiError } from './errorTypes.js'
 export type { ApiErrorKind } from './errorTypes.js'
 import { readMessageEvent } from './parseEvent.js'
 import { createProviderUsageReader } from './providerUsage.js'
-import { describeKnownApiError } from './knownErrors.js'
+import { describeKnownApiError, describeServiceFailure } from './knownErrors.js'
 import {
   ChatStreamProgress,
   StreamIdleTimeoutError,
@@ -408,8 +408,15 @@ async function* streamMessageRound(
           describeKnownApiError(
             payload.error.message,
             typeof payload.error.code === 'string' ? payload.error.code : payload.error.type
-          )
+          ) ?? describeServiceFailure(payload.error.type)
         )
+      }
+      if (payload && typeof payload === 'object' && 'error' in payload) {
+        const detail = payload.error as { type?: unknown; code?: unknown } | null
+        const failure = describeServiceFailure(detail?.code) ?? describeServiceFailure(detail?.type)
+        if (failure) {
+          throw new ApiError('stream', failure)
+        }
       }
       if (eventName === 'error') {
         throw new ApiError('stream', data, undefined, describeKnownApiError(data))

@@ -36,6 +36,8 @@ final class RetainedClientLog {
         + "writtenBytes receivedBytes expectedBytes totalBytes expandedBytes fileCount originalBytes attachmentCount entryCount processed total "
         + "storageFreeBytes storageTotalBytes pressureBytes reserveBytes "
         + "count sourceCount requestCount searchAttempts standaloneSearches inputTokens cachedInputTokens outputTokens "
+        + "currentFiles historyFiles requestAttachmentCount currentBytes inlineBytes skippedForSize skippedMissing skippedUnsupported "
+        + "reusedFiles excerptFiles compactImages "
         + "requestedTokens contextTokens limit maxTokens messageCount omittedFiles segments segment completedSegments step maxSteps "
         + "size width height versionCode percent pendingCount streamingCount resultCount uploadedBytes "
         + "retryAt rangeStart rangeEnd segmentRequests budgetRequests dropped exitCode "
@@ -53,7 +55,7 @@ final class RetainedClientLog {
         + "BackupError ArchiveError ArchiveLimitError StreamIdleTimeoutError StreamReadError InvalidModificationError "
         + "HistoryMissingError HistoryUpgradeBlockedError ChangedSessionError "
         + "http stream network interrupted protocol no-space permission invalid-image quota invalid-file-id timeout json-format conflict connection space "
-        + "context-limit output-limit unclassified endpoint-rejected provider-tools-configured sources-exhausted "
+        + "context-limit output-limit attachment-limit request-byte-limit unclassified endpoint-rejected provider-tools-configured sources-exhausted "
         + "deepseek freeseek anthropic openai responses gemini picker read validate write finalize chooser prepare browser-download "
         + "browser-open web-share open fetch headers body connect directory archive staged import export clear replace interrupted "
         + "pending streaming done stopped failed completed cancelled error success retry idle verifying downloading available "
@@ -69,7 +71,8 @@ final class RetainedClientLog {
         + "node python edit reading writing packages executing testing opened syntax-only "
         + "project-workspace-missing project-outdated external-denied external-failed delegate integration "
         + "replyContextTooLong replyOutputLimitInvalid backupEmptyHistory backupIncomplete backupUnrecognized backupStorageFull "
-        + "backupOtherTabBusy backupJsonTooLarge backupNewerVersion providerFileUnsupported providerFileTooLarge "
+        + "backupOtherTabBusy backupJsonTooLarge backupNewerVersion providerFileUnsupported providerFileTooLarge providerRequestTooLarge "
+        + "historyFileMissing historyFileUnsupported historyFileAmbiguous historyFileTooLarge historyFileCount providerRequestBufferFailed "
         + "compressionFailed compressionFailedKey compressionFailedBalance compressionFailedRateLimit compressionFailedNetwork "
         + "compressionFailedSave compressionFailedPaused compressionFailedServer compressionFailedContext compressionFailedOutput "
         + "compressionFailedOutputParameter compressionFailedRefused compressionFailedIncomplete compressionFailedEmpty compressionFailedNoSavings "
@@ -86,6 +89,7 @@ final class RetainedClientLog {
     private static final Set<String> recoveryOperations = fields("restore restore-automatic");
     private static final Set<String> recoveryIssues = fields("space write unreadable busy changed unconfirmed");
     private static final Set<String> compressionPhases = fields("leaf merge");
+    private static final Set<String> replyPhases = fields("save connection context attachments provider-attachments request");
     private static final Set<String> compressionTransports = fields("streaming non-streaming");
     private static final Set<String> compressionStrategies = fields("increase-output-allowance reported-output-cap output-parameter-probe "
         + "reduce-material keep-complete-children verify-with-non-streaming keep-completed-after-unverified-ending "
@@ -172,6 +176,9 @@ final class RetainedClientLog {
                 if ("history.repaired".equals(event) || "history.retry-repaired".equals(event)) {
                     copyEnum(source, details, "state", historyRepairStates);
                 }
+            }
+            if ("chat".equals(scope) && event.startsWith("reply.attempt.")) {
+                copyEnum(source, details, "phase", replyPhases);
             }
             if ("chat".equals(scope) && event.startsWith("compression.")) {
                 copyEnum(source, details, "phase", compressionPhases);

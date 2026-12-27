@@ -216,9 +216,10 @@ const renderPDFPage = async <T>(
 const webPDF = async (
   file: Blob,
   mode: 'pdf' | 'office',
-  signal: AbortSignal
+  signal: AbortSignal,
+  strict = false
 ): Promise<PagedDocument> => {
-  const { pdf, close } = await openWebPDF(file, signal)
+  const { pdf, close } = await openWebPDF(file, signal, strict)
   return {
     mode,
     count: pdf.numPages,
@@ -233,6 +234,27 @@ const webPDF = async (
         .slice(0, 16_000)
     },
     close,
+  }
+}
+
+/** Confirm a complete container and an actual first-page render, without retaining the preview. */
+export const verifyPdfOpening = async (file: Blob, signal: AbortSignal) => {
+  signal.throwIfAborted()
+  if (!file.size || file.size > documentPreviewLimit('pdf') ||
+      !/^%PDF-\d\.\d/.test(await file.slice(0, 8).text()) ||
+      !/startxref\s+\d+\s+%%EOF\s*$/.test(await file.slice(-2048).text())) {
+    return false
+  }
+  const pdf = Capacitor.getPlatform() === 'android'
+    ? await androidPDF(file, signal)
+    : await webPDF(file, 'pdf', signal, true)
+  try {
+    if (!pdf.count) { return false }
+    const image = await pdf.render(0, 320, signal)
+    image.dispose?.()
+    return image.width > 0 && image.height > 0
+  } finally {
+    pdf.close()
   }
 }
 

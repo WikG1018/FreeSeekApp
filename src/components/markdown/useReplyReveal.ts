@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { logEvent } from '../../services/diagnostics/log.js'
 import { onMotionInterrupted } from '../../utils/uiMotion.js'
 
 export type ReplyRevealRange = { start: number; end: number; at: number }
@@ -17,14 +18,15 @@ const segmenter = typeof Intl.Segmenter === 'function'
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   : undefined
 
-const appendRanges = (added: string, start: number, at: number, backlog: number, ranges: ReplyRevealRange[]) => {
+const appendRanges = (added: string, start: number, at: number, backlog: number, ranges: ReplyRevealRange[], frameMs: number) => {
   if (!added) {
     return
   }
   const segments = segmenter?.segment(added)
   // A queued burst catches up within a fraction of a second, even when parsing coalesces packets.
   const density = Math.min(1, Math.max(0, (added.length - NORMAL_PACKET) / (CATCH_UP_PACKET - NORMAL_PACKET)))
-  const count = Math.min(added.length, Math.round(NORMAL_PACKET - density * (NORMAL_PACKET - DENSE_BATCH_SPANS)))
+  const burstSpans = Math.max(10, Math.min(28, Math.round(DENSE_BATCH_SPANS * 16.67 / frameMs)))
+  const count = Math.min(added.length, Math.round(NORMAL_PACKET - density * (NORMAL_PACKET - burstSpans)))
   const catchUp = Math.min(1, Math.max(density, backlog / CATCH_UP_BACKLOG))
   const budget = MAX_STAGGER_MS - catchUp * (MAX_STAGGER_MS - CATCH_UP_STAGGER_MS)
   const interval = Math.min(GLYPH_INTERVAL_MS, budget / count)
@@ -55,6 +57,39 @@ export const useReplyReveal = (
   enabled: boolean,
   { nearTail = true, offset = 0, animateInitial = true } = {}
 ) => {
+  // Observe only bursts of text. Do not keep an animation loop running while
+  // an idle model, a network retry or a background tab is waiting for data.
+  const cadence = useRef({ ms: 16.67, slow: 0, peak: 0, until: 0, frame: 0 })
+  useLayoutEffect(() => {
+    if (!enabled || !loading) { return }
+    const samples = cadence.current
+    return () => {
+      cancelAnimationFrame(samples.frame)
+      if (samples.slow) {
+        logEvent('ui', 'reply.frames', { longFrames: samples.slow, peakMs: Math.round(samples.peak) })
+      }
+      samples.slow = samples.peak = samples.frame = 0
+      samples.ms = 16.67
+    }
+  }, [enabled, loading, key])
+  useLayoutEffect(() => {
+    if (!enabled || !loading || !content || document.hidden) { return }
+    const samples = cadence.current
+    samples.until = performance.now() + 350
+    if (samples.frame) { return }
+    let last = 0
+    const tick = (now: number) => {
+      const elapsed = now - last
+      if (last && elapsed > 0 && elapsed < 500 && !document.hidden) {
+        samples.ms = 0.8 * samples.ms + 0.2 * Math.min(elapsed, 50)
+        samples.peak = Math.max(elapsed, samples.peak)
+        if (elapsed > 50) { samples.slow++ }
+      }
+      last = now
+      samples.frame = !document.hidden && now < samples.until ? requestAnimationFrame(tick) : 0
+    }
+    samples.frame = requestAnimationFrame(tick)
+  }, [loading, enabled, content, key])
   const committed = useRef<Snapshot>()
   const [finished, setFinished] = useState<Snapshot>()
   const previous = committed.current?.key === key ? committed.current : undefined
@@ -74,7 +109,7 @@ export const useReplyReveal = (
         const start = Math.max(offset, pending?.start ?? previousEnd)
         const at = pending?.at ?? now
         const added = content.slice(start - offset)
-        appendRanges(added, start, at, previousEnd - start, ranges)
+        appendRanges(added, start, at, previousEnd - start, ranges, cadence.current.ms)
       }
     }
   }

@@ -117,21 +117,33 @@ export const geminiCast = (
   const assigned = new Map<string, GeminiVoice>()
   const reserved = new Set<GeminiVoice>([settings.narrator])
   for (const role of roles) {
-    if (isNarratorRole(role) || (role.geminiVoice && matchesGeminiGender(role.geminiVoice, role.voiceGender)) ||
-      (shareExtras && role.importance === 'extra' && role.source === 'model')) {
+    if (isNarratorRole(role) || (role.geminiVoice && matchesGeminiGender(role.geminiVoice, role.voiceGender))) {
       const voice = geminiRoleVoice(settings, role, shareExtras)
       assigned.set(role.id, voice)
       reserved.add(voice)
     }
   }
+  // Allocate shared voices on their first appearance. A newly introduced
+  // extra must never displace a voice already heard earlier in the story.
+  const shared = new Map<GeminiVoice, GeminiVoice>()
   for (const role of roles) {
     if (assigned.has(role.id)) {
       continue
     }
-    let pick = geminiRoleVoice(settings, role, shareExtras)
+    const preferred = geminiRoleVoice(settings, role, shareExtras)
+    const extra = shareExtras && role.importance === 'extra' && role.source === 'model'
+    const group = extra && shared.get(preferred)
+    if (group) {
+      assigned.set(role.id, group)
+      continue
+    }
+    let pick = preferred
     if (reserved.has(pick)) {
       const gender = voices.find(([name]) => name === pick)?.[1]
       pick = voices.find(([name, kind]) => kind === gender && !reserved.has(name))?.[0] ?? pick
+    }
+    if (extra) {
+      shared.set(preferred, pick)
     }
     reserved.add(pick)
     assigned.set(role.id, pick)

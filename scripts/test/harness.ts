@@ -120,6 +120,7 @@ import * as providers from '../../src/services/providers.js'
 import * as providerClient from '../../src/services/api/providerClient.js'
 import { testProviderTools } from './toolProbe.js'
 import * as providerContent from '../../src/services/api/providerContent.js'
+import { requestedHistoryFiles } from '../../src/services/chat/attachmentRecall.js'
 import * as providerTransport from '../../src/services/api/providerTransport.js'
 import * as diagnosticShare from '../../src/services/shareDiagnostics.js'
 import * as drafts from '../../src/services/chat/drafts.js'
@@ -157,9 +158,12 @@ import {
 } from '../../src/services/chat/history/stageArchiveFile.js'
 import { readArchive, readEntry } from '../../src/services/chat/history/zipReader.js'
 import { renderMermaid } from '../../src/services/markdown/mermaid.js'
+import { createSearchTextDecoder, searchText } from '../../src/components/sider/searchText.js'
 
 Object.assign(window, {
   __audit: {
+    createSearchTextDecoder,
+    searchText,
     taskReaderWeb,
     taskReaderBrowser,
     readNativeBrowser,
@@ -169,6 +173,7 @@ Object.assign(window, {
     providers,
     providerClient: { ...providerClient, testProviderTools },
     providerContent,
+    requestedHistoryFiles,
     providerTransport,
     diagnosticShare,
     drafts,
@@ -213,6 +218,12 @@ Object.assign(window, {
     historyVault,
     assistantMemory,
     taskArtifacts,
+    photoSearch:()=>import('../../src/services/api/search.js'),
+    photoShare:()=>import('../../src/services/chat/conversationShare.js'),
+    pictureMedia:()=>import('../../src/services/api/pictureMedia.js'),
+    pictureIntent:()=>import('../../src/services/api/imageSearch.js'),
+    photoPreview:()=>import('../../src/services/tasks/documentPreview.js'),
+    photoWord:()=>import('docx-preview'),
     goalKernel, createTaskTools, streamWithTaskTools, compactTaskResults,
     animation: () => import('../../src/services/tasks/animation.js'),
     model3d: () => import('../../src/services/tasks/model3d.js'),

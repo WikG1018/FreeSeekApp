@@ -1,18 +1,23 @@
+import type { Pictures } from './Pictures.js'
 import { create } from 'zustand'
 import type { Source } from '../../services/chat/view.js'
 
 /** 右侧「搜索结果」面板：同一入口再次点击收起，换入口时替换内容 */
 type SearchPanelState = {
   /** 打开面板的入口，用于判断再次点击是否收起 */
+  pictures?: Pictures
   entry: string | null
   sources: Source[]
 }
 
 export const useSearchPanel = create<SearchPanelState>(() => ({ entry: null, sources: [] }))
 
-export const toggleSearchPanel = (entry: string, sources: Source[]) =>
+export const toggleSearchPanel = (entry: string, sources: Source[], pictures?: Pictures) =>
   useSearchPanel.setState((state) =>
-    state.entry === entry ? { entry: null, sources: [] } : { entry, sources }
+    state.entry === entry
+      ? { entry: null, sources: [], pictures: undefined }
+      : { entry, sources, pictures }
   )
 
-export const closeSearchPanel = () => useSearchPanel.setState({ entry: null, sources: [] })
+export const closeSearchPanel = () =>
+  useSearchPanel.setState({ entry: null, sources: [], pictures: undefined })

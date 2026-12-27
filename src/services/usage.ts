@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isPeakBeijing, scheduleError, type PeakSchedule } from './peakSchedule.js'
 import { localDayKey as dayKey } from '../utils/localDate.js'
 import type { CacheCounts, MessageUsage } from './api/types.js'
 import { addCacheCounts, recordedCache } from './api/providerUsage.js'
@@ -41,6 +42,8 @@ export type FlashPricing = {
   searchPer1k: number
 }
 
+export type ModelPricing = FlashPricing & { peakSchedule?: PeakSchedule }
+
 export const DEFAULT_PRICING: FlashPricing = {
   offPeakHit: 0.02,
   offPeakMiss: 1,
@@ -81,7 +84,7 @@ const messagePricing = (
   message: PricedModel,
   state: PricingState,
   model = message.responseModel ?? message.model
-): FlashPricing | undefined => {
+): ModelPricing | undefined => {
   const providerId = message.connection?.providerId
   if (providerId && providerId !== 'deepseek') {
     return (
@@ -114,22 +117,34 @@ const isPricing = (value: unknown): value is FlashPricing => {
 const loadPricing = (): FlashPricing => {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(PRICING_KEY) ?? 'null')
-    return isPricing(parsed) ? parsed : DEFAULT_PRICING
+    if (!isPricing(parsed)) {
+      return DEFAULT_PRICING
+    }
+    // The built-in models always use the built-in calendar.
+    delete (parsed as ModelPricing).peakSchedule
+    return parsed
   } catch {
     return DEFAULT_PRICING
   }
 }
 
-export type ModelPrices = Record<string, FlashPricing>
+export type ModelPrices = Record<string, ModelPricing>
 type PricingState = { pricing: FlashPricing; modelPrices: ModelPrices }
 export const readModelPrices = (value: unknown): ModelPrices => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return {}
   }
   return Object.fromEntries(
-    Object.entries(value)
-      .slice(0, 400)
-      .filter(([key, pricing]) => key.startsWith('["') && key.length <= 1024 && isPricing(pricing))
+    Object.entries(value).flatMap(([key, price]) => {
+      if (!key.startsWith('["') || key.length > 1024 || !isPricing(price)) {
+        return []
+      }
+      const { peakSchedule, ...rates } = price as ModelPricing
+      if (key === proPriceKey || peakSchedule === undefined) {
+        return [[key, rates]]
+      }
+      return scheduleError(peakSchedule) ? [] : [[key, price]]
+    })
   )
 }
 const loadModelPrices = () => {
@@ -154,7 +169,15 @@ export const saveModelPrices = (modelPrices: ModelPrices) => {
   }
 }
 
-export const savePrice = (key: string, pricing?: FlashPricing): boolean => {
+export const savePrice = (key: string, pricing?: ModelPricing): boolean => {
+  if (
+    pricing &&
+    (!isPricing(pricing) ||
+      (pricing.peakSchedule !== undefined &&
+        (key === 'flash' || key === proPriceKey || scheduleError(pricing.peakSchedule))))
+  ) {
+    return false
+  }
   if (key === 'flash' && pricing) {
     try {
       localStorage.setItem(PRICING_KEY, JSON.stringify(pricing))
@@ -181,47 +204,6 @@ export const setPricing = (pricing: FlashPricing): void => {
   usePricing.setState({ pricing })
 }
 
-// Inclusive MMDD ranges from the State Council's published holiday schedules.
-const beijingHolidays: Record<number, [start: number, end: number][]> = {
-  // https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
-  2026: [
-    [101, 103],
-    [215, 223],
-    [404, 406],
-    [501, 505],
-    [619, 621],
-    [925, 927],
-    [1001, 1007],
-  ],
-  // https://www.gov.cn/zhengce/content/202611/content_7085101.htm
-  2027: [
-    [101, 103],
-    [205, 213],
-    [403, 405],
-    [501, 505],
-    [609, 609],
-    [915, 915],
-    [1001, 1007],
-  ],
-}
-
-/** 按北京时间估算周一至周五的高峰时段，已公布的节假日按全天空闲计价。 */
-const isPeakBeijing = (timestamp: number): boolean => {
-  const beijing = new Date(timestamp + 8 * 3600_000)
-  const day = beijing.getUTCDay()
-  if (day === 0 || day === 6) {
-    return false
-  }
-  const hour = beijing.getUTCHours()
-  if (!((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18))) {
-    return false
-  }
-  const monthDay = (beijing.getUTCMonth() + 1) * 100 + beijing.getUTCDate()
-  return !beijingHolidays[beijing.getUTCFullYear()]?.some(
-    ([start, end]) => monthDay >= start && monthDay <= end
-  )
-}
-
 export type UsageTotals = {
   unpricedRequests: number
   requests: number
@@ -234,6 +216,7 @@ export type UsageTotals = {
   measuredCacheInput: number
   outputTokens: number
   webSearches: number
+  imageSearches: number
   /** 按当前价格估算的费用（元） */
   costCny: number
 }
@@ -250,6 +233,7 @@ const emptyTotals = (): UsageTotals => ({
   measuredCacheInput: 0,
   outputTokens: 0,
   webSearches: 0,
+  imageSearches: 0,
   costCny: 0,
 })
 
@@ -271,6 +255,7 @@ const addUsage = (
   totals.measuredCacheInput += cache?.input ?? 0
   totals.outputTokens += detail.output
   totals.webSearches += detail.searches
+  totals.imageSearches += detail.imageSearches
   totals.costCny += detail.costCny
 }
 
@@ -294,6 +279,7 @@ export type MessageUsageDetail = {
   cacheWrite: number
   output: number
   searches: number
+  imageSearches: number
   tokens: number
   costCny: number
 }
@@ -302,7 +288,7 @@ export type MessageUsageDetail = {
 export const computeMessageUsage = (
   usage: MessageUsage,
   createdAt: number,
-  pricing: FlashPricing = usePricing.getState().pricing
+  pricing: ModelPricing = usePricing.getState().pricing
 ): MessageUsageDetail => {
   const input = usage.input_tokens ?? 0
   const cacheRead = usage.cache_read_input_tokens ?? 0
@@ -314,7 +300,11 @@ export const computeMessageUsage = (
     createdAt >= TOOL_BILLING_START && createdAt < TOOL_BILLING_END
       ? (modelSearches * pricing.searchPer1k) / 1000
       : 0
-  const peak = isPeakBeijing(createdAt)
+  const peak =
+    (pricing.peakHit !== pricing.offPeakHit ||
+      pricing.peakMiss !== pricing.offPeakMiss ||
+      pricing.peakOut !== pricing.offPeakOut) &&
+    isPeakBeijing(createdAt, pricing.peakSchedule)
   const rate = peak
     ? { hit: pricing.peakHit, miss: pricing.peakMiss, out: pricing.peakOut }
     : { hit: pricing.offPeakHit, miss: pricing.offPeakMiss, out: pricing.offPeakOut }
@@ -324,6 +314,8 @@ export const computeMessageUsage = (
     cacheWrite,
     output,
     searches: modelSearches + standaloneSearches,
+    imageSearches:
+      (usage.server_tool_use?.tool_image_search ?? 0) + (usage.standalone_image_requests ?? 0),
     tokens: input + cacheRead + cacheWrite + output,
     costCny:
       (cacheRead * rate.hit + (input + cacheWrite) * rate.miss + output * rate.out) / 1_000_000 +
@@ -416,23 +408,35 @@ const usageLedger = async (signal?: AbortSignal) => {
   const sessions: SessionUsage[] = []
   const groups = new Map<string, Omit<ModelUsage, 'days'> & { days: Groups }>()
   const rows = await readUsageRows(signal)
+  const prior = rows.some(row => !row.usageOriginId && /^[0-9a-f]{32}$/.test(row.id))
+    ? await import('./sync/catalogue.js').then(sync => sync.priorUsageOrigins(rows, signal)).catch(() => undefined)
+    : undefined
+  const counted = new Map<string, Set<string>>()
   for (const session of rows) {
     signal?.throwIfAborted()
     if (!session.entries.length) {
       continue
     }
     const sessionTotals = emptyTotals()
+    const origin = session.usageOriginId ?? prior?.get(session.id) ?? session.id
+    const requests = counted.get(origin) ?? new Set<string>()
+    counted.set(origin, requests)
     for (const entry of session.entries) {
       const request = { model: entry.requestedModel ?? entry.model ?? null }
       const { detail, priced } = estimateEntry(request, entry, pricing)
       const cache = entryCache(request, entry)
       const memory = entry.source === 'memory'
+      // Every chat keeps its full history. Only the cross-chat views deduplicate.
+      addUsage(sessionTotals, detail, priced, cache, memory)
+      if (entry.usageId) {
+        if (requests.has(entry.usageId)) { continue }
+        requests.add(entry.usageId)
+      }
       const date = dayKey(entry.createdAt)
       const day = days.get(date) ?? emptyTotals()
       addUsage(day, detail, priced, cache, memory)
       days.set(date, day)
       addUsage(total, detail, priced, cache, memory)
-      addUsage(sessionTotals, detail, priced, cache, memory)
 
       const recorded = entry.model ?? null
       const providerId =
@@ -477,7 +481,7 @@ export const sumUsage = (items: UsageTotals[]) => {
   const fields = Object.keys(total) as (keyof UsageTotals)[]
   for (const item of items) {
     for (const field of fields) {
-      total[field] += item[field]
+      total[field] += item[field] ?? 0
     }
   }
   return total
@@ -511,6 +515,7 @@ export const computeReplyUsage = (
     cacheWrite: 0,
     output: 0,
     searches: 0,
+    imageSearches: 0,
     tokens: 0,
     costCny: 0,
   }

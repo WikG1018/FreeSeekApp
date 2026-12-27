@@ -10,6 +10,7 @@ import { runStabilityCases } from './test/stability-cases.mjs'
 import { runCompatibilityCases } from './test/compatibility-cases.mjs'
 import { runAndroidStabilityCases } from './test/android-stability-cases.mjs'
 import { runProviderCases } from './test/provider-cases.mjs'
+import { runAttachmentRecallCases } from './test/attachment-recall-cases.mjs'
 import { runImmersiveCases } from './test/immersive-cases.mjs'
 import { runImportCases } from './test/import-cases.mjs'
 import { runNavigationCases } from './test/navigation-cases.mjs'
@@ -27,6 +28,8 @@ import { runCompressionAuditCases } from './test/compression-audit-cases.mjs'
 import { runRetainedCompressionCases } from './test/retained-compression-cases.mjs'
 import { runCompressionStorageCases } from './test/compression-storage-cases.mjs'
 import { runDesktopCases } from './test/desktop-cases.mjs'
+import { runUpgradeSafetyCases } from './test/upgrade-safety-cases.mjs'
+import { runImageSearchCases } from './test/image-search-cases.mjs'
 import { runAssistantCases } from './test/assistant-cases.mjs'
 import { runAgentWorkflowCases } from './test/agent-workflow-cases.mjs'
 import { runTaskModeCases } from './test/task-mode-cases.mjs'
@@ -225,6 +228,7 @@ try {
     },
   })
   await runProviderCases({ run })
+  await runAttachmentRecallCases(run)
   await runImmersiveCases({ run })
   await runImportCases({ run })
   await runNavigationCases({ run })
@@ -234,6 +238,7 @@ try {
   await runRoleVoiceCases(run)
   await runInterfaceCases({ run })
   await runComposeAndShareCases(run)
+  await runImageSearchCases(run)
   await runAssistantCases(run)
   await runAgentWorkflowCases(run)
   await runTaskModeCases(run)
@@ -248,6 +253,7 @@ try {
   await runTaskReaderCases(run)
   await runNativeBrowserCases(run)
   await runDesktopCases(run)
+  await runUpgradeSafetyCases(run)
   await runStabilityCases({
     run,
     root,

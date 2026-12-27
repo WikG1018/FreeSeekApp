@@ -169,6 +169,7 @@ export const Row = ({
 
 export const SwitchRow = ({
   label,
+  badge,
   checked,
   change,
   description,
@@ -177,6 +178,7 @@ export const SwitchRow = ({
   panelItem = false,
 }: {
   label: string
+  badge?: ReactNode
   checked: boolean
   change: (enabled: boolean) => void
   description?: string
@@ -199,7 +201,7 @@ export const SwitchRow = ({
     >
       {description ? (
         <span className={styles.rowCopy}>
-          <span className={clsx(styles.rowLabel, prominent && styles.rowStrong)}>{label}</span>
+          <span className={clsx(styles.rowLabel, prominent && styles.rowStrong)}>{label}{badge}</span>
           <span className={styles.rowDescription} id={descriptionId}>
             {description}
           </span>

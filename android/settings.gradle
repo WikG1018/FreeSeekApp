@@ -1,4 +1,7 @@
 include ':app'
+if (gradle.startParameter.taskNames.any { it.contains('linkFixture:') }) {
+    include ':linkFixture'
+}
 if (gradle.startParameter.taskNames.any { it.contains('runtime:') }
     || providers.gradleProperty('freeseekRuntime').isPresent()) {
     include ':runtime'

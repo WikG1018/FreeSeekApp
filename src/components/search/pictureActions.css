@@ -1,0 +1,300 @@
+.fs-photo-index,
+.fs-photo-actions,
+.fs-photo-load-error {
+  position: absolute;
+  box-sizing: border-box;
+  color: #f5f6fa;
+  font-size: 14px;
+  line-height: 1.35;
+}
+.fs-photo-index button,
+.fs-photo-actions button,
+.fs-photo-load-error button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  box-sizing: border-box;
+  background: none;
+  border: 0;
+  border-radius: 12px;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  min-width: 44px;
+  min-height: 44px;
+  touch-action: manipulation;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fs-photo-actions button:focus-visible,
+.fs-photo-index button:focus-visible,
+.fs-photo-load-error button:focus-visible {
+  outline: 2px solid #cadcff;
+  outline-offset: -2px;
+}
+.fs-photo-index button:disabled,
+.fs-photo-actions button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.fs-photo-index {
+  display: flex;
+  align-items: center;
+  top: var(--fs-safe-top);
+  height: var(--viewer-top);
+  left: calc((100% + var(--fs-safe-left) - var(--fs-safe-right)) / 2);
+  transform: translateX(-50%);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  font-size: 15px;
+}
+.fs-photo-index span {
+  min-width: 58px;
+  text-align: center;
+  white-space: nowrap;
+}
+.fs-photo-index svg {
+  width: 20px;
+  height: 20px;
+}
+.fs-photo-index button:last-child svg {
+  transform: rotate(180deg);
+}
+.fs-photo-actions {
+  bottom: var(--fs-safe-bottom);
+  left: var(--fs-safe-left);
+  right: var(--fs-safe-right);
+  margin: auto;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0 12px 12px;
+  text-align: center;
+}
+.fs-photo-actions[data-gallery] {
+  width: auto;
+  max-width: 556px;
+  height: var(--viewer-bottom);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.fs-photo-origin {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  color: #c1c6d0;
+  font-size: 13px;
+  min-width: 0;
+}
+.fs-photo-origin button {
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  padding-inline: 10px;
+  text-align: start;
+}
+.fs-photo-origin svg {
+  flex: none;
+}
+.fs-photo-origin span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fs-photo-links {
+  position: absolute;
+  bottom: 100%;
+  width: max-content;
+  max-width: 100%;
+  max-height: min(36vh, 248px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #ffffff26;
+  border-radius: 16px;
+  padding: 5px;
+  color: #f5f6fa;
+  background: #22242b;
+  z-index: 1;
+}
+.fs-photo-links button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+}
+.fs-photo-tools {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+}
+.fs-photo-actions[data-gallery] .fs-photo-tools {
+  border-top: 1px solid #ffffff20;
+  padding-top: 6px;
+}
+.fs-photo-tools button {
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 60px;
+  padding: 3px 1px;
+  font-size: 13px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.fs-photo-tools button > svg {
+  flex: none;
+}
+.fs-photo-tools button > svg,
+.fs-photo-actions[data-draft] svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+.fs-photo-actions:not([data-gallery]) button {
+  flex-direction: row;
+  gap: 9px;
+  padding: 0 24px;
+  min-height: 46px;
+  border-radius: 24px;
+  font-size: 15px;
+  background: #26282f;
+  white-space: nowrap;
+}
+.fs-photo-actions[data-edited] .fs-photo-tools button:nth-child(3) {
+  color: #a8c8ff;
+}
+.fs-photo-actions small,
+.fs-photo-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  width: max-content;
+  max-width: calc(100% - 28px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #26282efa;
+  color: #fff;
+  border-radius: 14px;
+  line-height: 1.45;
+  font-size: 14px;
+  padding: 10px 14px;
+}
+.fs-photo-actions small {
+  bottom: calc(100% + 6px);
+  pointer-events: none;
+}
+.fs-photo-load-error {
+  top: 50%;
+  transform: translate(-50%, -50%);
+  gap: 10px;
+  padding-block: 5px;
+}
+.fs-photo-load-error[data-preview='true'] {
+  top: calc(var(--fs-safe-top) + var(--viewer-top) + 6px);
+  transform: translateX(-50%);
+}
+.fs-photo-load-error button {
+  color: #afcbff;
+  flex: none;
+  font-weight: 500;
+}
+@media (min-width: 610px) {
+  .fs-photo-tools button {
+    flex-direction: row;
+    gap: 9px;
+    font-size: 14px;
+  }
+}
+@media (max-height: 500px) {
+  .fs-photo-actions {
+    padding-bottom: 3px;
+  }
+  .fs-photo-actions[data-gallery] .fs-photo-tools {
+    padding: 0;
+    border: 0;
+  }
+  .fs-photo-tools button {
+    min-height: 46px;
+  }
+  .fs-photo-actions .fs-photo-origin {
+    position: fixed;
+    top: var(--fs-safe-top);
+    left: calc(var(--fs-safe-left) + 5px);
+    max-width: calc(50% - 93px - var(--fs-safe-left));
+    height: var(--viewer-top);
+    align-items: center;
+  }
+  .fs-photo-links {
+    top: 100%;
+    bottom: auto;
+  }
+  .fs-photo-origin button {
+    min-width: 44px;
+  }
+  .fs-photo-origin > button > svg:last-child {
+    display: none;
+  }
+}
+@media (max-height: 500px) and (max-width: 609px) {
+  .fs-photo-tools button {
+    gap: 3px;
+    font-size: 12px;
+  }
+  .fs-photo-tools button > svg {
+    width: 19px;
+    height: 19px;
+  }
+}
+@media (max-height: 500px) and (max-width: 520px) {
+  .fs-photo-origin > button > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .fs-photo-origin > button > svg {
+    width: 19px;
+    height: 19px;
+  }
+  .fs-photo-links {
+    left: 0;
+    max-width: 70vw;
+    min-width: 150px;
+  }
+}
+@media (max-width: 609px) and (min-height: 501px) {
+  .fs-photo-tools button {
+    justify-content: flex-start;
+    padding-top: 8px;
+  }
+}
+@media (hover: hover) {
+  .fs-photo-actions button:enabled:hover,
+  .fs-photo-index button:enabled:hover {
+    background-color: #ffffff18;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fs-photo-actions button,
+  .fs-photo-index button {
+    transition:
+      background-color 135ms ease,
+      transform 140ms ease-out,
+      color 140ms ease-out;
+  }
+  .fs-photo-actions button:enabled:active,
+  .fs-photo-index button:enabled:active {
+    transform: scale(0.95);
+    background-color: #ffffff16;
+  }
+  .fs-photo-actions small,
+  .fs-photo-links {
+    animation: fs-picture-feedback 150ms ease-out;
+  }
+  @keyframes fs-picture-feedback {
+    from {
+      opacity: 0;
+    }
+  }
+}

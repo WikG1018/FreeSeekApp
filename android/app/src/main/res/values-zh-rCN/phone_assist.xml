@@ -1,4 +1,4 @@
 <resources>
     <string name="phone_assist_name">FreeSeek · 跨应用协助</string>
-    <string name="phone_assist_description">FreeSeek 可以打开你点名的应用，识别页面、跳过开屏广告、搜索和翻页。支持单窗口截图和识图时，会把目标应用的截图发给当前模型。遇到系统授权、登录和付款时会暂停。你可以随时停止。</string>
+    <string name="phone_assist_description">FreeSeek 可以打开你点名的应用，识别页面、跳过广告、关闭推广、搜索、翻页并按要求打开指定详情。支持单窗口截图和识图时，会把目标应用的截图发给当前模型。遇到系统授权、登录和付款时会暂停。你可以随时停止。</string>
 </resources>

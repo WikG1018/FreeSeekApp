@@ -1,4 +1,4 @@
-import { createElement, memo, useMemo, type ReactNode, type Ref } from 'react'
+import { createElement, memo, useMemo, useRef, type ReactNode, type Ref } from 'react'
 import clsx from 'clsx'
 import type {
   BlockContent,
@@ -118,6 +118,12 @@ const MarkdownPhrasingContent = memo(function MarkdownPhrasingContent({
   nodes: PhrasingContent[]
   reveal?: ReplyRevealRange[]
 }) {
+  // Most list rows and headings contain a single literal. Once no glyphs
+  // are waiting to appear, let the parent own its text node directly.
+  const only = nodes[0]
+  if (!reveal?.length && nodes.length === 1 && only.type === 'text' && !only.value.includes('\n')) {
+    return only.value
+  }
   return (
     <>
       {nodes.map((node, index) => {
@@ -164,6 +170,7 @@ const MarkdownPhrasingContentItem = memo(function MarkdownPhrasingContentItem({
         </strong>
       )
     case 'text': {
+      if (!reveal?.length && !node.value.includes('\n')) { return node.value }
       const sourceOffset = node.data?.sourceOffset
       if (typeof sourceOffset === 'number') {
         return <TextContent start={sourceOffset} reveal={reveal}>{node.value}</TextContent>
@@ -263,30 +270,75 @@ const MarkdownBlockContentOrDefinitionContent = memo(
   }
 )
 
+// Keep the live tail independent from previously committed blocks. The worker
+// retains node identities only when both formatting and positions are unchanged.
+const GROUP_SIZE = 24
+type Block = BlockContent | DefinitionContent
+// Only fenced code depends on the loading flag. Finishing a list must not
+// reconcile hundreds of settled rows merely to update a copy button.
+const hasCode = (node: Block | ListItem): boolean => {
+  if (node.type === 'code') { return true }
+  if (node.type === 'list' || node.type === 'listItem' || node.type === 'blockquote') {
+    return node.children.some(hasCode)
+  }
+  return false
+}
+const BlockGroup = memo(function BlockGroup({
+  nodes, loading, reveal, first,
+}: {
+  nodes: Block[]
+  loading: boolean
+  reveal?: ReplyRevealRange[]
+  first: boolean
+}) {
+  const body = <MarkdownBlockContentOrDefinitionContent nodes={nodes} loading={loading} reveal={reveal} />
+  if (first) { return body }
+  return <div className="ds-markdown-group">{body}</div>
+}, (a, b) => a.first === b.first && a.loading === b.loading && a.reveal === b.reveal &&
+  a.nodes.length === b.nodes.length && a.nodes.every((node, index) => node === b.nodes[index]))
+
+const rootBlocks = (nodes: Block[], loading: boolean, reveal?: ReplyRevealRange[]) => {
+  const groups: ReactNode[] = []
+  for (let i = 0; i < nodes.length; i += GROUP_SIZE) {
+    const chunk = nodes.slice(i, i + GROUP_SIZE)
+    const last = chunk[chunk.length - 1]
+    groups.push(<BlockGroup
+      key={i}
+      nodes={chunk}
+      first={!i}
+      loading={loading && chunk.some(hasCode)}
+      reveal={newTextIn(last, reveal)}
+    />)
+  }
+  return groups
+}
+
 export const MarkdownAstRenderer = memo(function MarkdownAstRenderer({
   ast,
   className,
   loading = false,
   reveal,
   rootRef,
+  exactLayout,
 }: {
   ast: Root
   className?: string
   loading?: boolean
   reveal?: ReplyRevealRange[]
   rootRef?: Ref<HTMLDivElement>
+  exactLayout?: boolean
 }) {
+  // History and search anchors need exact geometry even many screens away.
+  const live = useRef(loading)
+  const chunked = live.current && !exactLayout
   return useMemo(
     () => (
       <div ref={rootRef} className={clsx('ds-markdown', className)}>
-        {/* 解析器在根节点下产出块级内容。 */}
-        <MarkdownBlockContentOrDefinitionContent
-          nodes={ast.children as Array<BlockContent | DefinitionContent>}
-          loading={loading}
-          reveal={reveal}
-        />
+        {chunked ? rootBlocks(ast.children as Block[], loading, reveal) : (
+          <MarkdownBlockContentOrDefinitionContent nodes={ast.children as Block[]} loading={loading} reveal={reveal} />
+        )}
       </div>
     ),
-    [className, ast.children, loading, reveal, rootRef]
+    [className, ast.children, loading, reveal, rootRef, chunked]
   )
 })

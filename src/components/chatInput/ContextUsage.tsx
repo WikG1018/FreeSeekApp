@@ -28,7 +28,7 @@ import { useSettings } from '../../services/settings.js'
 import { providerModelContextLimits, providerModelLabel, useProviders } from '../../services/providers.js'
 import { IconCloseOutline16 } from '../base/icons.js'
 import { useOptionPanel } from '../base/OptionPanel.js'
-import { useAssistantLibrary } from '../../services/assistants/library.js'
+import { containsCredential, useAssistantLibrary } from '../../services/assistants/library.js'
 import { useChatMode, useSessionAgent } from '../session/SessionAssistant.js'
 import { SwitchRow } from '../settings/SettingsRows.js'
 import styles from './ContextUsage.module.css'
@@ -85,6 +85,7 @@ export const ContextUsage = memo(function ContextUsage({
   const memoryReadFailed =
     lastReply?.role === 'assistant' && lastReply.status === 'done' && lastReply.memoryReadFailed
   const notes = useAssistantLibrary((state) => state.data.memories)
+  const decisions = useAssistantLibrary(state=>state.data.jobs)
   const memoryEnabled = useAssistantLibrary((state) => state.data.enabled)
   const draftMemoryPaused = useChatStore((state) => sessionId === null && state.draftMemoryPaused)
   const lastQuestion = visible.at(-2)
@@ -290,7 +291,7 @@ export const ContextUsage = memo(function ContextUsage({
                   <dd>{formatContextTokens(reserved)}</dd>
                 </div>
               </dl>
-              {memoryUse && (
+              {memoryEnabled && memoryUse && (
                 <details className={styles.memoryDetails}>
                   <summary>
                     {t('assistantMemoryUsed', { count: memoryUse.references.length })}
@@ -300,8 +301,8 @@ export const ContextUsage = memo(function ContextUsage({
                   <ul>
                     {memoryUse.references.map(({ id, revision }) => (
                       <li key={id}>
-                        {notes.find((note) => note.id === id && note.revision === revision)?.text ??
-                          t('assistantMemoryChanged')}
+                        {notes.find((note) => note.id === id && note.revision === revision && !containsCredential(note.text))?.text ??
+                          (decisions.some(j=>j.kind==='decision'&&j.id===id)?t('memoryMatched'):t('assistantMemoryChanged'))}
                       </li>
                     ))}
                   </ul>

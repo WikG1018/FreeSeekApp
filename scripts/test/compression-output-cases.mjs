@@ -542,13 +542,27 @@ export const runCompressionOutputCases = async (run) => {
           )
           healthy = true
           const summary = await generate(true)
-          return { interruption, automatic, paused, calls, charges, summary }
+          // A connection that repeatedly drops after reporting usage is a
+          // transport failure, not a reason to pay for a probe of every group.
+          const firstCalls = calls.slice()
+          healthy = false
+          const multi = Array.from({ length: 7 }, (_, i) => [
+            f.user('u' + i, '记录'.repeat(1600)), f.assistant('a' + i, '答复'),
+          ])
+          const multiError = await a.compression.generateContextSummary(
+            connection, multi, undefined, { start: 0, end: 7, limit: 8192 },
+            new AbortController().signal,
+            { sessionId: 'paid-connection-lost', progress: () => {}, record: async () => {} }
+          ).then(() => null, error => error.localMessage?.key)
+          return { interruption, automatic, paused, calls: firstCalls, charges, summary, multiError, extra: calls.length - firstCalls.length }
         } finally {
           window.fetch = ordinary
         }
       })
       assert.equal(result.interruption, 'compressionFailedIncomplete')
       assert.equal(result.automatic, 'compressionFailedIncomplete')
+      assert.equal(result.multiError, 'compressionFailedIncomplete')
+      assert.equal(result.extra, 2)
       assert.deepEqual(result.calls, ['disconnect', 'disconnect', 'complete'])
       assert.equal(new Set(result.charges).size, 3)
       assert.equal(result.paused.retryRetained, true)

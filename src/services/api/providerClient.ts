@@ -1,4 +1,4 @@
-import { describeKnownApiError } from './knownErrors.js'
+import { describeKnownApiError, describeServiceFailure } from './knownErrors.js'
 import { ApiError, ReplyConnectionLost, retryAfterDelay } from './errorTypes.js'
 import { isRetryableApiError } from './errors.js'
 import {
@@ -31,7 +31,7 @@ import type { ProviderCatalogLimits } from '../providerCatalogLimits.js'
 import { isOfficialMiMoV26, isOpenCodeGoUrl, OPEN_CODE_GO_PATH } from '../providerPresets.js'
 import { applyReasoning, customReasoning, type ReasoningChoice } from '../reasoning.js'
 import type { ProviderMessage, ProviderPart } from './providerContent.js'
-import type { MessageStreamEvent, MessageUsage, StopReason } from './types.js'
+import { MAX_PROVIDER_REQUEST_BYTES, type MessageStreamEvent, type MessageUsage, type StopReason } from './types.js'
 import { createProviderUsageReader, providerResponseModel } from './providerUsage.js'
 import {
   beginDiagnosticOperation,
@@ -178,7 +178,8 @@ const describeRemoteFailure = (data: Json) => {
   const wrapped = data.error ?? record(data.response).error ?? data
   const detail = record(wrapped)
   // Classify bounded remote data, rather than storing arbitrary text echoed by a gateway.
-  return describeKnownApiError(text(detail.message ?? wrapped), text(detail.code || detail.type))
+  return describeKnownApiError(text(detail.message ?? wrapped), text(detail.code || detail.type)) ??
+    describeServiceFailure(detail.type)
 }
 const desktopTransportMessage = (code: string): TranslationKey => {
   if (/^ERR_(?:INTERNET_DISCONNECTED|NETWORK_ACCESS_DENIED)$/.test(code)) {
@@ -278,14 +279,14 @@ export const fetchProviderResponse = async (
   const started = performance.now()
   const serialized = body === undefined ? undefined : JSON.stringify(body)
   const bodyBytes = serialized ? new Blob([serialized]).size : 0
-  if (bodyBytes > 32 * 1024 * 1024) {
+  if (bodyBytes > MAX_PROVIDER_REQUEST_BYTES) {
     logEvent(
       'api',
       'provider.request-too-large',
-      { requestId, protocol: profile.protocol, bodyBytes },
+      { requestId, protocol: profile.protocol, bodyBytes, limit: MAX_PROVIDER_REQUEST_BYTES },
       'warn'
     )
-    throw new ApiError('protocol', { key: 'providerFileTooLarge' })
+    throw new ApiError('protocol', { key: 'providerRequestTooLarge' })
   }
   const controller = new AbortController(),
     abort = () => controller.abort(signal.reason)
@@ -323,7 +324,8 @@ export const fetchProviderResponse = async (
         extendedStreamIdle,
       },
       requestId,
-      requestLocalNetwork
+      requestLocalNetwork,
+      bodyBytes
     )
     logEvent('api', 'provider.response', {
       requestId,
@@ -898,7 +900,7 @@ async function* streamProviderRound(
       return fetchProviderResponse(profile, url, body, signal, { ...request, requestId: activeRequestId })
     })
   let completed = false,
-    emitted = false,
+    visibleText = false,
     emittedText = false,
     reason: StopReason = 'end_turn',
     usage: MessageUsage | undefined
@@ -957,8 +959,8 @@ async function* streamProviderRound(
       return
     }
     progress.advance()
-    emitted = true
     if (!thinking) {
+      visibleText ||= /\S/.test(value)
       emittedText = true
     }
     if (!activeBlock || activeBlock.thinking !== thinking) {
@@ -1230,8 +1232,9 @@ async function* streamProviderRound(
     if (finalReason === 'tool_use' && !turn) {
       throw new ApiError('protocol', { key: 'providerToolUnsupported' })
     }
-    if (!emitted && !turn && finalReason !== 'max_tokens' && finalReason !== 'refusal') {
-      throw new ApiError('protocol', { key: 'providerInvalidResponse' })
+    if (!visibleText && !turn && finalReason !== 'max_tokens' && finalReason !== 'refusal') {
+      // A clean stream terminator is not proof the user received an answer.
+      throw new ApiError('interrupted', { key: 'providerEmptyAnswer' })
     }
     yield* closeBlock()
     yield {
@@ -1252,6 +1255,11 @@ async function* streamProviderRound(
     if ((reason as StopReason) === 'refusal') {
       signal.throwIfAborted()
       throw new ApiError('protocol', { key: 'replyRefused' })
+    }
+    if (error instanceof ApiError && error.localMessage?.key === 'streamIdleTimeout') {
+      // The response headers already arrived. A JSON body can stall just like an SSE stream.
+      logEvent('api', 'response.body.timeout', { requestId: activeRequestId, operationId, reason: 'timeout' }, 'warn')
+      throw new ApiError('network', { key: 'streamProgressTimeout' })
     }
     if (error instanceof StreamReadError) {
       const nativeError = error.cause instanceof ApiError ? error.cause : undefined

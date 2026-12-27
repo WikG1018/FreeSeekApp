@@ -1,5 +1,25 @@
 # Release notes
 
+## v3.5.5 — Source preview, no installer released
+
+Find images with Smart Search
+
+- Describe a picture or search with a photo. Crop it to focus on one detail, then check the source, save or share the result, or ask a follow-up question.
+- The preview stays visible while the original loads. FreeSeek asks before repeating an expired search. Usage details include image searches and estimated cost.
+
+Long chats and files
+
+- Open a search match while the rest of the chat is still being searched. Typing, pasting, and reading long replies are smoother.
+- When a section cannot be summarized, FreeSeek keeps its original text and continues with later sections. Repeated connection drops pause the work to avoid unnecessary requests.
+- Refer to older files by name or position. If attachments exceed the request limit, FreeSeek prioritizes newly added and explicitly named files and reports what could not be sent in full.
+- Fixed saving some Android attachments, long filenames, and project backups. Windows can open and copy WebM files from chats.
+
+Memory, sync, and mobile Agent
+
+- Improved how FreeSeek remembers, corrects, and finds preferences. Syncing general memories is optional and off by default.
+- Mobile Agent can make illustrated documents, slide decks, and web pages. On Android it can compare results in authorized apps and pause when you need to take over.
+- Set time-based rates for custom models. Automatic sync pauses while you edit cloud settings. Clearer errors and unsaved-change reminders make it easier to recover.
+
 ## v3.5.2 — 2026-12-19
 
 Smoother typing and reading in long chats

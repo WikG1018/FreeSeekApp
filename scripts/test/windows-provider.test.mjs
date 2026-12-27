@@ -73,6 +73,47 @@ try {
   }, url)
   await page.reload()
   if (process.platform === 'win32') {
+    // Keep the real renderer, preload bridge, name checks and staged bytes.
+    // Stub only the two OS endpoints so this never replaces a user's clipboard.
+    await app.evaluate(({ clipboard, shell }) => {
+      const results = []
+      const fs = process.getBuiltinModule('node:fs')
+      const record = (action, file) => {
+        const path = process.getBuiltinModule('node:path')
+        results.push([action, path.extname(file), fs.readFileSync(file).toString('hex')])
+      }
+      const originalWrite = clipboard.write
+      const originalOpen = shell.openPath
+      globalThis.finishFileProbe = () => {
+        clipboard.write = originalWrite
+        shell.openPath = originalOpen
+        delete globalThis.finishFileProbe
+        return results
+      }
+      clipboard.write = async ([item]) => {
+        const uri = await (await item.getType('text/uri-list')).text()
+        record('copy', process.getBuiltinModule('node:url').fileURLToPath(uri))
+      }
+      shell.openPath = async file => { record('open', file); return '' }
+    })
+    const blocked = await page.evaluate(async () => {
+      const bytes = new Uint8Array([4, 8, 15, 16, 23, 42])
+      const name = '动画.webm'
+      await window.freeseekCopyTaskOutput({ name, bytes })
+      await window.freeseekOpenTaskOutput({ name, bytes })
+      await window.freeseekCopyTaskOutput({ name: '项目🐳'.repeat(67) + '.txt', bytes })
+      return Promise.all(['../bad.txt', 'nul.doc', 'file.pdf.exe', 'test.cmd', 'bad.svg'].map(
+        name => window.freeseekOpenTaskOutput({ name, bytes }).then(() => false, () => true)
+      ))
+    })
+    const deliveries = await app.evaluate(() => globalThis.finishFileProbe())
+    assert.deepEqual(blocked, [true, true, true, true, true])
+    assert.deepEqual(deliveries, [
+      ['copy', '.webm', '04080f10172a'],
+      ['open', '.webm', '04080f10172a'],
+      ['copy', '.txt', '04080f10172a'],
+    ])
+    console.log('PASS Windows transfers video and long Unicode document names with exact original bytes')
     const shortcuts = await app.evaluate(({ shell }, { root, profile }) => {
       const local = process.getBuiltinModule('node:module').createRequire(root + 'desktop/main.cjs')
       const { updateShortcuts } = local('./appIcon.cjs')
@@ -136,6 +177,24 @@ try {
       assert.equal(chrome.toLowerCase(), color.toLowerCase())
     }
     console.log('PASS Windows caption geometry, drag targets and active theme at three zoom levels')
+    const initial = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds())
+    const resize = bounds => app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setBounds(size), bounds)
+    const text = '周末想在成都散步，沿途有树荫。'.repeat(24)
+    const input = page.getByTestId('chat-composer').locator('textarea')
+    await input.fill(text)
+    for (const width of [370, 767, 768, 784, 1060]) {
+      await resize({ width, height: 420 })
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-chat-mode-send]')
+        if (!el) return false
+        const r = el.getBoundingClientRect()
+        return r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+      })
+      assert.equal(await input.inputValue(), text)
+    }
+    await input.fill('')
+    await resize(initial)
+    console.log('PASS Windows minimum height preserves multiline draft and reachable send button')
   }
   const composer = page.getByTestId('chat-composer')
   await composer.locator('textarea').fill('检查桌面聊天转发')
@@ -191,6 +250,6 @@ try {
   await new Promise((resolve) => server.close(resolve))
   const target = await realpath(profile)
   if (dirname(target) === temp && basename(target).startsWith('freeseek-desktop-transport-')) {
-    await rm(target, { recursive: true, force: true })
+    await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
   }
 }

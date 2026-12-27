@@ -15,7 +15,7 @@ export const usageEntries = (message: AssistantMessage): ReplyUsageEntry[] => {
   }))
 }
 
-export type UsageEntry = ReplyUsageEntry & { source?: 'memory' }
+export type UsageEntry = ReplyUsageEntry & { source?: 'memory'; usageId?: string }
 
 const billingInputs = (usage: MessageUsage): MessageUsage => {
   const { cache_counts, server_tool_use } = usage
@@ -26,6 +26,7 @@ const billingInputs = (usage: MessageUsage): MessageUsage => {
     cache_read_input_tokens: usage.cache_read_input_tokens,
     cache_counts: cache_counts && { hit: cache_counts.hit, input: cache_counts.input },
     standalone_search_requests: usage.standalone_search_requests,
+    standalone_image_requests: usage.standalone_image_requests,
     server_tool_use: server_tool_use && {
       web_search_requests: server_tool_use.web_search_requests,
       tool_search: server_tool_use.tool_search,
@@ -43,14 +44,23 @@ export const sessionUsageEntries = (session: Session): UsageEntry[] => {
     if (message.role !== 'assistant') {
       continue
     }
-    for (const { createdAt, usage, model, requestedModel, providerId } of usageEntries(message)) {
-      entries.push({ createdAt, usage: billingInputs(usage), model, requestedModel, providerId })
+    for (const [index, entry] of usageEntries(message).entries()) {
+      const { createdAt, usage, model, requestedModel, providerId, requestId } = entry
+      // Older archives lack request IDs. Only match within a known conflict
+      // family, using the original reply, round position and billing inputs.
+      const inputs = billingInputs(usage)
+      const usageId = JSON.stringify(requestId ? ['reply', requestId] :
+        ['legacy', message.id, message.createdAt, index, createdAt, model, providerId, inputs])
+      entries.push({ usageId, createdAt, usage: inputs, model, requestedModel, providerId })
     }
   }
-  for (const charge of session.compressionUsage ?? []) {
+  for (const [index, charge] of (session.compressionUsage ?? []).entries()) {
+    const inputs = billingInputs(charge.usage)
+    const usageId = JSON.stringify(charge.requestId ? ['charge', charge.requestId] :
+      ['legacy-charge', index, charge.createdAt, charge.model, charge.connection?.providerId, charge.source, inputs])
     entries.push({
-      createdAt: charge.createdAt,
-      usage: billingInputs(charge.usage),
+      usageId, createdAt: charge.createdAt,
+      usage: inputs,
       model: charge.model,
       providerId: charge.connection?.providerId,
       source: charge.source,
@@ -71,6 +81,10 @@ export const sumMessageUsage = (
   ...(base?.cache_counts !== undefined || current.cache_counts !== undefined
     ? { cache_counts: addCacheCounts(base ? recordedCache(base) : null, recordedCache(current)) }
     : {}),
+  ...((base?.standalone_image_requests || current.standalone_image_requests) && {
+    standalone_image_requests:
+      (base?.standalone_image_requests ?? 0) + (current.standalone_image_requests ?? 0),
+  }),
   ...(base?.standalone_search_requests || current.standalone_search_requests
     ? {
         standalone_search_requests:

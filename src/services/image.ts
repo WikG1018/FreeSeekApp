@@ -153,9 +153,10 @@ const resizeForUpload = async (
   source: CanvasImageSource,
   width: number,
   height: number,
-  actual: string | null
+  actual: string | null,
+  compact = false
 ): Promise<Blob | null> => {
-  const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(width, height))
+  const scale = Math.min(1, (compact ? 1920 : MAX_IMAGE_EDGE) / Math.max(width, height))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))
@@ -167,7 +168,7 @@ const resizeForUpload = async (
     context.drawImage(source, 0, 0, canvas.width, canvas.height)
     // 照片缩放后避免转成体积更大的 PNG。以浏览器实际编码的类型命名。
     const type = actual === 'image/jpeg' || actual === 'image/webp' ? actual : 'image/png'
-    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.96))
+    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, compact ? 0.88 : 0.96))
   } finally {
     canvas.width = canvas.height = 0
   }
@@ -254,7 +255,7 @@ export class ImageDimensionsError extends UnsupportedImageError {
     this.name = 'ImageDimensionsError'
   }
 }
-const normalize = async (file: File, signal?: AbortSignal): Promise<File> => {
+const normalize = async (file: File, signal?: AbortSignal, compactHistory = false): Promise<File> => {
   signal?.throwIfAborted()
   const bytes = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer())
   const actual = sniffImageMime(bytes),
@@ -262,7 +263,11 @@ const normalize = async (file: File, signal?: AbortSignal): Promise<File> => {
   if (dimensions && dimensions.width * dimensions.height > 100_000_000) {
     throw new ImageDimensionsError()
   }
-  const scale = dimensions ? Math.min(1, MAX_IMAGE_EDGE / Math.max(dimensions.width, dimensions.height)) : 1
+  // Do not turn animated files into a single frame to save space.
+  const compact = compactHistory && (actual === 'image/jpeg' ||
+    (actual === 'image/png' && !new TextDecoder('ascii').decode(bytes).includes('acTL')))
+  const edge = compact ? 1920 : MAX_IMAGE_EDGE
+  const scale = dimensions ? Math.min(1, edge / Math.max(dimensions.width, dimensions.height)) : 1
   let source: ImageBitmap | HTMLImageElement, width: number, height: number
   try {
     source = await boundedDecode(
@@ -304,10 +309,14 @@ const normalize = async (file: File, signal?: AbortSignal): Promise<File> => {
   }
   try {
     signal?.throwIfAborted()
-    if (actual && SUPPORTED.has(actual) && scale === 1 && Math.max(width, height) <= MAX_IMAGE_EDGE) {
+    const fits = scale === 1 && Math.max(width, height) <= MAX_IMAGE_EDGE
+    if (!compact && actual && SUPPORTED.has(actual) && fits) {
       return file.type === actual ? file : new File([file], file.name, { type: actual })
     }
-    const output = await resizeForUpload(source, width, height, actual)
+    const output = await resizeForUpload(source, width, height, actual, compact)
+    if (compact && fits && actual && (!output || output.size >= file.size)) {
+      return file.type === actual ? file : new File([file], file.name, { type: actual })
+    }
     if (!output) {
       throw new UnsupportedImageError()
     }
@@ -330,8 +339,8 @@ const normalize = async (file: File, signal?: AbortSignal): Promise<File> => {
 
 let imageQueue = Promise.resolve()
 /** 解码串行、网络上传仍可并行；失败和取消不会堵住后续图片。 */
-export const normalizeImageFile = (file: File, signal?: AbortSignal): Promise<File> => {
-  const task = imageQueue.then(() => normalize(file, signal))
+export const normalizeImageFile = (file: File, signal?: AbortSignal, compactHistory = false): Promise<File> => {
+  const task = imageQueue.then(() => normalize(file, signal, compactHistory))
   imageQueue = task.then(
     () => {},
     () => {}

@@ -4,6 +4,12 @@
 
 已锁定且依赖齐全的纯 Python wheel 由 PyPA 安装器校验后直接安装到任务目录。其他 wheel 由 pip 离线处理。Node.js 依赖由 npm 离线安装。
 
+## 下载与源码
+
+手机上的「安装环境」从[组件下载页](https://wikg1018.github.io/FreeSeekApp/downloads/android-runtime/v1/)获取独立组件。该页同时提供校验文件和与安装包配套的源码。[现有 v1 安装包的源码](https://github.com/WikG1018/FreeSeekApp/tree/04a7d7ddf4b373e9be5e55e3ba5fa8fadc348397/runtime)已固定。主分支中的改动会在重新构建、校验并更新组件后才进入下载包。
+
+修改运行结果统计后，可在仓库根目录运行 `python -B -m unittest discover -s runtime/android`。这些测试区分通过、跳过、失败及未运行的用例。设备上的安装、连接和脚本执行需另外验证。
+
 ## 构建
 
 在仓库根目录安装 pnpm 依赖。本机构建使用 Python 3.12 以上、用于 Chaquopy 构建的 Python 3.13、Android NDK r28 和 CMake 3.31。将 `FREESEEK_BUILD_PYTHON` 指向 Python 3.13。

@@ -648,6 +648,95 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
     }
   }))
 
+  await run('Android migration detects a same-key rewrite before activation and retries with the newer body', async page => {
+    await page.evaluate(async () => {
+      const { db, fixtures } = window.__audit
+      await db.saveSession(fixtures.session({ id: 'race', messages: [fixtures.user('1', '旧值')] }))
+      await db.saveFiles([{ id: 'large', blob: new Blob(['x'.repeat(398765)]) }])
+      for (let i = 0; i < 36; i++) {
+        await db.saveSession(fixtures.session({ id: 'batch-' + i, messages: [fixtures.user('1', '页' + i)] }))
+      }
+      localStorage.setItem('race-once', '1')
+    })
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    assert.deepEqual(await page.evaluate(async () => {
+      const db = window.__audit.db
+      const source = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('freeseek')
+        request.onsuccess = () => {
+          const database = request.result, tx = database.transaction('sessions', 'readonly')
+          const read = tx.objectStore('sessions').get('race')
+          tx.oncomplete = () => { database.close(); resolve(read.result?.messages[0].content) }
+          tx.onabort = () => reject(tx.error)
+        }
+        request.onerror = () => reject(request.error)
+      })
+      return [window.activations, window.attempts, (await db.loadSession('race')).messages[0].content,
+        (await db.loadFile('large')).size, (await db.loadSession('batch-27')).messages[0].content,
+        window.cleanupAborted, source]
+    }), [['新值'], 2, '新值', 398765, '页27', true, '新值'])
+  }, context => context.addInitScript(() => {
+    if (!localStorage.getItem('race-once')) return
+    const rows = new Map(), chunks = new Map()
+    const clear = IDBObjectStore.prototype.clear
+    IDBObjectStore.prototype.clear = function () {
+      if (this.name === 'sessions' && window.activations.length) {
+        window.cleanupAborted = true
+        this.transaction.abort()
+        throw new DOMException('injected cleanup abort', 'AbortError')
+      }
+      return clear.call(this)
+    }
+    window.CapacitorCustomPlatform = { name: 'android' }
+    window.attempts = 0
+    window.activations = []
+    window.Capacitor = {
+      PluginHeaders: [{ name: 'ChatDatabase', methods: [{ name: 'request', rtype: 'promise' }] }],
+      nativePromise: async (plugin, method, args) => {
+        if (plugin !== 'ChatDatabase' || method !== 'request') return {}
+        const { op, store, key, lower, upper } = args
+        if (op === 'open') return { ready: window.activations.length > 0 }
+        if (op === 'begin' && args.migrate) {
+          window.attempts++
+          return { copied: rows.size }
+        }
+        if (op === 'put') rows.set(JSON.stringify([store, key]), args)
+        const part = JSON.stringify([store, key, args.part])
+        if (op === 'append') chunks.set(part, args.data)
+        if (op === 'piece') return { data: chunks.get(part) }
+        if (op === 'count' && store === 'sessions' && window.attempts === 1) {
+          const request = indexedDB.open('freeseek')
+          await new Promise((resolve, reject) => {
+            request.onsuccess = () => {
+              const database = request.result, tx = database.transaction('sessions', 'readwrite')
+              const table = tx.objectStore('sessions'), read = table.get('race')
+              read.onsuccess = () => {
+                const value = read.result
+                value.messages[0].content = '新值'
+                table.put(value)
+              }
+              tx.oncomplete = () => { database.close(); resolve() }
+              tx.onabort = () => reject(tx.error)
+            }
+            request.onerror = () => reject(request.error)
+          })
+        }
+        if (op === 'scan' || op === 'count') {
+          const result = [...rows.values()].filter(row => row.store === store && (key === undefined || row.key === key) &&
+            (lower === undefined || row.key >= lower) && (upper === undefined || row.key < upper) &&
+            (!args.after || row.key > args.after)).sort((a, b) => a.key < b.key ? -1 : 1)
+          return { rows: result.slice(0, 8), count: result.length, more: result.length > 8 }
+        }
+        if (op === 'commit' && args.counts) {
+          await new Promise(resolve => setTimeout(resolve, 25))
+          window.activations.push(JSON.parse(rows.get(JSON.stringify(['sessions', 'race'])).doc).messages[0].content)
+        }
+        return {}
+      },
+    }
+  }))
+
   await run('Android migration never opens a writable fallback when activation cannot be confirmed', async page => {
     await page.evaluate(async () => {
       const { db, fixtures } = window.__audit
@@ -2023,10 +2112,11 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
         }
         const found = await a.update.checkForUpdate({ force: true }),
           current = a.update.useUpdate.getState()
-        window.Capacitor.nativePromise = async () => ({
-          status: 200,
-          body: JSON.stringify(release('v2.9.1')),
-        })
+        // Only a stale mirror is reachable. An authoritative withdrawal is covered separately.
+        window.Capacitor.nativePromise = async (_, method, { url }) =>
+          method === 'get' && String(url).startsWith('https://gh-proxy.com/')
+            ? { status: 200, body: JSON.stringify(release('v2.9.1')) }
+            : { status: 503, body: '{}' }
         await a.update.checkForUpdate({ force: true })
         const preserved = a.update.useUpdate.getState().release.version
         window.Capacitor.nativePromise = async () => {

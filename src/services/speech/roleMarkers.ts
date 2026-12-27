@@ -104,11 +104,11 @@ export type ParsedReply = {
  *
  * 实测模型不会老老实实用 ⟦⟧：mimo 会换成 〕收尾，也会整段改用「」或【】。
  * 所以放开常见括号，但只有「结构明显像标注」的才算标签——
- * ⟦ 和 ［ 是生僻字符，出现即认；其余括号在中文正文里太常见，
+ * 只把 ⟦ 视为专用开括号。［ 也用于引文和半开区间，
  * 必须内容带 ｜ 分隔或直接以「新角色」「语气：」开头才认。
  */
 const OPENERS = ['⟦', '［', '【', '「', '『', '〔'] as const
-const STRONG_OPENERS = new Set(['⟦', '［'])
+const STRONG_OPENERS = new Set(['⟦'])
 /** 收尾字符：模型经常写错配对的那一个，任何一种收尾都算结束 */
 const CLOSERS = new Set(['⟧', '〕', '】', '］', ']', '」', '』'])
 /** 标注不会跨行：找不到收尾时最多读到行末，避免把整段回答当成标注吞掉 */
@@ -129,28 +129,31 @@ const FIELD_KEYS = new Map<string, string>(
     ['_bare'],
   ].flatMap(([field, ...labels]) => [field, ...labels].map((label) => [label, field] as const))
 )
-const speakerLabel = /^(?:说话人|speaker)\s*[:：]/i
-/**
- * 判断一行是不是标注行。
- *
- * 实测跟着括号样式追是死路：模型会用 ⟧ 收尾、会换成「」【】、干脆不写括号。
- * 所以按结构认：带 ｜ 分隔、含 语气/音色/性格 这类字段、且不是一整段正文。
- * 普通对话「不敢。」没有 ｜，正文里带 ｜ 的散文几乎不存在，误判风险很低。
- */
+const speakerLabel = /^(?:说话人|speaker)\s*[:：=＝]/i
+// Only a speaker followed by voice metadata is a bare tag. Ordinary records
+// such as "姓名：张三 | 性别：男 | 部门：设计部" must survive verbatim.
+const declaration = /^(?:新角色|角色名?|说话人|new character|new role|speaker|character(?: name)?|role(?: name)?)\s*[:：=＝]/i
 const looksLikeTagLine = (line: string) => {
   const text = line.trim()
-  if (!text || text.length > 160) {
-    return false
-  }
-  // 去掉外面可能套着的括号再判断
+  if (!text || text.length > TAG_MAX_LENGTH) { return false }
   const inner = text.replace(/^[「『【〔⟦［[(]+/, '').replace(/[」』】〕⟧］\])]+$/, '')
-  if (!/[｜|]/.test(inner)) {
+  const [speaker, ...parts] = inner.split(/[｜|]/).map(part => part.trim())
+  const declared = declaration.test(speaker)
+  const rank = speaker.split(/[:：=＝]/)
+  if (!speaker || !parts.length ||
+      (!declared && rank.length > 1 && (rank.length !== 2 || !Object.hasOwn(IMPORTANCE_WORDS, rank[1].trim())))) {
     return false
   }
-  return inner.split(/[｜|]/).some((part) => {
-    const separator = part.search(/[:：]/)
-    return separator > 0 && FIELD_KEYS.has(part.slice(0, separator).trim().toLowerCase())
-  })
+  let voiced = declared
+  for (const part of parts) {
+    const separator = part.search(/[:：=＝]/)
+    if (separator <= 0) { return false }
+    const label = part.slice(0, separator).trim().toLowerCase()
+    const field = FIELD_KEYS.get(label)
+    if (!field) { return false }
+    if (field === '音色' || field === '语气' || (field === '声线' && label !== '性别' && label !== 'gender') || field === '重要性') { voiced = true }
+  }
+  return voiced
 }
 const NARRATOR = '旁白'
 export const roleNameKey = (name: string) => {
@@ -274,7 +277,7 @@ const parseFields = (inner: string) => {
   let looseName = ''
   let looseValue = ''
   for (const part of inner.split(/[｜|]/)) {
-    const index = part.search(/[:：]/)
+    const index = part.search(/[:：=＝]/)
     if (index < 0) {
       const bare = clean(part)
       if (bare && !looseName) {
@@ -364,6 +367,16 @@ export const maskMarkdownCode = (text: string, maskOpenCode = false) => {
     .join('\n')
 }
 
+// A GFM cell or indented code block can contain even a perfectly formed tag.
+// Preserve character offsets so both the inline and bare-line scanners skip it.
+const maskDataRows = (value: string) => {
+  const lines = value.split('\n')
+  let table = false
+  return lines.map((line, i) => {
+    table = line.includes('|') && (table || /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(lines[i + 1] ?? ''))
+    return table || /^(?: {4}|\t)|^\s*\||\|\s*$/.test(line) ? ' '.repeat(line.length) : line
+  }).join('\n')
+}
 /**
  * 扫出所有标注。两条路并用：
  *
@@ -374,7 +387,8 @@ export const maskMarkdownCode = (text: string, maskOpenCode = false) => {
  * 所以两条都要。
  */
 const scanMarks = (value: string, maskOpenCode = false): TagMark[] => {
-  const text = maskMarkdownCode(value, maskOpenCode)
+  const codeMasked = maskMarkdownCode(value, maskOpenCode)
+  const text = /^(?: {4}|\t)|\|/m.test(codeMasked) ? maskDataRows(codeMasked) : codeMasked
   const marks: TagMark[] = []
   let index = 0
   while (index < text.length) {
@@ -394,11 +408,14 @@ const scanMarks = (value: string, maskOpenCode = false): TagMark[] => {
     }
     const closed = cursor < text.length && CLOSERS.has(text[cursor])
     const inner = text.slice(contentStart, cursor)
-    const strong = STRONG_OPENERS.has(opener)
-    const speaker = speakerLabel.test(inner)
+    const strong = STRONG_OPENERS.has(opener) && !/[｜|]/.test(inner) && (declaration.test(inner) ||
+      /^(?:语气|tone)\s*[:：=＝]/i.test(inner) ||
+      (!text.slice(text.lastIndexOf('\n', index - 1) + 1, index).trim() &&
+        /^[\p{L}\p{M}·. '\u2019-]{0,45}$/u.test(inner)))
+    const speaker = speakerLabel.test(inner) && !/[｜|]/.test(inner)
     const hasFields = looksLikeTagLine(inner)
     if (!closed) {
-      if (strong || speaker || hasFields || /^(?:语气|tone)\s*[:：]/i.test(inner)) {
+      if (strong || speaker || hasFields || /^(?:语气|tone)\s*[:：=＝]/i.test(inner)) {
         // A broken marker covers only its own line. Keep later prose and speakers.
         const lineStart = text.lastIndexOf('\n', index - 1) + 1
         const lineEnded = cursor === text.length || text[cursor] === '\n' || text[cursor] === '\r'
@@ -412,7 +429,7 @@ const scanMarks = (value: string, maskOpenCode = false): TagMark[] => {
     }
     if (!inner.trim()) {
       // 空的生僻括号是模型留下的残渣，照样要剥掉；解析阶段会因为没名字而跳过
-      if (strong) {
+      if (STRONG_OPENERS.has(opener)) {
         marks.push({ start: index, end: cursor + 1, inner })
       }
       index = contentStart
@@ -439,7 +456,8 @@ const mergeWithBareLines = (text: string, marks: TagMark[]): TagMark[] => {
   const extra: TagMark[] = []
   let offset = 0
   let markIndex = 0
-  for (const rawLine of text.split('\n')) {
+  const lines = text.split('\n')
+  for (const rawLine of lines) {
     const start = offset
     const end = offset + rawLine.length
     offset = end + 1
@@ -447,7 +465,8 @@ const mergeWithBareLines = (text: string, marks: TagMark[]): TagMark[] => {
     while (markIndex < marks.length && marks[markIndex].end <= start) {
       markIndex++
     }
-    if (!rawLine.trim() || (marks[markIndex]?.start ?? Infinity) < end || !looksLikeTagLine(rawLine)) {
+    if (!rawLine.trim() ||
+      (marks[markIndex]?.start ?? Infinity) < end || !looksLikeTagLine(rawLine)) {
       continue
     }
     const leading = rawLine.length - rawLine.trimStart().length
@@ -461,21 +480,24 @@ const mergeWithBareLines = (text: string, marks: TagMark[]): TagMark[] => {
 }
 
 /** 按主名和别名查表 */
-export const createRoleLookup = (roles: ReadonlyArray<VoiceRole>): RoleLookup => {
+const createRoleIndex = (roles: ReadonlyArray<VoiceRole>) => {
   const index = new Map<string, VoiceRole>()
-  for (const role of roles) {
-    index.set(roleKey(role.name), role)
+  const names: Array<{ role: VoiceRole; name: string }> = []
+  const add = (role: VoiceRole) => {
+    const name = roleKey(role.name)
+    names.push({ role, name })
+    index.set(name, role)
     for (const alias of role.aliases) {
       if (!index.has(roleKey(alias))) {
         index.set(roleKey(alias), role)
       }
     }
   }
-  const names = roles.map((role) => ({ role, name: roleKey(role.name) }))
-  return (name) => {
+  roles.forEach(add)
+  const lookup = (name: string, allowShortName = true) => {
     const key = roleKey(name)
     const exact = index.get(key)
-    if (exact) {
+    if (exact || !allowShortName) {
       return exact
     }
     // 模型常写简称（黛玉 ↔ 林黛玉、宝玉 ↔ 贾宝玉）。只在唯一命中时归并，
@@ -492,7 +514,11 @@ export const createRoleLookup = (roles: ReadonlyArray<VoiceRole>): RoleLookup =>
     const unique = new Set(candidates.map(({ role }) => role.id))
     return unique.size === 1 ? candidates[0].role : undefined
   }
+  return { lookup, add }
 }
+
+export const createRoleLookup = (roles: ReadonlyArray<VoiceRole>): RoleLookup =>
+  createRoleIndex(roles).lookup
 
 /**
  * 解析一条回答。`existing` 是会话当前的角色表。
@@ -516,7 +542,7 @@ export const parseRoleMarkers = (
   const extraVoice = options.extraVoice ?? DEFAULT_EXTRA_VOICE
   const now = options.now ?? 0
   const allowDescription = options.allowDescription ?? true
-  const lookup = createRoleLookup(existing)
+  const { lookup, add } = createRoleIndex(existing)
   const segments: VoiceSegment[] = []
   const newRoles: VoiceRole[] = []
   const aliasAdditions: ParsedReply['aliasAdditions'] = []
@@ -525,8 +551,8 @@ export const parseRoleMarkers = (
   const unknownNames: string[] = []
   const newLookup = new Map<string, VoiceRole>()
   const revisedRoles = new Map<string, VoiceRole>()
-  const resolve = (name: string) => {
-    const found = newLookup.get(roleKey(name)) ?? lookup(name)
+  const resolve = (name: string, allowShortName: boolean) => {
+    const found = newLookup.get(roleKey(name)) ?? lookup(name, allowShortName)
     return found && (revisedRoles.get(found.id) ?? found)
   }
   const revise = (role: VoiceRole, patch: Partial<VoiceRole>) => {
@@ -589,7 +615,7 @@ export const parseRoleMarkers = (
     const tone = clean(fields.get('语气'))
     const isNarrator = roleKey(name) === NARRATOR
     const declaredGender = isNarrator ? undefined : voiceGenderField(fields.get('声线'))
-    let role = resolve(name)
+    let role = resolve(name, !fields.has('新角色'))
     // A shared surname or ending alone cannot override a conflicting speaker declaration.
     if (role && declaredGender && role.voiceGender && role.voiceGender !== declaredGender &&
       roleKey(role.name) !== roleKey(name) && !role.aliases.some((a) => roleKey(a) === roleKey(name)) &&
@@ -677,6 +703,7 @@ export const parseRoleMarkers = (
           ...declaredRoleVoice(declaredVoice, fallback, mayDescribe, gender),
         }
         newRoles.push(created)
+        add(created)
         newLookup.set(roleKey(name), created)
         for (const alias of declaredAliases) {
           newLookup.set(roleKey(alias), created)

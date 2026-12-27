@@ -14,6 +14,7 @@ import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,7 +41,7 @@ final class ShareFiles {
         prune(root, true);
         File folder = new File(root, UUID.randomUUID().toString());
         if (!folder.mkdir()) throw new IOException("Cannot create share folder");
-        return new File(folder, name);
+        return new File(folder, boundedName(name));
     }
 
     static void pruneExpiredArtifacts(Context context) {
@@ -79,11 +80,48 @@ final class ShareFiles {
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return send;
     }
+    // Opening an original sends a URI to another app. Saving only writes to the
+    // document the user chose. Keep those permissions separate.
+    private static boolean validLeaf(String name) {
+        return name != null && name.length() <= 4096 && name.lastIndexOf('.') > 0
+            && name.matches("[^\\p{Cc}/\\\\<>:\"|?*\\u202a-\\u202e\\u2066-\\u2069]+");
+    }
     static boolean isDocumentName(String name) {
-        return name != null && name.matches("(?i)[^\\p{Cntrl}/\\\\<>:\"|?*]{1,81}\\.(xlsx|docx|pptx|pdf|md|csv|json|txt|html|zip|glb|stl|webm|patch|png)");
+        return validLeaf(name) && name.substring(name.lastIndexOf('.') + 1)
+            .matches("(?i)xlsx?|docx?|pptx?|pdf|md|csv|tsv|json|txt|html|zip|glb|stl|webm|wav|patch|png|jpe?g|webp|gif");
+    }
+    static boolean canSave(String name, boolean original) {
+        if (!validLeaf(name)) return false;
+        if (isDocumentName(name) || name.toLowerCase(java.util.Locale.ROOT).endsWith(".jsonl")) return true;
+        if (!original) return false;
+        String ext = name.substring(name.lastIndexOf('.') + 1);
+        return ext.matches("[a-zA-Z0-9_+~-]{1,40}")
+            && !ext.matches("(?i)apk|apks|xapk|apkm|aab|dex|jar|exe|msi|lnk|scr|bat|cmd|com|vbs|ps1");
+    }
+
+    // Android document providers often use a 255-byte leaf. Retain the extension
+    // and never split a Unicode code point or rename the chat's original.
+    static String boundedName(String name) {
+        if (name.getBytes(StandardCharsets.UTF_8).length <= 255) return name;
+        String suffix = name.substring(name.lastIndexOf('.'));
+        int left = 255 - suffix.getBytes(StandardCharsets.UTF_8).length;
+        int end = 0;
+        while (end < name.length() - suffix.length()) {
+            int cp = name.codePointAt(end);
+            left -= cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+            if (left < 0) break;
+            end += Character.charCount(cp);
+        }
+        return name.substring(0, end) + suffix;
     }
     static String typeOf(String filename) {
         String name = filename.toLowerCase(java.util.Locale.ROOT);
+        if (name.endsWith(".xls")) return "application/vnd.ms-excel";
+        if (name.endsWith(".doc")) return "application/msword";
+        if (name.endsWith(".ppt")) return "application/vnd.ms-powerpoint";
+        if (name.endsWith(".wav")) return "audio/wav";
+        if (name.endsWith(".tsv")) return "text/tab-separated-values";
+        if (name.endsWith(".jsonl")) return "application/x-ndjson";
         if (name.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         if (name.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
         if (name.endsWith(".pptx")) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -98,7 +136,11 @@ final class ShareFiles {
         if (name.endsWith(".stl")) return "model/stl";
         if (name.endsWith(".patch")) return "text/x-diff";
         if (name.endsWith(".png")) return "image/png";
-        return "application/zip";
+        if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+        if (name.endsWith(".webp")) return "image/webp";
+        if (name.endsWith(".gif")) return "image/gif";
+        if (name.endsWith(".zip")) return "application/zip";
+        return "application/octet-stream";
     }
     static void openDocument(Activity activity, File file) {
         Uri uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".fileprovider", file);
@@ -121,7 +163,14 @@ final class ShareFiles {
             uris.add(FileProvider.getUriForFile(activity, activity.getPackageName() + ".fileprovider", file));
         }
         Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
-        send.setType("image/png");
+        String mime = typeOf(files.get(0).getName());
+        for (File file : files) {
+            if (!mime.equals(typeOf(file.getName()))) {
+                mime = "image/*";
+                break;
+            }
+        }
+        send.setType(mime);
         send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
         ClipData clip = ClipData.newRawUri("FreeSeek", uris.get(0));
         for (int index = 1; index < uris.size(); index++) {
@@ -132,7 +181,7 @@ final class ShareFiles {
         launchChooser(activity, send);
     }
 
-    /** Copy the exact PNG bytes into Pictures/FreeSeek and remove incomplete entries on failure. */
+    /** Preserve original image bytes, including animation, and roll back incomplete entries. */
     static void saveImagesToGallery(Context context, List<File> files) throws IOException {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             throw new IOException("Gallery storage is unavailable");
@@ -145,7 +194,9 @@ final class ShareFiles {
             for (File file : files) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Images.Media.DISPLAY_NAME, file.getName());
-                values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                String mime = typeOf(file.getName());
+                if (!mime.startsWith("image/")) throw new IOException("Unsupported gallery file");
+                values.put(MediaStore.Images.Media.MIME_TYPE, mime);
                 values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/FreeSeek");
                 values.put(MediaStore.Images.Media.IS_PENDING, 1);
                 Uri uri = resolver.insert(collection, values);

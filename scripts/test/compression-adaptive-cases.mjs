@@ -2,6 +2,170 @@ import assert from 'node:assert/strict'
 
 // Both the 3.1.18 harness and the current product run these synthetic cases.
 export const runAdaptiveCompressionCases = async (run) => {
+  await run('adaptive compression reaches healthy groups in the same pass after repeated local failures', async page => {
+    const scenarios = await page.evaluate(async () => {
+      const a = window.__audit
+      const f = a.fixtures
+      const original = window.fetch
+      const results = []
+      try {
+        for (const mode of ['refused', 'verbose', 'truncated', 'recovery', 'trailing', 'all', 'paused', 'paused-technical']) {
+          const rounds = Array.from({ length: 11 }, (_, i) => [
+            f.user('question-' + i, 'SECTION-' + i + ' ' + '甲'.repeat(3250), {
+              files: i === 2 ? [{ id: 'attachment', name: '资料.txt', size: 90, isImage: false, mimeType: 'text/plain', serverId: null }] : [],
+            }),
+            f.assistant('answer-' + i, '答复 ' + i),
+          ])
+          const connection = { kind: 'deepseek', model: 'deepseek-flash', apiKey: 'synthetic' }
+          const plan = mode === 'recovery'
+            ? { start: 0, end: 1, limit: 8192, requiredSavings: 2000 }
+            : { start: 0, end: 7, limit: 8192 }
+          const visits = [], charges = []
+          let checkpoint
+          window.fetch = async (url, init) => {
+            if (!String(url).endsWith('/messages')) return original(url, init)
+            const { conversation_excerpt: excerpt, summaries } = a.readCompressionInput(JSON.parse(init.body))
+            if (summaries) return a.response(summaries.join(' '))
+            const ids = [...excerpt.matchAll(/SECTION-(\d+)/g)].map(m => Number(m[1]))
+            visits.push(ids)
+            const id = ids[0]
+            if (mode === 'truncated' && id < 5) return a.response('DO_NOT_INCLUDE', undefined, 'max_tokens')
+            if ((mode === 'verbose' || mode === 'paused-technical') && id < 5) return a.response('长'.repeat(4800))
+            if (mode === 'all' || (mode === 'trailing' ? id > 0 : id < 5)) {
+              return a.response('DO_NOT_INCLUDE', undefined, 'refusal')
+            }
+            return a.response('FACT-' + id)
+          }
+          const run = async (saved, cancelAtFour = false) => {
+            const controller = new AbortController()
+            return a.compression.generateContextSummary(connection, rounds, undefined, plan, controller.signal, {
+              sessionId: 'consecutive-' + mode,
+              checkpoint: saved,
+              retryRetained: false,
+              progress: () => {},
+              record: async (charge, next) => {
+                if (charge) charges.push(charge.requestId)
+                if (next) checkpoint = structuredClone(next)
+                if (cancelAtFour && next?.processedRounds === 4) controller.abort()
+              },
+            })
+          }
+          if (mode.startsWith('paused')) {
+            await run(undefined, true).catch(e => { if (e.name !== 'AbortError') throw e })
+            checkpoint = { ...checkpoint, failedGroups: 4, phase: 'merge', retryRetained: mode === 'paused-technical' }
+          }
+          let error
+          const summary = await run(checkpoint).catch(e => { error = e.localMessage?.key || String(e) })
+          const raw = summary ? a.compression.uncompressedRounds(rounds, summary) : rounds
+          results.push({
+            mode, visits, error, text: summary?.text, end: summary?.coveredRounds,
+            retained: summary?.retainedRanges, raw: raw.map(([q]) => q.id),
+            file: raw.some(([q]) => q.files[0]?.id === 'attachment'),
+            charged: charges.length, unique: new Set(charges).size,
+          })
+        }
+      } finally {
+        window.fetch = original
+      }
+      return results
+    })
+    for (const s of scenarios) {
+      const count = s.mode === 'recovery' ? 6 : 7
+      if (s.mode === 'truncated') {
+        // Only the first failed group may need the full set of budget adjustments.
+        assert.ok(s.visits.length <= count + 3)
+        assert.deepEqual([...new Set(s.visits.flat())], [0, 1, 2, 3, 4, 5, 6])
+      } else {
+        assert.deepEqual(s.visits, Array.from({ length: count }, (_, i) => [i]), s.mode)
+      }
+      assert.ok(s.file)
+      assert.equal(s.charged, s.unique)
+      assert.equal(s.charged, s.visits.length + (count === 7 && !['all', 'trailing'].includes(s.mode) ? 1 : 0))
+      if (s.mode === 'all') {
+        assert.equal(s.error, 'compressionFailedRefused')
+        assert.equal(s.raw.length, 11)
+        continue
+      }
+      assert.equal(s.error, undefined, s.mode)
+      assert.equal(s.end, count)
+      const span = s.mode === 'trailing' ? { start: 1, end: 7 } : { start: 0, end: 5 }
+      assert.deepEqual(s.retained, [span])
+      const raw = Array.from({ length: 11 }, (_, i) => i).filter(i => i >= count || (i >= span.start && i < span.end))
+      assert.deepEqual(s.raw, raw.map(i => 'question-' + i))
+      assert.doesNotMatch(s.text, /DO_NOT_INCLUDE/)
+      assert.match(s.text, s.mode === 'trailing' ? /FACT-0/ : /FACT-5/)
+      if (count === 7 && s.mode !== 'trailing') assert.match(s.text, /FACT-6/)
+    }
+  })
+  await run('one manual compression keeps five rejected groups, saves later facts and sends both on the next turn', async page => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      const f = a.fixtures
+      const id = 'one-compression-pass'
+      const model = 'small-window'
+      const url = 'https://single-pass.example/v1'
+      a.providers.saveProvider({
+        ...a.providers.emptyProfile(), model, models: [model], name: '连续分组验收',
+        url, contextWindows: { [model]: 8192 }, maxOutputTokens: 1024, stream: false,
+      }, true)
+      const messages = Array.from({ length: 12 }, (_, i) => [
+        f.user('q-' + i, 'SOURCE-' + i + '#' + (i < 8 ? '甲'.repeat(3250) : '最近的问题')),
+        f.assistant('a-' + i, 'ANSWER-' + i + '#'),
+      ]).flat()
+      await a.seed([f.session({ id, messages })])
+      const original = window.fetch
+      const visits = []
+      const sent = []
+      try {
+        window.fetch = async (target, init) => {
+          if (String(target).startsWith(url + '/chat/completions')) {
+            const input = a.readCompressionInput(JSON.parse(init.body))
+            const item = input?.conversation_excerpt?.match(/SOURCE-(\d+)#/)
+            const index = item ? Number(item[1]) : undefined
+            if (item) visits.push(index)
+            const refused = index >= 1 && index <= 5
+            return Response.json({
+              model,
+              choices: [{
+                message: { content: input?.summaries?.join(' ') ?? (refused ? 'REJECTED' : 'NOTE-' + index + '#') },
+                finish_reason: refused ? 'content_filter' : 'stop',
+              }],
+            })
+          }
+          if (!String(target).endsWith('/messages')) return original(target, init)
+          sent.push(JSON.stringify(JSON.parse(init.body).messages))
+          return a.response('已核对')
+        }
+        await a.store.compressSession(id)
+        const saved = await a.db.loadSession(id)
+        a.settings.setApiKey('fixture-only')
+        a.providers.selectModel({ providerId: 'deepseek', model: 'deepseek-v4-pro' })
+        a.drafts.setDraftText(id, 'NEXT_QUESTION')
+        a.store.sendMessage(id)
+        await a.waitIdle()
+        return {
+          visits, sent, retained: saved.contextSummary?.retainedRanges,
+          covered: saved.contextSummary?.coveredRounds, count: saved.messages.length,
+        }
+      } finally {
+        window.fetch = original
+      }
+    })
+    assert.deepEqual(result.visits, [0, 1, 2, 3, 4, 5, 6, 7])
+    assert.deepEqual(result.retained, [{ start: 1, end: 6 }])
+    assert.equal(result.covered, 8)
+    assert.equal(result.count, 24)
+    assert.equal(result.sent.length, 1)
+    const [sent] = result.sent
+    assert.match(sent, /NEXT_QUESTION/)
+    assert.doesNotMatch(sent, /REJECTED/)
+    for (let i = 0; i < 12; i++) {
+      const summarized = [0, 6, 7].includes(i)
+      assert.equal(sent.includes('NOTE-' + i + '#'), summarized)
+      assert.equal(sent.includes('SOURCE-' + i + '#'), !summarized)
+      assert.equal(sent.includes('ANSWER-' + i + '#'), !summarized)
+    }
+  })
   await run(
     'adaptive compression finishes 743061 characters after five minutes of continued progress',
     async (page) => {
@@ -288,12 +452,14 @@ export const runAdaptiveCompressionCases = async (run) => {
           calls,
           unique: requests.size,
           charges,
+          processed: saved.at(-1)?.processedRounds,
           contaminated: JSON.stringify(saved).includes('PERMANENT_TRUNCATION_MUST_NOT_BE_SAVED'),
           originalUnchanged: JSON.stringify(rounds) === original,
         }
       })
       assert.equal(result.error, 'compressionFailedOutput')
       assert.equal(result.applied, undefined)
+      assert.equal(result.processed, 12)
       assert.ok(result.calls >= 2 && result.calls <= 16, 'unexpected request count ' + result.calls)
       assert.equal(result.unique, result.calls)
       assert.equal(result.charges, result.calls)

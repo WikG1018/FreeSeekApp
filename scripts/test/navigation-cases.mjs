@@ -630,6 +630,114 @@ export const runNavigationCases = async ({ run }) => {
     await hit('a+b 换乘方案', 'guide', 'A+B 换乘方案')
   })
 
+  await run('long search text agrees with the full parser for repeated blocks, lists and cross-block markup', async page => {
+    const checks = await page.evaluate(() => {
+      const { createSearchTextDecoder, searchText } = window.__audit
+      const decode = createSearchTextDecoder()
+      const chunk = '### 设备明细\n\n根据**通风方案**核对面积。\n\n- 风量\n- 明细\n\n'.repeat(48)
+      const cases = [
+        '第一版\n\n' + chunk.repeat(3),
+        '第二版\n\n' + chunk + '另有调整\n\n' + chunk.repeat(2),
+        '1. item\n\n   continued\n\n' + chunk + '1. end\n\n' + chunk,
+        '~~~text\n' + chunk.repeat(3) + '~~~',
+        '<div>\n' + chunk.repeat(3) + '</div>',
+        '[引用][说明]\n\n' + chunk.repeat(3) + '[说明]: https://example.invalid/',
+        '$$\n' + chunk.repeat(3) + '$$',
+        ' '.repeat(1800) + '\n\n' + chunk.repeat(2),
+      ]
+      return cases.map(text => decode(text) === searchText(text))
+    })
+    assert.ok(checks.every(Boolean), JSON.stringify(checks))
+  })
+
+  await run('sidebar shows the newest verified hit while older matching replies are still being parsed', async page => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const messages = Array.from({ length: 6 }, (_, i) => [
+        f.user('sq' + i, '请说明。'), f.assistant('sa' + i, '第 ' + i + ' 组 **通风方案**'),
+      ]).flat()
+      await a.seed([f.session({ id: 'first-hit', messages })])
+      a.store.newChat()
+      const Original = window.Worker
+      window.Worker = class extends Original {
+        postMessage(value, ...rest) {
+          if (typeof value === 'string' && value.startsWith('第 4 组')) {
+            window.__releaseSearch = () => super.postMessage(value, ...rest)
+            return
+          }
+          super.postMessage(value, ...rest)
+        }
+      }
+    })
+    await openDrawerIfMobile(page)
+    const drawer = page.getByTestId('mobile-sider')
+    await drawer.getByRole('searchbox').fill('通风方案')
+    await page.waitForFunction(() => !!window.__releaseSearch)
+    const hits = drawer.locator('[data-session-search-results="first-hit"]')
+    await hits.locator('[data-search-message-id="sa5"] mark').waitFor({ timeout: 3000 })
+    assert.equal(await hits.getByRole('button', { name: /查看全部/ }).count(), 0)
+    await page.evaluate(() => window.__releaseSearch())
+    await hits.getByRole('button', { name: '查看全部 6 条' }).click()
+    await hits.locator('[data-search-message-id="sa0"]').waitFor()
+    assert.equal(await hits.locator('mark').count(), 6)
+  })
+
+  await run('sidebar search reuses a single decoder and includes words split across markup', async page => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const messages = []
+      for (let i = 0; i < 15; i++) {
+        const text = (i === 0 ? '项目**交付**日期' : '项目交付日期') + '，核对清单。'.repeat(2800) + '**确认**'
+        messages.push(f.user('sq' + i, '请说明。'), f.assistant('sa' + i, text))
+      }
+      await a.seed([f.session({ id: 'long-search', messages })])
+      a.store.newChat()
+      const Original = window.Worker
+      window.__parsers = 0
+      window.Worker = class extends Original {
+        constructor(...args) { super(...args); window.__parsers++ }
+      }
+    })
+    await openDrawerIfMobile(page)
+    const drawer = page.getByTestId('mobile-sider')
+    await drawer.getByRole('searchbox').fill('项目交付日期')
+    const results = drawer.locator('[data-session-search-results="long-search"]')
+    await results.getByRole('button', { name: '查看全部 15 条' }).waitFor()
+    assert.equal(await page.evaluate(() => window.__parsers), 1)
+    await drawer.getByRole('searchbox').fill('核对清单')
+    await results.locator('mark').filter({ hasText: '核对清单' }).first().waitFor()
+    assert.equal(await page.evaluate(() => window.__parsers), 1)
+    await drawer.getByRole('button', { name: '取消搜索' }).click()
+    assert.equal(await drawer.locator('[data-session-search-results]').count(), 0)
+  })
+
+  await run('sidebar search matches visible inline Markdown and keeps real code punctuation', async (page) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const text = '项目**交付**日期，确认\x60版本\x60编号，打开[项目](https://example.invalid)文档。另有 \x60A**B\x60。'
+      await a.seed([f.session({ id: 'inline', messages: [
+        f.user('question', '请说明。'), f.assistant('answer', text),
+      ] })])
+      a.store.newChat()
+    })
+    await openDrawerIfMobile(page)
+    const drawer = page.getByTestId('mobile-sider')
+    const row = drawer.locator('[data-search-message-id="answer"]')
+    for (const term of ['确认版本编号', '打开项目文档', 'A**B', '项目交付日期']) {
+      await drawer.getByRole('searchbox').fill(term)
+      await row.locator('mark').filter({ hasText: term }).waitFor()
+      assert.equal(await row.locator('mark').innerText(), term)
+      assert.doesNotMatch(await row.innerText(), /example\.invalid|\*\*交付\*\*/)
+    }
+    await row.click()
+    await drawer.waitFor({ state: 'hidden' })
+    await page.waitForFunction(() =>
+      CSS.highlights.get('freeseek-search-hit')?.values().next().value?.toString() === '项目交付日期')
+  })
+
   await run('sidebar search reuses cached rows across unrelated queries and cancels stale reads', async (page) => {
     await page.evaluate(async () => {
       const a = window.__audit, f = a.fixtures

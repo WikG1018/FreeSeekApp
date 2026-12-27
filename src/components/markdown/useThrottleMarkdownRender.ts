@@ -11,7 +11,7 @@ const TIME_CONSUMING_RATE = 2
  * 算出下次允许更新的时间点；新内容在到期时更新，连续输入合并为最新内容。
  * 关闭节流时直接返回最新内容。
  */
-export const useThrottleMarkdownRender = (content: string, enable: boolean) => {
+export const useThrottleMarkdownRender = (content: string, enable: boolean, distant = false) => {
   // 首次渲染从挂载时开始计时
   const startRef = useRef(performance.now())
   const updatableAtRef = useRef(0)
@@ -31,14 +31,18 @@ export const useThrottleMarkdownRender = (content: string, enable: boolean) => {
       startRef.current = performance.now()
       setOutput(content)
     }
-    const delay = updatableAtRef.current - performance.now()
+    // While reading the beginning of a long reply, coalesce packets outside
+    // the viewport. Never delay the final request or the first visible text.
+    const earliest = distant && content.length > 4096
+      ? Math.max(updatableAtRef.current, startRef.current + 144) : updatableAtRef.current
+    const delay = earliest - performance.now()
     if (delay <= 0) {
       update()
       return
     }
     const timer = setTimeout(update, delay)
     return () => clearTimeout(timer)
-  }, [content, enable])
+  }, [content, enable, distant])
 
   return enable ? output : content
 }

@@ -5,6 +5,11 @@ declare module '*.module.css' {
 
 declare module '*.css' {}
 
+declare module '*.memory.bin' {
+  const src: string
+  export default src
+}
+
 declare module '*.png' {
   const src: string
   export default src
@@ -34,7 +39,7 @@ interface Window {
     palette: (background: string, foreground: string) => void
     menu: () => void
   }
-  freeseekBeforeClose?: (save: () => Promise<boolean>) => () => void
+  freeseekBeforeClose?: (save: () => Promise<boolean | 'draft-attachments' | 'draft-unsaved'>) => () => void
   freeseekDesktopMenu?: {
     setLocale: (locale: 'zh-CN' | 'en-US') => void
     subscribe: (receive: (command: 'new-chat' | 'search' | 'settings' | 'regenerate') => void) => () => void

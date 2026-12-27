@@ -605,6 +605,9 @@ const SearchRow = ({
   const entry = useSearchPanel((state) => state.entry)
   const wip = step.status === 'wip'
   const tick = useTicker(wip && step.queries.length > 1, 2000)
+  if (isImageSearchKind(step.kind) && step.key.startsWith('search-') && !wip) {
+    return null
+  }
   const count = step.results.length
   const clickable = !wip && count > 0
   const panelEntry = `${message.id}-search-${step.key}`
@@ -613,7 +616,7 @@ const SearchRow = ({
 
   let body: ReactNode
   if (wip) {
-    body =
+    body = isImageSearchKind(step.kind)?<span>{t('photoSearching')}</span>:
       step.queries.length > 0 ? (
         <>
           <span className={styles.prefix}>{t('toolSearchIntro')}</span>

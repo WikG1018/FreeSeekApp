@@ -19,7 +19,9 @@ pnpm dev
 
 访问终端显示的本地地址。执行 `pnpm build` 会生成完整的 `dist/`。将整个目录部署到 HTTPS 静态站点，包括脚本、字体、图标、manifest、Service Worker 和 `web-version.json`。生产网页可部署在子路径下，资源使用相对路径。
 
-[GitHub Pages 工作流](../../.github/workflows/pages.yml)的构建任务会检查仓库名称。若在自己的仓库部署，先将工作流中的仓库条件和触发分支改成自己的仓库和分支，再把 Pages 来源设为 GitHub Actions，运行 **Deploy GitHub Pages**。也可以直接把 `dist/` 部署到静态站点。
+[GitHub Pages 工作流](../../.github/workflows/pages.yml)在推送到 `master` 或手动运行时触发。验证通过后部署网页版，保留安卓开发环境 v1 的下载及其配套源码。推送主分支不会创建 GitHub Release。Android 和 Windows 的正式安装包由发行页单独提供。
+
+只部署自己的聊天网页时，可将 `dist/` 上传到静态站点。使用 GitHub Pages 时，将来源设为 GitHub Actions，并核对触发分支。若保留组件下载步骤，需能读取对应的组件源码提交、安装包与依赖源文件。
 
 域名、协议或端口改变后，浏览器会使用新的站点存储。迁移前先从原地址导出 ZIP。浏览器直连模型接口和 WebDAV，相关服务需要允许新站点的跨域请求。
 
@@ -78,7 +80,8 @@ pnpm test:smoke
 pnpm exec playwright install chromium
 pnpm test
 node scripts/test/pwa-shell-cases.mjs
-node --test scripts/test/sync-transport.test.cjs scripts/test/windows-close.test.cjs
+node --test scripts/test/sync-transport.test.cjs scripts/test/windows-close.test.cjs scripts/test/native-appearance.test.mjs
+python -B -m unittest discover -s runtime/android
 ```
 
 | 检查 | 内容 |
@@ -88,8 +91,15 @@ node --test scripts/test/sync-transport.test.cjs scripts/test/windows-close.test
 | `pnpm test:smoke` | 基础客户端逻辑 |
 | `pnpm test` | 浏览器回归，包含对话、模型、导入恢复、语音和更新等流程 |
 | `node scripts/test/pwa-shell-cases.mjs` | 使用生产构建验证离线启动、缓存隔离和旧浏览器兼容性 |
-| `node --test scripts/test/sync-transport.test.cjs scripts/test/windows-close.test.cjs` | 桌面同步传输和窗口关闭保护 |
+| 上面的三项 `node --test` 测试 | 桌面同步传输、关闭保护和原生外观 |
+| `python -B -m unittest discover -s runtime/android` | 本机开发环境的测试结果统计 |
 | `pnpm test:desktop` | Windows 上用临时用户目录和测试服务检查 Electron 请求与重启 |
+
+### 界面与文档验收
+
+1. 用演示数据走完对话、图片搜索、分享、记忆、任务成果和合并导入。检查断网、图片失效、撤销授权、同名附件和重复会话。
+2. 截图使用对应语言的应用和示例对话。简体中文放在 [current](../screenshots/current)，英文放在 [en-US](../screenshots/current/en-US)。公开图片中不要包含真实聊天、账户、密钥或系统通知。
+3. 同步两份 README、使用指南和 [Android 商店资料](../../fastlane/metadata/android)。商店图片与介绍对应可安装的功能。源码预览和网页更新无需新增安装包版本记录。
 
 ### 升级验收
 
@@ -107,6 +117,8 @@ node --test scripts/test/sync-transport.test.cjs scripts/test/windows-close.test
 | [`src/app/`](../../src/app) 和 [`src/components/`](../../src/components) | 应用入口、对话组件、侧边栏和设置 |
 | [`src/services/`](../../src/services) | 请求协议、对话、备份、记忆、工具、语音、更新和诊断 |
 | [聊天存储](../../src/services/chat/db.ts)、[安卓迁移](../../src/services/chat/androidHistory.ts)、[本机备份](../../src/services/chat/historyVault.ts) | 主库选择、分批迁移和缺失记录恢复 |
+| [图片搜索](../../src/services/api/imageSearch.ts)、[聊天中的找图请求](../../src/services/chat/photoTurn.ts)、[图片读取](../../src/services/api/pictureMedia.ts) | 判断找图需求、确认权限、读取原图和预览 |
+| [记忆管理](../../src/services/assistants/library.ts)、[记忆检索](../../src/services/assistants/memory.ts)、[分时估算](../../src/services/peakSchedule.ts) | 记忆的保存与引用、计价时段匹配 |
 | [设备同步](../../src/services/sync)、[Windows 传输](../../desktop/syncTransport.cjs) | 网盘加密副本、局域网配对、自动同步和连接配置 |
 | [语音](../../src/services/speech)、[手机操作](../../src/services/tasks/phone.ts)、[开发环境连接](../../src/services/tasks/deviceRuntime.ts) | 朗读、角色音色、手机操作和运行任务 |
 | [`src/i18n/`](../../src/i18n) | 简体中文和英文界面 |

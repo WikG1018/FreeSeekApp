@@ -4,6 +4,132 @@ import { resolve } from 'node:path'
 
 export const runAndroidStabilityCases = async ({ run, behavior }) => {
   await run(
+    'Android website failures show an explicit copy action for key, billing and voice links',
+    async page => {
+      for (const [panel, label, links] of [
+        ['account', '如何获取 DeepSeek API Key', ['打开「创建 API Key」页面', '打开「充值」页面', '打开「余额」页面']],
+        ['providerSpeech', '如何配置角色配音', ['创建按量 API 密钥', '语音模型说明', 'Token Plan 套餐规则']],
+        ['plainSpeech', '如何使用 Gemini 朗读', ['获取密钥', '语音模型说明']],
+      ]) {
+        await page.evaluate(panel => window.__audit.settingsDialog.openSettings(panel), panel)
+        const guide = page.getByRole('button', { name: label, exact: true })
+        if (await guide.getAttribute('aria-expanded') === 'false') await guide.click()
+        for (const name of links) {
+          await page.evaluate(() => { window.copied = null; window.url = null })
+          await page.getByRole('button', { name, exact: true }).click()
+          const copy = page.getByRole('button', { name: '复制网址' })
+          await copy.waitFor()
+          assert.equal(await page.evaluate(() => window.copied), null)
+          await copy.click()
+          await copy.waitFor({ state: 'hidden' })
+          const [url, copied] = await page.evaluate(() => [window.url, window.copied])
+          assert.match(url, /^https:\/\//)
+          assert.equal(copied, url)
+        }
+      }
+    },
+    context => context.addInitScript(() => {
+      window.CapacitorCustomPlatform = { name: 'android' }
+      window.Capacitor = {
+        PluginHeaders: [{ name: 'Browser', methods: [{ name: 'open', rtype: 'promise' }] }],
+        nativePromise: async (plugin, method, args) => {
+          if (plugin === 'Browser' && method === 'open') {
+            window.url = args.url
+            throw new Error('No browser')
+          }
+          return {}
+        },
+      }
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async text => { window.copied = text } },
+      })
+    })
+  )
+  await run('Android keeps script originals in a single ZIP and never asks a viewer to launch them', async page => {
+    const names = ['bat', 'cmd', 'com', 'ps1', 'vbs'].map(ext => '样例.' + ext)
+    await page.evaluate(async names => {
+      const a = window.__audit
+      const blob = new Blob(['sample'], { type: 'text/plain' })
+      const files = names.map((name, i) => ({
+        id: 'source-' + i, name, size: blob.size, mimeType: blob.type, isImage: false, serverId: null,
+      }))
+      await a.seed([a.fixtures.session({ messages: [a.fixtures.user('q', '取出文件', { files })] })],
+        files.map(file => ({ id: file.id, blob })))
+    }, names)
+    for (const [index, name] of names.entries()) {
+      await page.getByRole('button', { name, exact: true }).click()
+      await page.waitForFunction(n => window.output.length >= n, index + 1)
+    }
+    await page.getByText(/已保存为 ZIP/).waitFor()
+    assert.deepEqual(await page.evaluate(() => window.output), names.map(name => [name + '.zip', 1, name, 'sample']))
+    assert.equal(await page.evaluate(() => window.viewerCalls), 0)
+  }, context => context.addInitScript(() => {
+    window.CapacitorCustomPlatform = { name: 'android' }
+    window.viewerCalls = 0
+    window.output = []
+    let record
+    window.Capacitor = {
+      PluginHeaders: ['Backup', 'DiagnosticShare'].map(name => ({
+        name, methods: ['create', 'beginArchiveEntry', 'write', 'finish', 'cancel'].map(name => ({ name, rtype: 'promise' })),
+      })),
+      nativePromise: async (plugin, method, args) => {
+        if (plugin === 'DiagnosticShare') { window.viewerCalls++; throw new Error('Unexpected viewer') }
+        if (plugin !== 'Backup') return {}
+        if (method === 'create') {
+          record = [args.fileName, args.archiveEntries]
+          return { id: 'test' }
+        }
+        if (method === 'beginArchiveEntry') record.push(args.name)
+        if (method === 'write') record.push(atob(args.data))
+        if (method === 'finish') window.output.push(record)
+        return {}
+      },
+    }
+  }))
+  await run('Android save-only code attachments survive cancellation and partial writes', async page => {
+    await page.evaluate(async () => {
+      const a = window.__audit
+      const blob = new Blob(['print("本机原件")'], { type: 'text/plain' })
+      const file = { id: 'script', name: '测试.py', size: blob.size, mimeType: blob.type, isImage: false, serverId: null }
+      await a.seed([a.fixtures.session({ messages: [a.fixtures.user('q', '查看脚本', { files: [file] })] })],
+        [{ id: file.id, blob }])
+    })
+    const open = page.getByRole('button', { name: '测试.py', exact: true })
+    await open.click()
+    await page.waitForFunction(() => window.steps.length === 1)
+    assert.equal(await page.getByText(/已发起保存|保存失败/).count(), 0)
+    await open.click()
+    await page.getByText(/保存失败/).waitFor()
+    await open.click()
+    await page.getByText('已发起保存', { exact: true }).waitFor()
+    assert.deepEqual(await page.evaluate(() => window.steps),
+      ['create', 'create', 'write', 'cancel', 'create', 'write', 'finish'])
+    assert.equal(Buffer.from(await page.evaluate(() => window.savedPayload), 'base64').toString(), 'print("本机原件")')
+  }, context => context.addInitScript(() => {
+    window.CapacitorCustomPlatform = { name: 'android' }
+    window.steps = []
+    let attempt = 0
+    window.Capacitor = {
+      PluginHeaders: ['Backup', 'DiagnosticShare'].map(name => ({
+        name, methods: ['create', 'write', 'finish', 'cancel'].map(name => ({ name, rtype: 'promise' })),
+      })),
+      nativePromise: async (plugin, method, args) => {
+        if (plugin === 'DiagnosticShare') throw new Error('No reader')
+        if (plugin !== 'Backup') return {}
+        window.steps.push(method)
+        if (method === 'create') {
+          if (!args.original || args.fileName !== '测试.py') throw new Error('Not an original')
+          return ++attempt === 1 ? { cancelled: true } : { id: 'file' }
+        }
+        if (method === 'write') {
+          if (attempt === 2) throw new Error('Write failed')
+          window.savedPayload = args.data
+        }
+        return {}
+      },
+    }
+  }))
+  await run(
     'Android camera opens its own capture, never opens the photo picker on failure, and releases the photo',
     async (page) => {
       await page.evaluate(async () => {

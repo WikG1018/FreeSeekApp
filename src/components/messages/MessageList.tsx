@@ -861,6 +861,10 @@ export const MessageList = ({
     }
   }, [cancelScrollMotion, isMobile, syncScroll, onScrolledChange, showingEarlier, pageHistory, visibleStart])
 
+  // An imported conversation can intentionally stop on an internal node.
+  const following = useMemo(() => !streaming && latest && allMessages.length < session.messages.length
+    ? session.messages.findLast(message => message.parentId === latest) : undefined,
+  [streaming, latest, allMessages.length, session.messages])
   const latestIndex = allMessages.length - 1
   const uploadRetryId = getUploadRetryId(allMessages, streaming)
   const showJump = messages.length > 0 && (showingEarlier || !atBottom)
@@ -928,6 +932,15 @@ export const MessageList = ({
             </Fragment>
           ))}
           {compression && !compression.after && !showingEarlier && compression.node}
+          {!showingEarlier && following && (
+            <button
+              type="button"
+              className={styles.loadLater}
+              onClick={(event) => selectVersion(following.id, event.currentTarget.getBoundingClientRect().top)}
+            >
+              {t('showFollowingMessages')}
+            </button>
+          )}
           {showingEarlier && (
             <button
               type="button"

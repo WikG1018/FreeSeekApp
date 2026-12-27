@@ -7,6 +7,7 @@ import {
   validMcpEndpoint,
 } from '../../services/tasks/extensions.js'
 import { Button } from '../base/Button.js'
+import { useSettingsLeave } from './useSettingsLeave.js'
 import { Section, SwitchRow } from './SettingsRows.js'
 import workspaceStyles from '../session/Workspace.module.css'
 import styles from './AssistantSettings.module.css'
@@ -19,9 +20,16 @@ export const AgentExtensionsPage = () => {
   const [skillNotice, setSkillNotice] = useState<TranslationMessage>()
   const [notice, setNotice] = useState<TranslationMessage>()
   const [busy, setBusy] = useState(false)
+  const leave = useSettingsLeave(
+    (validMcpEndpoint(endpoint) || endpoint.trim()) !== (mcp?.endpoint ?? '') ||
+    key.trim() !== (mcp?.key ?? '').trim()
+  )
   const file = useRef<HTMLInputElement>(null)
   const controller = useRef<AbortController>()
-  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => () => {
+    controller.current?.abort()
+    controller.current = undefined
+  }, [])
   const saveFailure = () => setNotice({ key: 'assistantSaveFailed' })
   const connect = async () => {
     const address = validMcpEndpoint(endpoint)
@@ -35,6 +43,7 @@ export const AgentExtensionsPage = () => {
     const token = key.trim()
     try {
       const { createMcpClient } = await import('../../services/tasks/mcpClient.js')
+      active.signal.throwIfAborted()
       const tools = await createMcpClient({ endpoint: address, key: token }).list(active.signal)
       active.signal.throwIfAborted()
       const previous = useAgentExtensions.getState().mcp
@@ -43,6 +52,8 @@ export const AgentExtensionsPage = () => {
           ? previous.enabled.filter((name) => tools.some((tool) => tool.name === name))
           : []
       if (saveAgentExtensions({ mcp: { endpoint: address, key: token, tools, enabled } })) {
+        setEndpoint(address)
+        setKey(token)
         setNotice({ key: 'projectMcpConnected', params: { count: tools.length } })
       } else {
         saveFailure()
@@ -52,12 +63,15 @@ export const AgentExtensionsPage = () => {
         setNotice({ key: 'projectMcpError' })
       }
     } finally {
-      controller.current = undefined
-      setBusy(false)
+      if (controller.current === active) {
+        controller.current = undefined
+        setBusy(false)
+      }
     }
   }
   return (
     <div className={styles.stack}>
+      {leave.dialog}
       <Section title={t('projectSkills')}>
         <input
           ref={file}
@@ -142,16 +156,28 @@ export const AgentExtensionsPage = () => {
             value={endpoint}
             aria-label={t('projectMcpEndpoint')}
             placeholder={t('projectMcpEndpoint')}
-            onChange={(event) => setEndpoint(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value
+                // Never carry an existing credential to a different service.
+                if (validMcpEndpoint(next) !== validMcpEndpoint(endpoint)) {
+                  setKey(mcp && validMcpEndpoint(next) === mcp.endpoint ? mcp.key : '')
+                }
+                setNotice(undefined)
+                setEndpoint(next)
+              }}
           />
           <input
             type="password"
+            autoComplete="off"
             disabled={busy}
             className={workspaceStyles.field}
             value={key}
             aria-label={t('projectMcpToken')}
             placeholder={t('projectMcpToken')}
-            onChange={(event) => setKey(event.target.value)}
+            onChange={(event) => {
+              setNotice(undefined)
+              setKey(event.target.value)
+            }}
           />
           <div className={workspaceStyles.changeActions}>
             {busy && (

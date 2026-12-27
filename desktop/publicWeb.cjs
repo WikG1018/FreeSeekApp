@@ -12,6 +12,7 @@ const hostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i
 const localDomain = /\.(?:localhost|local|lan|internal|home\.arpa|onion)$/i
 const credential =
   /^(?:access[-_]?token|auth(?:orization)?|api[-_]?key|key|token|session(?:id)?|signature|sig|password|x-amz-.+|x-goog-.+)$/i
+const pictureMime = /^image\/(?:jpeg|png|webp|gif)(?:;|$)/i
 const textMime =
   /^(?:text\/[^;]+|application\/(?:[\w.-]+\+)?(?:json|xml|xhtml\+xml|x-yaml|yaml|javascript))(?:;|$)/i
 const ipv4 = new BlockList()
@@ -144,7 +145,7 @@ const publicLookup = (host, options, callback) => {
   })
 }
 
-const fetchOnce = (url, raw, signal) =>
+const fetchOnce = (url, raw, signal, picture) =>
   new Promise((resolve, reject) => {
     const request = get(
       url,
@@ -153,7 +154,7 @@ const fetchOnce = (url, raw, signal) =>
         lookup: publicLookup,
         signal,
         headers: {
-          Accept:
+          Accept: picture ? 'image/jpeg, image/png, image/webp, image/gif' :
             raw && url.hostname === 'api.github.com'
               ? 'application/vnd.github.raw+json'
               : 'text/html, text/plain, application/json, application/xml;q=0.9, */*;q=0.1',
@@ -193,7 +194,7 @@ const fetchOnce = (url, raw, signal) =>
           return
         }
         if (
-          !textMime.test(contentType) ||
+          !(picture ? pictureMime : textMime).test(contentType) ||
           (response.headers['content-encoding'] &&
             response.headers['content-encoding'] !== 'identity')
         ) {
@@ -206,7 +207,7 @@ const fetchOnce = (url, raw, signal) =>
         const finish = (truncated) =>
           resolve({ ...headers, bytes: Buffer.concat(chunks, size).toString('base64'), truncated })
         response.on('data', (chunk) => {
-          const accepted = chunk.subarray(0, MAX_BYTES - size)
+          const accepted = chunk.subarray(0, (picture ? 5 * 1024 * 1024 : MAX_BYTES) - size)
           chunks.push(accepted)
           size += accepted.length
           if (accepted.length < chunk.length) {
@@ -220,15 +221,15 @@ const fetchOnce = (url, raw, signal) =>
     request.once('error', reject)
   })
 
-const fetchText = async ({ url, raw, sameOrigin }, signal) => {
+const fetchText = async ({ url, raw, sameOrigin, picture }, signal) => {
   let target = publicUrl(url)
   const origin = target.origin
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const { location, ...result } = await fetchOnce(target, raw === true, signal)
+    const { location, ...result } = await fetchOnce(target, raw === true, signal, picture === true)
     if (!redirects.has(result.status)) return { ...result, url: target.href, redirects: hop }
     if (!location || hop === MAX_REDIRECTS) throw fail('redirect')
     target = publicUrl(new URL(location, target).href)
-    if (sameOrigin === true && target.origin !== origin) throw fail('blocked')
+    if ((picture === true || sameOrigin === true) && target.origin !== origin) throw fail('blocked')
   }
 }
 

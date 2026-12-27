@@ -26,7 +26,7 @@ final class ChatUsageReader {
         "role", "model", "responseModel", "connection", "providerId", "requestedModel", "createdAt",
         "usage", "usageHistory", "source", "requestId", "input_tokens", "output_tokens",
         "cache_creation_input_tokens", "cache_read_input_tokens", "cache_counts", "hit", "input",
-        "standalone_search_requests", "server_tool_use", "web_search_requests",
+        "standalone_search_requests", "standalone_image_requests", "server_tool_use", "web_search_requests",
         "tool_search", "tool_fetch", "tool_image_search"));
 
     private ChatUsageReader() {}
@@ -76,7 +76,7 @@ final class ChatUsageReader {
             in.beginObject();
             while (in.hasNext()) {
                 String key = in.nextName();
-                if (key.equals("id")) result.put(key, in.nextString());
+                if (key.equals("id") || key.equals("usageOriginId")) result.put(key, in.nextString());
                 else if (key.equals("messages") || key.equals("compressionUsage")) {
                     JSONArray items = new JSONArray();
                     in.beginArray();
@@ -114,7 +114,9 @@ final class ChatUsageReader {
                 in.beginObject();
                 while (in.hasNext()) {
                     String name = in.nextName();
-                    if (FIELDS.contains(name)) item.put(name, value(in, depth + 1));
+                    if (FIELDS.contains(name) || (depth == 0 && name.equals("id"))) {
+                        item.put(name, value(in, depth + 1));
+                    }
                     else in.skipValue();
                 }
                 in.endObject();

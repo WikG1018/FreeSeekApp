@@ -9,7 +9,14 @@ import {
   savePrice,
   usePricing,
   type FlashPricing,
+  type ModelPricing,
 } from '../../services/usage.js'
+import {
+  defaultPeakSchedule,
+  scheduleError,
+  type PeakSchedule,
+} from '../../services/peakSchedule.js'
+import { useSettingsLeave } from '../settings/useSettingsLeave.js'
 import { Button } from '../base/Button.js'
 import {
   IconChevronRightOutline14,
@@ -19,6 +26,8 @@ import {
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { SettingsDisclosure } from '../settings/SettingsDisclosure.js'
+import { SwitchRow } from '../settings/SettingsRows.js'
+import { PeakHours, peakSummary } from './PeakHours.js'
 import styles from './PricingForm.module.css'
 
 type PriceKey = keyof FlashPricing
@@ -28,12 +37,17 @@ type PricingModel = {
   connectionDetail?: string
   defaults?: FlashPricing
 }
-type Draft = { values: Partial<Record<PriceKey, string>>; restoreDefaults?: boolean }
+type Draft = {
+  values: Partial<Record<PriceKey, string>>
+  restoreDefaults?: boolean
+  timed?: boolean
+  schedule?: PeakSchedule
+}
 type PriceField = { key: PriceKey; label: TranslationKey; period?: TranslationKey }
 type PriceChange = { label: string; before: string; after: string; unit?: string }
 type PendingPrice = {
   action: 'save' | 'restore' | 'clear'
-  price?: FlashPricing
+  price?: ModelPricing
   changes: PriceChange[]
   showTokenUnit: boolean
 }
@@ -202,24 +216,20 @@ const PriceConfirmation = ({
   )
 }
 
-const ModelPrices = ({
-  model,
-  current,
-  customized,
-  draft,
-  setDraft,
-}: {
-  model: PricingModel
-  current?: FlashPricing
-  customized: boolean
-  draft?: Draft
-  setDraft: (draft?: Draft) => void
-}) => {
-  const t = useTranslate()
-  const id = useId()
-  const [notice, setNotice] = useState<TranslationKey>()
-  const [pending, setPending] = useState<PendingPrice>()
-  const timed = model.defaults !== undefined
+const priceEditor = (model: PricingModel, current?: ModelPricing, draft?: Draft) => {
+  const officialRates = !!model.defaults
+  // Older custom prices with distinct rates used the built-in calendar.
+  const storedSchedule =
+    current?.peakSchedule ??
+    (current && tokenRows.some((row) => current[row.peak] !== current[row.offPeak])
+      ? defaultPeakSchedule
+      : undefined)
+  const timed = officialRates || (draft?.timed ?? !!storedSchedule)
+  const schedule = draft?.schedule ?? storedSchedule ?? defaultPeakSchedule
+  const scheduleChanged =
+    !officialRates &&
+    (timed !== !!storedSchedule ||
+      (timed && JSON.stringify(schedule) !== JSON.stringify(storedSchedule)))
   const columns = timed
     ? (['usagePricingOffPeak', 'usagePricingPeak'] as const)
     : (['usagePricingRate'] as const)
@@ -243,8 +253,41 @@ const ModelPrices = ({
   ) as FlashPricing
   const rateChanged = (key: PriceKey) =>
     current?.[key] === undefined ? values[key].trim() !== '' : parsed[key] !== current[key]
-  const changed = fields.some(({ key }) => rateChanged(key))
-  const valid = fields.every(({ key }) => Number.isFinite(parsed[key]) && parsed[key] >= 0)
+  const changed = scheduleChanged || fields.some(({ key }) => rateChanged(key))
+  const valid =
+    (officialRates || !timed || !scheduleError(schedule)) &&
+    fields.every(({ key }) => Number.isFinite(parsed[key]) && parsed[key] >= 0)
+  return { officialRates, storedSchedule, timed, schedule, scheduleChanged, columns, fields, values, parsed, rateChanged, changed, valid }
+}
+
+const ModelPrices = ({
+  model,
+  current,
+  customized,
+  draft,
+  setDraft,
+}: {
+  model: PricingModel
+  current?: ModelPricing
+  customized: boolean
+  draft?: Draft
+  setDraft: (draft?: Draft) => void
+}) => {
+  const t = useTranslate()
+  const id = useId()
+  const [notice, setNotice] = useState<TranslationKey>()
+  const [pending, setPending] = useState<PendingPrice>()
+  const { officialRates, storedSchedule, timed, schedule, scheduleChanged, columns, fields, values, parsed, rateChanged, changed, valid } = priceEditor(model, current, draft)
+  const toggleTimed = (enabled: boolean) => {
+    const updated = { ...draft?.values, ...values }
+    if (enabled && !storedSchedule) {
+      for (const { peak, offPeak } of tokenRows) {
+        updated[peak] ??= updated[offPeak]
+      }
+    }
+    setDraft({ values: updated, timed: enabled, schedule })
+    setNotice(undefined)
+  }
   const restoring = Boolean(draft?.restoreDefaults && customized)
   const ready = valid && (changed || restoring)
 
@@ -264,14 +307,32 @@ const ModelPrices = ({
       data-changed={rateChanged(key) || undefined}
       value={values[key]}
       onChange={(event) => {
-        setDraft({ values: { ...values, [key]: event.target.value } })
+        setDraft({
+          ...draft,
+          restoreDefaults: false,
+          values: { ...draft?.values, ...values, [key]: event.target.value },
+        })
         setNotice(undefined)
       }}
     />
   )
 
-  const showConfirmation = (action: PendingPrice['action'], next?: FlashPricing) => {
+  const showConfirmation = (action: PendingPrice['action'], next?: ModelPricing) => {
     const changes: PriceChange[] = []
+    if (
+      !officialRates &&
+      ((action === 'clear' && storedSchedule) || (action === 'save' && scheduleChanged))
+    ) {
+      changes.push({
+        label: t('usagePeakHours'),
+        before: storedSchedule
+          ? peakSummary(storedSchedule, t)
+          : t(current ? 'usagePeakFlat' : 'usagePricingUnset'),
+        after: next?.peakSchedule
+          ? peakSummary(next.peakSchedule, t)
+          : t(next ? 'usagePeakFlat' : 'usagePricingUnset'),
+      })
+    }
     let showTokenUnit = false
     for (const { key, label, period } of fields) {
       const before = current?.[key]
@@ -309,15 +370,17 @@ const ModelPrices = ({
       showConfirmation('restore', model.defaults)
       return
     }
-    const next: FlashPricing = model.defaults
+    const next: ModelPricing = model.defaults
       ? { ...model.defaults, ...parsed }
-      : {
-          ...parsed,
-          peakHit: parsed.offPeakHit,
-          peakMiss: parsed.offPeakMiss,
-          peakOut: parsed.offPeakOut,
-          searchPer1k: 0,
-        }
+      : timed
+        ? { ...parsed, peakSchedule: schedule, searchPer1k: 0 }
+        : {
+            ...parsed,
+            peakHit: parsed.offPeakHit,
+            peakMiss: parsed.offPeakMiss,
+            peakOut: parsed.offPeakOut,
+            searchPer1k: 0,
+          }
     showConfirmation('save', next)
   }
 
@@ -339,6 +402,9 @@ const ModelPrices = ({
             <span id={id + '-unit'}>{t('usagePricingUnit')}</span>
           </div>
           <div className={styles.card}>
+            {!officialRates && (
+              <SwitchRow label={t('usagePeakToggle')} checked={timed} change={toggleTimed} />
+            )}
             <table className={styles.rates} data-timed={timed}>
               <thead>
                 <tr>
@@ -367,7 +433,24 @@ const ModelPrices = ({
                 ))}
               </tbody>
             </table>
-            {timed && (
+            {!officialRates && timed && (
+              <PeakHours
+                schedule={schedule}
+                change={(next) => {
+                  setDraft({
+                    ...draft,
+                    values: { ...draft?.values, ...values },
+                    timed: true,
+                    schedule: next,
+                  })
+                  setNotice(undefined)
+                }}
+              />
+            )}
+            {!officialRates && !timed && storedSchedule && (
+              <p className={styles.policy}>{t('usagePeakFlatConfirm')}</p>
+            )}
+            {officialRates && (
               <div className={styles.schedule}>
                 <SettingsDisclosure
                   settingRow
@@ -398,14 +481,14 @@ const ModelPrices = ({
             </p>
           )}
           <div className={styles.actions}>
-            {(timed || current) && (
+            {(officialRates || current) && (
               <Button
                 variant="outlined"
                 type="button"
-                disabled={timed && (draft?.restoreDefaults || (!changed && !customized))}
+                disabled={officialRates && (draft?.restoreDefaults || (!changed && !customized))}
                 onClick={restore}
               >
-                {t(timed ? 'usagePricingReset' : 'usageClearPrice')}
+                {t(officialRates ? 'usagePricingReset' : 'usageClearPrice')}
               </Button>
             )}
             <Button type="submit" disabled={!ready}>
@@ -461,8 +544,13 @@ export const PricingForm = () => {
     ),
   ] satisfies PricingModel[]
   const model: PricingModel = options.find(({ value }) => value === selection) ?? official[0]
-  const current =
-    model.value === 'flash' ? pricing.pricing : (pricing.modelPrices[model.value] ?? model.defaults)
+  const priceOf = (option: PricingModel) =>
+    option.value === 'flash' ? pricing.pricing : (pricing.modelPrices[option.value] ?? option.defaults)
+  const current = priceOf(model)
+  const leave = useSettingsLeave(options.some((option) => {
+    const draft = drafts[option.value]
+    return draft && priceEditor(option, priceOf(option), draft).changed
+  }))
   const customized =
     model.value === 'flash'
       ? (Object.keys(DEFAULT_PRICING) as PriceKey[]).some(
@@ -474,6 +562,7 @@ export const PricingForm = () => {
   )
   return (
     <>
+      {leave.dialog}
       <PriceNotice title={t('usagePricingEstimateOnly')} detail={t('usagePricingBillSource')} />
       <section className={styles.model}>
         <h3>{t('usagePricingModel')}</h3>

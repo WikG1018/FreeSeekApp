@@ -1,3 +1,4 @@
+import { useSettings } from '../settings.js'
 import { create } from 'zustand'
 import type { TranslationMessage } from '../../i18n/index.js'
 import { createId } from '../../utils/id.js'
@@ -11,6 +12,7 @@ import {
   validateFiles,
   type UploadTask,
 } from '../attachments.js'
+import type { PendingSend, PendingSendRecord } from './pendingSend.js'
 import type { FileAttachment } from './types.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { useProviders, type ModelSelection } from '../providers.js'
@@ -20,16 +22,24 @@ export type DraftAttachment = {
   id: string
   file: File
   isImage: boolean
+  originalImage?: File
+  cropBox?: import('../api/pictureMedia.js').CropBox
 }
 
-type Draft = { text: string; attachments: DraftAttachment[]; pendingEdit?: boolean }
+type PendingEdit = { id: string; base: string; originals: string[] }
+type Draft = { text: string; attachments: DraftAttachment[]; pendingEdit?: PendingEdit }
 
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [] }
 
 const DRAFT_TEXT_KEY = 'freeseek:draft-texts'
 const DRAFT_TEXT_PREFIX = DRAFT_TEXT_KEY + ':'
 const DRAFT_CLEAR_KEY = 'freeseek:drafts-cleared-at'
-type DraftText = { text: string; editedAt: number }
+type DraftText = {
+  text: string
+  editedAt: number
+  pending?: PendingEdit & { kept: string[] }
+}
+const restoredEdits = new Map<string, DraftText>()
 type DraftEdit = DraftText & { baseText: string }
 const draftTextKey = (id: string | null) => DRAFT_TEXT_PREFIX + JSON.stringify(id)
 const draftClock = () => Number.isFinite(performance.timeOrigin) ? performance.timeOrigin + performance.now() : Date.now()
@@ -46,7 +56,7 @@ const decodeDraftText = (value: string | null): DraftText | undefined => {
   const record = parseDraftJson(value) as Partial<DraftText> | undefined
   return record && typeof record.text === 'string' && typeof record.editedAt === 'number' &&
     Number.isFinite(record.editedAt)
-    ? { text: record.text, editedAt: record.editedAt }
+    ? { text: record.text, editedAt: record.editedAt, pending: record.pending }
     : undefined
 }
 
@@ -76,7 +86,11 @@ const restoreDraftTexts = () => {
       }
       const record = decodeDraftText(localStorage.getItem(key))
       if (record && record.editedAt > cleared) {
-        if (record.text) {
+        if (record.pending && id !== null) {
+          // Never treat an edit as a new, independently sendable message.
+          drafts.delete(id)
+          restoredEdits.set(id, record)
+        } else if (record.text) {
           drafts.set(id, { text: record.text, attachments: [] })
         } else {
           drafts.delete(id)
@@ -114,9 +128,9 @@ export const flushDraftTexts = () => {
       const saved = decodeDraftText(localStorage.getItem(key))
       // Compare edit times, independent of which window was closed first.
       if (edit.editedAt > cleared && (!saved || saved.editedAt <= edit.editedAt) &&
-        (edit.text || !saved || saved.text === edit.baseText)) {
-        const { text, editedAt } = edit
-        localStorage.setItem(key, JSON.stringify({ text, editedAt }))
+        (edit.text || edit.pending || !saved || saved.text === edit.baseText)) {
+        const { text, editedAt, pending } = edit
+        localStorage.setItem(key, JSON.stringify({ text, editedAt, pending }))
       }
       draftEdits.delete(id)
     } catch (error) {
@@ -127,15 +141,37 @@ export const flushDraftTexts = () => {
   }
 }
 
-const persistedText = (draft?: Draft) => draft?.pendingEdit ? '' : (draft?.text ?? '')
+/** Only sent or queued originals are durable. Draft files live in the renderer. */
+export const draftExitRisk = () => {
+  flushDraftTexts()
+  if (draftEdits.size) {return 'draft-unsaved' as const}
+  for (const draft of useDrafts.getState().drafts.values()) {
+    if (draft.attachments.some(file => !draft.pendingEdit?.originals.includes(file.id))) {
+      return 'draft-attachments' as const
+    }
+  }
+  return undefined
+}
+
 useDrafts.subscribe(({ drafts, editedId }, previous) => {
   // A keystroke changes one conversation. Only clearing all drafts needs a full pass.
   // null identifies the new-chat editor, so only undefined denotes a bulk change.
   for (const id of editedId === undefined ? previous.drafts.keys() : [editedId]) {
-    const before = persistedText(previous.drafts.get(id))
-    const text = persistedText(drafts.get(id))
-    if (before !== text) {
-      draftEdits.set(id, { text, editedAt: draftClock(), baseText: draftEdits.get(id)?.baseText ?? before })
+    const old = previous.drafts.get(id)
+    const current = drafts.get(id)
+    const before = old?.text ?? ''
+    const text = current?.text ?? ''
+    const edit = current?.pendingEdit
+    if (before !== text || old?.pendingEdit !== edit || (edit && old?.attachments !== current?.attachments)) {
+      const kept = edit && current.attachments.map(file => file.id).filter(id => edit.originals.includes(id))
+      const unchanged = edit && text === edit.base && kept?.length === edit.originals.length
+      // Opening the editor alone does not create a second copy of the queued item.
+      if (unchanged && !old?.pendingEdit) { continue }
+      if (id !== null) { restoredEdits.delete(id) }
+      draftEdits.set(id, {
+        text: unchanged ? '' : text, editedAt: draftClock(), baseText: draftEdits.get(id)?.baseText ?? before,
+        pending: edit && kept && !unchanged ? { ...edit, kept } : undefined,
+      })
     }
   }
   if (draftEdits.size) {
@@ -157,7 +193,7 @@ const updateDraft = (sessionId: string | null, update: (draft: Draft) => Draft) 
   useDrafts.setState((state) => {
     const draft = update(state.drafts.get(sessionId) ?? EMPTY_DRAFT)
     const drafts = new Map(state.drafts)
-    if (draft.text || draft.attachments.length > 0) {
+    if (draft.pendingEdit || draft.text || draft.attachments.length > 0) {
       drafts.set(sessionId, draft)
     } else {
       drafts.delete(sessionId)
@@ -171,7 +207,7 @@ export const setDraftText = (sessionId: string | null, text: string) =>
 type DraftRoute = { selection: ModelSelection; deferUpload: boolean }
 
 const upload = (attachment: DraftAttachment, apiKey: string, local: boolean) => {
-  if (local) {
+  if (local || attachment.isImage) {
     markAttachmentLocal(attachment.id)
     return
   }
@@ -210,6 +246,7 @@ export const addDraftFiles = (
   if (
     selection.providerId === 'deepseek' &&
     selection.model === 'deepseek-v4-pro' &&
+    !useSettings.getState().proSearchOn &&
     files.some((file) => isImage(resolveMimeType(file)))
   ) {
     logEvent(
@@ -257,7 +294,7 @@ export const retryDraftAttachment = (
   }
 }
 
-/** 发送按钮和实际提交共用规则：有内容，且全部附件已上传成功。 */
+/** 发送和提交共用规则。照片在本地就绪，其他附件按连接要求完成上传。 */
 export const prepareDraftMessage = (
   draft: Draft,
   tasks: Record<string, UploadTask>,
@@ -291,6 +328,35 @@ export const prepareDraftMessage = (
   return { text, files }
 }
 
+export const replaceDraftImage = (id: string, file?: File, cropBox?: DraftAttachment['cropBox']) => {
+  const pair = [...useDrafts.getState().drafts].find(([, d]) =>
+    d.attachments.some((a) => a.id === id && a.isImage)
+  )
+  if (!pair) {
+    return false
+  }
+  const [sessionId, draft] = pair
+  const old = draft.attachments.find((a) => a.id === id)
+  if (!old) {
+    return false
+  }
+  const original = old.originalImage ?? old.file
+  const next = {
+    id: createId(),
+    file: file ?? original,
+    originalImage: file ? original : undefined,
+    cropBox: file ? cropBox : undefined,
+    isImage: true,
+  }
+  markAttachmentLocal(next.id)
+  updateDraft(sessionId, (d) => ({
+    ...d,
+    attachments: d.attachments.map((a) => (a.id === id ? next : a)),
+  }))
+  cancelUpload(id)
+  return true
+}
+
 export const removeDraftAttachment = (sessionId: string | null, attachmentId: string) => {
   const attachment = getDraft(sessionId).attachments.find((item) => item.id === attachmentId)
   if (!attachment) {
@@ -313,14 +379,16 @@ export const clearSentDraft = (sessionId: string | null) => {
 /** Open a saved pending message for editing without uploading its attachments. */
 export const editPendingDraft = (
   sessionId: string,
-  text: string,
-  files: readonly FileAttachment[],
-  originals: ReadonlyMap<string, Blob>
+  item: PendingSend,
+  originals: ReadonlyMap<string, Blob>,
+  restored?: DraftText
 ) => {
   const draft = getDraft(sessionId)
   if (draft.text.trim() || draft.attachments.length) {
     return false
   }
+  const files = restored?.pending
+    ? item.files.filter(f => restored.pending?.kept.includes(f.id)) : item.files
   const attachments = files.map(({ id, name, mimeType, isImage }) => {
     const blob = originals.get(id)
     if (!blob) {
@@ -330,8 +398,23 @@ export const editPendingDraft = (
     markAttachmentLocal(id)
     return { id, file, isImage }
   })
-  updateDraft(sessionId, () => ({ text, attachments, pendingEdit: true }))
+  updateDraft(sessionId, () => ({
+    text: restored?.text ?? item.text, attachments,
+    pendingEdit: { id: item.id, base: item.text, originals: item.files.map(f => f.id) },
+  }))
   return true
+}
+
+// A different session, a refreshed queue item, or saved edits in another
+// window must never inherit this unfinished revision.
+export const pendingDraftToRestore = (record: PendingSendRecord) => {
+  const draft = restoredEdits.get(record.sessionId)
+  const edit = draft?.pending
+  if (!draft || !edit || !Array.isArray(edit.kept) || !Array.isArray(edit.originals)) { return }
+  const item = record.items.find(i => i.id === edit.id)
+  if (!item || item.text !== edit.base || item.files.length !== edit.originals.length ||
+    !item.files.every((file, index) => file.id === edit.originals[index])) { return }
+  return { item, draft }
 }
 
 /** The saved item owns this snapshot. Keep edits or new attachments added while it was being saved. */
@@ -350,14 +433,30 @@ export const clearQueuedDraft = (sessionId: string, captured: Draft) => {
   flushDraftTexts()
 }
 
+// Question replies are short-lived and must never be submitted as chat drafts.
+// Keep only the current pending question for a session, in memory only.
+export type QuestionDraft = {
+  id: string
+  writing: boolean
+  selection: string[]
+  text: string
+  cursor?: [number, number, HTMLTextAreaElement['selectionDirection']]
+  choiceTop?: number
+  editTop?: number
+}
+export const questionDrafts = new Map<string, QuestionDraft>()
+
 /** 删除会话或替换历史成功后，释放尚未发送的草稿及上传任务。 */
 export const clearDraft = (sessionId: string | null) => {
+  if (sessionId) { restoredEdits.delete(sessionId); questionDrafts.delete(sessionId) }
   getDraft(sessionId).attachments.forEach((attachment) => cancelUpload(attachment.id))
   updateDraft(sessionId, () => EMPTY_DRAFT)
   flushDraftTexts()
 }
 
 export const clearAllDrafts = () => {
+  questionDrafts.clear()
+  restoredEdits.clear()
   for (const draft of useDrafts.getState().drafts.values()) {
     draft.attachments.forEach((attachment) => cancelUpload(attachment.id))
   }

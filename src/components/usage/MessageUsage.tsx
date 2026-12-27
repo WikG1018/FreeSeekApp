@@ -1,3 +1,6 @@
+import { containsCredential, useAssistantLibrary } from '../../services/assistants/library.js'
+import { selectSession } from '../../services/chat/store.js'
+import { openMemoryEditor } from '../settings/MemoryDialogs.js'
 import clsx from 'clsx'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
@@ -97,7 +100,12 @@ export const MessageUsage = ({
   const timing = readReplyTiming(message.timing)
   const hasUsage = Boolean(message.usage || message.usageHistory?.length)
   if (!showUsage || (!hasUsage && !timing)) {
-    return <>{leading}{children}</>
+    return (
+      <>
+        {leading}
+        {children}
+      </>
+    )
   }
 
   const detail = computeReplyUsage(message, pricing.pricing)
@@ -109,6 +117,7 @@ export const MessageUsage = ({
     : hasUsage
       ? t('usageUnpriced')
       : unavailable
+  const imageCalls = detail.imageSearches
   const partial =
     priced && detail.unpricedRequests > 0
       ? t('usageMessagePartialCost', { count: detail.unpricedRequests })
@@ -123,7 +132,7 @@ export const MessageUsage = ({
         maximumFractionDigits: 1,
       })
     : null
-  const tokens = hasUsage ? compactNumber(total, locale) : null
+  const tokens = hasUsage && (total || !imageCalls) ? compactNumber(total, locale) : null
   const model = message.responseModel ?? message.model
   const full = hasUsage
     ? t('usageMessageInline', {
@@ -163,7 +172,13 @@ export const MessageUsage = ({
         </button>
         {children}
       </div>
-      <div id={panel} ref={reveal} className={styles.reveal} data-open={expanded} aria-hidden={!expanded}>
+      <div
+        id={panel}
+        ref={reveal}
+        className={styles.reveal}
+        data-open={expanded}
+        aria-hidden={!expanded}
+      >
         <div className={styles.clip}>
           {opened && (
             <section className={styles.details} aria-label={t('usageReplyDetails')}>
@@ -223,11 +238,16 @@ export const MessageUsage = ({
                   </span>
                 </div>
               </div>
+              {expanded && message.memoryUse && <RecallDetails info={message.memoryUse} />}
               <div className={styles.meta}>
                 <strong title={model ?? undefined}>
                   {model ? modelLabel(model) : t('usageModelUnknown')}
                 </strong>
-                {detail.searches > 0 && (
+                {imageCalls > 0 && <span>· {t('photoUsage', { count: imageCalls })}</span>}
+                {imageCalls > 0 && detail.searches > imageCalls && (
+                  <span>· {t('photoPages', { count: detail.searches - imageCalls })}</span>
+                )}
+                {!imageCalls && detail.searches > 0 && (
                   <span>· {t('usageReplySearches', { count: detail.searches })}</span>
                 )}
                 <time>{new Date(message.createdAt).toLocaleString(locale)}</time>
@@ -238,5 +258,49 @@ export const MessageUsage = ({
         </div>
       </div>
     </div>
+  )
+}
+
+function RecallDetails({ info }: { info: NonNullable<AssistantMessage['memoryUse']> }) {
+  const t = useTranslate()
+  const { data } = useAssistantLibrary()
+  if (!data.enabled) {
+    return null
+  }
+  return (
+    <details className={styles.recall}>
+      <summary>{t('assistantMemoryUsed', { count: info.references.length })}</summary>
+      {info.references.map((ref) => {
+        const n = data.memories.find((n) => n.id === ref.id && n.revision === ref.revision)
+        if (n && !containsCredential(n.text)) {
+          return (
+            <button type="button" key={ref.id} onClick={() => openMemoryEditor(n, n)}>
+              <small>
+                {t(
+                  n.pinned
+                    ? 'assistantPinnedMemories'
+                    : n.topic === 'name' || n.topic === 'reply-language'
+                      ? 'memoryCommon'
+                      : 'memoryMatched'
+                )}
+              </small>
+              {n.text}
+            </button>
+          )
+        }
+        const job = data.jobs.find((j) => j.kind === 'decision' && j.id === ref.id)
+        return job ? (
+          <button
+            type="button"
+            key={ref.id}
+            onClick={() => selectSession(job.sessionId, job.messageId)}
+          >
+            {t('memoryDecision')}
+          </button>
+        ) : (
+          <p key={ref.id}>{t('assistantMemoryChanged')}</p>
+        )
+      })}
+    </details>
   )
 }

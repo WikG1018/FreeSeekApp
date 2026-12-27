@@ -217,7 +217,7 @@ const sanitizeField = (key: string, item: unknown, depth: number): unknown => {
   if (key === 'kind' && typeof item === 'string') {
     return errorKinds.has(item) ? item : undefined
   }
-  if (key === 'localKey') {
+  if (key === 'localKey' || key === 'noticeKey') {
     return typeof item === 'string' && Object.hasOwn(zh, item) ? item : undefined
   }
   if (key === 'field') {
@@ -290,6 +290,9 @@ export const diagnosticError = (error: unknown): Record<string, unknown> => {
       ? (item.localMessage as Record<string, unknown>)
       : {}
   const limitKey = describeKnownApiError(message)?.key
+  const sizeReason = local.key === 'providerFileTooLarge' || local.key === 'historyFileTooLarge'
+    ? 'attachment-limit'
+    : local.key === 'providerRequestTooLarge' ? 'request-byte-limit' : undefined
   const runtimeApi =
     name === 'TypeError' && /not a function|undefined is not an object/i.test(message)
       ? (['toReversed', 'toSorted', 'findLast', 'flatMap'] as const).find(
@@ -309,7 +312,7 @@ export const diagnosticError = (error: unknown): Record<string, unknown> => {
         ? 'context-limit'
         : limitKey === 'replyOutputLimitInvalid'
           ? 'output-limit'
-          : (reasons.find(([, pattern]) => pattern.test(message + ' ' + name))?.[0] ??
+          : (sizeReason ?? reasons.find(([, pattern]) => pattern.test(message + ' ' + name))?.[0] ??
             'unclassified'),
     ...(runtimeApi ? { runtimeApi } : {}),
     ...(limitKey ? { limits: apiLimitCounts(message) } : {}),

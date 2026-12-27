@@ -1,3 +1,4 @@
+import { revokePictures } from '../../services/api/imageSearch.js'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
@@ -42,7 +43,7 @@ import { MIMO_TTS_MODEL, MIMO_TTS_DESIGN_MODEL } from '../../services/api/speech
 import { describeReadAloudError, previewRoleVoice, stopReadAloud, useReadAloud } from '../../services/speech/readAloud.js'
 import { reusableGeminiProfiles, reusableVoiceProfiles, roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
 import { GEMINI_TTS_MODELS, geminiVoiceOptions, type GeminiSpeechSettings } from '../../services/speech/geminiVoices.js'
-import { openExternal } from '../../utils/openExternal.js'
+import { openWebsite } from '../base/openWebsite.js'
 import { Button } from '../base/Button.js'
 import {
   IconAddOutline16,
@@ -1076,6 +1077,16 @@ export const ProviderSearchPage = ({ onDone }: { onDone: () => void }) => {
             <strong>{t('providerSearchPrice')}</strong>
           </div>
           <p className={styles.hint}>{t('thirdPartySearchPrivacy')}</p>
+          <Button
+            size="s"
+            variant="outlined"
+            onClick={() => {
+              revokePictures()
+              showToast({ key: 'photoRevoked' })
+            }}
+          >
+            {t('photoRevoke')}
+          </Button>
         </div>
       </Section>
       {error && (
@@ -1152,11 +1163,11 @@ const SpeechSetupGuide = ({ defaultOpen, google }: { defaultOpen: boolean; googl
         <TutorialSteps steps={['geminiSpeechGuideKey', 'geminiSpeechGuideModel', 'geminiSpeechGuideListen']} />
         <div className={settingsStyles.tutorialActions}>
           <button className={settingsStyles.tutorialButton} type="button"
-            onClick={() => void openExternal(GEMINI_KEYS_PAGE)}>
+            onClick={() => void openWebsite(GEMINI_KEYS_PAGE)}>
             {t('providerGetKey')}<IconRightUpOutline14 />
           </button>
           <button className={settingsStyles.tutorialButton} type="button"
-            onClick={() => void openExternal('https://ai.google.dev/gemini-api/docs/speech-generation')}>
+            onClick={() => void openWebsite('https://ai.google.dev/gemini-api/docs/speech-generation')}>
             {t('providerSpeechGuideOpenDocs')}<IconRightUpOutline14 />
           </button>
         </div>
@@ -1175,7 +1186,7 @@ const SpeechSetupGuide = ({ defaultOpen, google }: { defaultOpen: boolean; googl
         <button
           className={settingsStyles.tutorialButton}
           type="button"
-          onClick={() => void openExternal(MIMO_KEYS_PAGE)}
+          onClick={() => void openWebsite(MIMO_KEYS_PAGE)}
         >
           {t('providerSpeechGuideOpenKeys')}
           <IconRightUpOutline14 />
@@ -1183,7 +1194,7 @@ const SpeechSetupGuide = ({ defaultOpen, google }: { defaultOpen: boolean; googl
         <button
           className={settingsStyles.tutorialButton}
           type="button"
-          onClick={() => void openExternal(voiceDocs)}
+          onClick={() => void openWebsite(voiceDocs)}
         >
           {t('providerSpeechGuideOpenDocs')}
           <IconRightUpOutline14 />
@@ -1191,7 +1202,7 @@ const SpeechSetupGuide = ({ defaultOpen, google }: { defaultOpen: boolean; googl
         <button
           className={settingsStyles.tutorialButton}
           type="button"
-          onClick={() => void openExternal(planDocs)}
+          onClick={() => void openWebsite(planDocs)}
         >
           {t('providerSpeechGuidePlanTerms')}
           <IconRightUpOutline14 />

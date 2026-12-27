@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { runMobileAgentCases } from './mobile-agent-cases.mjs'
 import { runDeliveryCases } from './agent-harness-cases.mjs'
+import { runAgentAcceptanceCases } from './agent-acceptance-cases.mjs'
 
 const capture = async (page, view) => {
   if (process.env.FREESEEK_TASK_PREVIEWS) {
@@ -60,6 +61,7 @@ const configure = async (page, id, agentRunMode) => {
 }
 
 export const runAgentWorkflowCases = async (run) => {
+  await runAgentAcceptanceCases(run, configure)
   await runMobileAgentCases(run, configure)
   await runDeliveryCases(run, configure)
   await run('a real twelve-step plan stays independent of tools, accepts parallel updates and round-trips through backup', async page => {
@@ -1983,9 +1985,12 @@ export const runAgentWorkflowCases = async (run) => {
       })
       await page.getByText('外机复核', { exact: true }).click()
       await page.locator('details').filter({ hasText: '外机复核' }).getByRole('switch').click()
-      await page
-        .getByRole('textbox', { name: 'HTTPS 服务地址' })
-        .fill('https://mcp.fixture.invalid/tools')
+      const serviceUrl = page.getByRole('textbox', { name: 'HTTPS 服务地址' })
+      const serviceSecret = page.locator('[data-settings-page="agentExtensions"] input[type=password]')
+      await serviceUrl.fill('https://example.invalid/other')
+      await serviceSecret.fill('unsaved-test-token')
+      await serviceUrl.fill('https://mcp.fixture.invalid/tools')
+      assert.equal(await serviceSecret.inputValue(), '')
       await page.getByRole('button', { name: '连接并读取工具', exact: true }).click()
       const toggle = page.getByRole('switch', { name: 'record_note', exact: true })
       await toggle.waitFor()
@@ -2548,10 +2553,11 @@ export const runAgentWorkflowCases = async (run) => {
       for (const width of [320, 390, 430]) {
         await page.setViewportSize({ width, height: 844 })
         const box = await question.boundingBox()
-        const composer = await page.getByTestId('composer-input-surface').boundingBox()
+        const composer = await page.getByTestId('chat-composer').boundingBox()
         assert.ok(box && composer && box.x >= 0 && box.x + box.width <= width)
         assert.ok(Math.abs(box.x - composer.x) < 1 && Math.abs(box.width - composer.width) < 1)
-        assert.ok(box.y + box.height <= composer.y)
+        assert.equal(await page.getByTestId('composer-input-surface').count(), 0)
+        assert.ok(box.y + box.height <= 844)
       }
       const runId = await page.evaluate(
         async () =>
@@ -2636,6 +2642,11 @@ export const runAgentWorkflowCases = async (run) => {
     const title = await question.getByText('有几行缺少税率，需要在报告中做哪些处理？').boundingBox()
     const scrollBox = await scroll.boundingBox()
     assert.ok(title && scrollBox && title.y >= 0 && title.y + title.height <= scrollBox.y)
+    const choiceTop = await scroll.evaluate(el => el.scrollTop)
+    assert.ok(choiceTop > 0)
+    await question.getByRole('button', { name: '自己填写' }).click()
+    await question.getByRole('button', { name: '回到选项' }).click()
+    assert.equal(await scroll.evaluate(el => el.scrollTop), choiceTop)
     await question.getByRole('button', { name: '自己填写' }).click()
     const editor = page.getByPlaceholder('回复 Agent 的问题')
     assert.ok(await editor.evaluate((node) => node === document.activeElement))
@@ -2648,6 +2659,49 @@ export const runAgentWorkflowCases = async (run) => {
         editor.getBoundingClientRect().bottom <= (window.visualViewport?.height ?? innerHeight) + 1
     })
     await capture(page, 'question-writing')
+    for (const height of [312, 265, 202]) {
+      await page.setViewportSize({ width: 360, height })
+      await page.waitForFunction(() => {
+        const panel = document.querySelector('[data-testid=agent-task-question]')
+        const bounds = panel.getBoundingClientRect()
+        return bounds.top >= 0 && bounds.bottom <= innerHeight && [...panel.querySelectorAll('button,textarea')].every(el => {
+          const r = el.getBoundingClientRect()
+          return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+        })
+      })
+    }
+    await page.setViewportSize({ width: 320, height: 202 })
+    await page.evaluate(() => {
+      window.__audit.settings.setFontScale(1.2)
+      document.documentElement.style.setProperty('--fs-safe-top', '36px')
+    })
+    await editor.fill('字'.repeat(2001))
+    await question.getByRole('alert').waitFor()
+    const fitsAboveKeyboard = () => page.waitForFunction(() => {
+      const panel = document.querySelector('[data-testid=agent-task-question]')
+      return panel && panel.getBoundingClientRect().top >= 35 && panel.scrollHeight <= panel.clientHeight + 1 &&
+        [...panel.querySelectorAll('button, textarea, [role=alert]')].every(el => {
+          const r = el.getBoundingClientRect()
+          return r.top >= 35 && r.bottom <= innerHeight + 1 &&
+            (el.getAttribute('role') !== 'alert' || el.scrollHeight <= el.clientHeight + 1) &&
+            el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+        })
+    })
+    await fitsAboveKeyboard()
+    await page.evaluate(() => window.__audit.settings.setLocale('en-US'))
+    await question.getByRole('alert').filter({ hasText: 'characters' }).waitFor()
+    await fitsAboveKeyboard()
+    await page.evaluate(() => {
+      window.__audit.settings.setLocale('zh-CN')
+      document.documentElement.style.removeProperty('--fs-safe-top')
+    })
+    await editor.fill('稍后补充')
+    await editor.evaluate(field => field.setSelectionRange(1, 3, 'backward'))
+    await question.getByRole('button', { name: '回到选项' }).click()
+    await question.getByRole('button', { name: '自己填写' }).click()
+    assert.deepEqual(await editor.evaluate(field =>
+      [field.selectionStart, field.selectionEnd, field.selectionDirection]), [1, 3, 'backward'])
+    assert.equal(await editor.inputValue(), '稍后补充')
     await question.getByRole('button', { name: '回到选项' }).click()
     await page.setViewportSize({ width: 390, height: 844 })
     assert.ok(await options.first().isChecked())
@@ -2658,7 +2712,7 @@ export const runAgentWorkflowCases = async (run) => {
     assert.equal(pending.multiple, true)
     await submit.click()
     await question.getByText('报告用什么名称？', { exact: true }).waitFor()
-    assert.equal(await editor.inputValue(), '稍后补充')
+    assert.equal(await editor.inputValue(), '')
     const answer = await page.evaluate(async (id) => {
       const a = window.__audit
       await a.waitIdle()
@@ -2682,6 +2736,8 @@ export const runAgentWorkflowCases = async (run) => {
     assert.equal(finalAnswers.count, 3)
     assert.ok(finalAnswers.choicePrompt.includes(choices[0]) && finalAnswers.choicePrompt.includes(choices.at(-1)))
     assert.equal(finalAnswers.answers[1].answer, '采购差异汇总')
+    assert.equal(finalAnswers.answers[0].typed, undefined)
+    assert.equal(finalAnswers.answers[1].typed, true)
     assert.ok(finalAnswers.typedPrompt.includes('采购差异汇总'))
   })
 

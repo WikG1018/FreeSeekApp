@@ -1,7 +1,38 @@
 import type { AssistantMessage, Message, Session } from './types.js'
 
+// Some official histories end on an unanswered question. Preserve it as a
+// stopped turn when another user question follows, including older saved chats.
+const restoreUnansweredTurns = (session: Session): Session => {
+  const users = new Set(session.messages.filter(m => m.role === 'user').map(m => m.id))
+  const gaps = session.messages.filter(m => m.role === 'user' && m.parentId && users.has(m.parentId))
+  if (!gaps.length) { return session }
+  const used = new Set(session.messages.map(m => m.id))
+  const replies = new Map<string, AssistantMessage>()
+  let serial = 0
+  for (const child of gaps) {
+    let id: string
+    do { id = 'unanswered-' + (++serial) } while (used.has(id))
+    used.add(id)
+    replies.set(child.id, {
+      id, parentId: child.parentId, selectedChildId: child.id, role: 'assistant',
+      model: null, createdAt: child.createdAt, prefix: false, status: 'stopped', blocks: [],
+    })
+  }
+  const messages: Message[] = []
+  for (const message of session.messages) {
+    const before = replies.get(message.id)
+    const after = message.selectedChildId && replies.get(message.selectedChildId)
+    if (before) { messages.push(before) }
+    messages.push(before || after ? {
+      ...message, parentId: before?.id ?? message.parentId,
+      selectedChildId: after ? after.id : message.selectedChildId,
+    } : message)
+  }
+  return { ...session, messages }
+}
+
 /** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间。 */
-export const normalizeSession = (session: Session): Session =>
+export const normalizeSession = (session: Session): Session => restoreUnansweredTurns(
   session.rootMessageId !== undefined
     ? session
     : {
@@ -13,6 +44,7 @@ export const normalizeSession = (session: Session): Session =>
           selectedChildId: messages[index + 1]?.id,
         })),
       }
+)
 
 const visiblePaths = new WeakMap<Message[], { rootId: string | null; path: Message[] }>()
 
@@ -132,7 +164,7 @@ export const appendBranch = (
   if (!first) {
     return session
   }
-  return {
+  const next = {
     ...session,
     rootMessageId: parentId === null ? first.id : session.rootMessageId,
     messages: [
@@ -146,13 +178,17 @@ export const appendBranch = (
       })),
     ],
   }
+  return first.role === 'user' && parentId && session.messages.some(m => m.id === parentId && m.role === 'user')
+    ? restoreUnansweredTurns(next) : next
 }
 
-/** 仅允许切换当前路径上某一节点的兄弟版本，恢复该版本已选中的后续分支。 */
+/** 切换当前路径上的兄弟版本，或展开历史停留点之后的第一层消息。 */
 export const selectVersion = (original: Session, messageId: string): Session => {
   const session = normalizeSession(original)
   const message = session.messages.find((item) => item.id === messageId)
-  if (!message || !getVisibleMessages(session).some((item) => item.parentId === message.parentId)) {
+  const path = getVisibleMessages(session)
+  if (!message || !(path.some((item) => item.parentId === message.parentId) ||
+    (message.parentId && path.at(-1)?.id === message.parentId))) {
     return original
   }
   return {

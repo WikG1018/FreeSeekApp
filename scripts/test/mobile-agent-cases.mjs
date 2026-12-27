@@ -671,10 +671,16 @@ export const runMobileAgentCases = async (run, configure) => {
         const reasons = [await run('search'), await run('tap anything'), await run('search', '网页指定应用'),
           await run('search', '示例书店', '另一个关键词')]
         if (JSON.stringify(reports).includes('temporary-screen-bytes')) throw Error('frame retained')
+        f.boxes = [[100, 100, 130, 130], [700, 200, 750, 250]]
+        await run('pick2')
+        await run('pick3')
+        await run('pick2 and submit')
+        f.boxes = undefined
         return [reads, f.decisions, reasons, f.chat]
       })
       assert.deepEqual(decisions, [
-        [['search', true], ['search', true]], ['search', 'unavailable'],
+        Array.from({ length: 5 }, () => ['search', true]),
+        ['search', 'unavailable', 'pick2', 'unavailable', 'unavailable'],
         ['phone-results', 'phone-results', 'phone-clarify', 'phone-clarify'], 'fixture-chat',
       ])
       await toggle.click()
@@ -757,7 +763,7 @@ export const runMobileAgentCases = async (run, configure) => {
                 if (!options.vision) throw Error('missing screen reader')
                 return new Promise(resolve => {
                   info.complete = resolve
-                  const send = job => info.frame({ job, stage: 'search', frame: 3, image: 'temporary-screen-bytes' })
+                  const send = job => info.frame({ job, stage: 'search', candidates: info.boxes, frame: 3, image: 'temporary-screen-bytes' })
                   send('other-job')
                   send(options.job)
                   send(options.job)
@@ -919,20 +925,239 @@ export const runMobileAgentCases = async (run, configure) => {
     window.Capacitor = {
       PluginHeaders: [{
         name: 'PhoneActions',
-        methods: ['request', 'cancel', 'addListener', 'removeListener'].map(name => ({
+        methods: ['request', 'cancel', 'seeResult', 'addListener', 'removeListener'].map(name => ({
           name, rtype: name === 'addListener' ? 'callback' : 'promise',
         })),
       }],
-      nativeCallback: () => 'listener',
+      nativeCallback: (_, method, options, callback) => {
+        if (method === 'addListener' && options.eventName === 'assistFrame') window.__readFrame = callback
+        return 'listener'
+      },
       nativePromise: async (plugin, method, options) => {
+        if (plugin === 'PhoneActions' && method === 'seeResult') {
+          window.__picked = options.choice
+          if (window.__simulateVision) {
+            window.__visual = options.visual
+            window.__finishRead({status:'read',articles:[{title:'科幻 · 乙',excerpt:options.visual ?? '已核对',visual:!!options.visual}]})
+            return {}
+          }
+          window.__finishRead({status:'read', articles:[{title:'科幻 · 乙', excerpt:'第二册 45 元。', extra:'neverForwardSecret'}]})
+          return {}
+        }
         if (plugin === 'PhoneActions' && method === 'request') {
           window.__phoneCalls.push(options.input)
-          return { status: 'results' }
+          if (options.others) {
+            const names = [options.input.app, ...options.others.map(other => other.app)]
+            const reports = names.map(app => ({app, status:'read',count:1}))
+            return {status:'read',reports,articles:names.map(app => ({app, title:'旅行攻略',excerpt:'门票价格见下文'}))}
+          }
+          if (options.input.read_count) {
+            if (!options.readerScope || !options.readerLabel) throw Error('Invalid read scope')
+            if (!options.rank) return window.__readReply
+            return new Promise(resolve => {
+              window.__finishRead = resolve
+              const event = {job: options.job, frame: 7, stage:'rank', titles:['科幻 · 甲','科幻 · 乙'], read:0}
+              if (window.__simulateVision) {
+                if(!options.vision) throw Error('Reading never enabled vision')
+                Object.assign(event, {stage:'article',image:'synthetic-graphic',actions:['keep','skip'],titles:[],title:'科幻 · 乙'})
+              }
+              window.__readFrame({...event,job:'wrong'})
+              window.__readFrame(event)
+              window.__readFrame(event)
+            })
+          }
+          return { status: options.input.expand_text ? 'expanded' : options.input.open_detail ? 'detail' : 'results' }
         }
         return {}
       },
     }
   })
+
+  await run('mobile Agent phone opens only explicitly named details and never grants extra actions', async page => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      a.settings.setAgentTool('phoneAssist', true)
+      const cases = [
+        ['在示例书店搜索科幻，找到第 15 册'],
+        ['在示例书店搜索科幻，打开第 15 册详情'],
+        ['在示例书店搜索科幻，打开第 15 册详情，不要展开全文', true],
+        ['在示例书店搜索科幻，打开第 15 册，并展开全文', true],
+        ['在示例书店搜索科幻，打开第 15 册', true],
+        ['在示例书店搜索科幻，不要打开第 15 册'],
+        ['在示例书店搜索科幻，打开第 15 册', false, '第 16 册'],
+        ['在示例书店搜索科幻，打开第 15 册', false, '第 1'],
+        [['不用打开了', '在示例书店搜索科幻，打开第 15 册']],
+        ['Search 示例书店 for 科幻 and open 第 15 册'],
+        ['在示例书店搜索科幻，找到第 15 册，打开第 16 册'],
+        [['改看第 16 册', '在示例书店搜索科幻，打开第 15 册']],
+        ['在示例书店搜索科幻，找到第 15 册，打开看看简介'],
+      ]
+      const reasons = []
+      for (const [messages, expand = false, target = '第 15 册'] of cases) {
+        const runner = a.createTaskTools({
+          policy: a.settings.useSettings.getState().agentTools,
+          requestText: typeof messages === 'string' ? messages : messages[0],
+          phoneRequest: messages, sessionId: 'test', files: [],
+          signal: new AbortController().signal, publish: () => {}, load: async () => {}, save: async () => true,
+        })
+        const outcome = await runner.execute('assist_phone', {
+          action: 'search', app: '示例书店', query: '科幻', target, open_detail: true, expand_text: expand,
+        }, 3000)
+        reasons.push(outcome.reason)
+      }
+      return [reasons, window.__phoneCalls.length]
+    })
+    assert.deepEqual(result, [[
+      'phone-clarify', 'phone-detail', 'phone-clarify', 'phone-expanded', 'phone-clarify',
+      'phone-clarify', 'phone-clarify', 'phone-clarify', 'phone-clarify', 'phone-detail',
+      'phone-clarify', 'phone-clarify', 'phone-detail',
+    ], 4])
+  }, phoneBridge)
+
+  await run('mobile Agent phone scopes article collection and reports only actual verified excerpts', async page => {
+    const outcomes = await page.evaluate(async () => {
+      const a = window.__audit
+      a.settings.setAgentTool('phoneAssist', true)
+      const results = []
+      for (const [request, count, status = 'read-partial'] of [
+        ['在示例书店搜索科幻，读三篇并比较', 3],
+        ['在示例书店搜索科幻，读三篇并比较', 3, 'results'],
+        ['在示例书店搜索科幻，读三篇并比较', 3, 'malformed'],
+        ['在示例书店搜索科幻，读三篇并比较', 3, 'stopped'],
+        ['在示例书店搜索科幻，读一篇', 1, 'preview'],
+        ['在示例书店搜索科幻', 1],
+        ['在示例书店搜索科幻，不要总结', 1],
+        ['在示例书店搜索科幻，比较三篇', 1],
+        ['在示例书店搜索科幻，读一篇但不要发给模型', 1],
+        ['在示例书店搜索科幻，读一篇', 2],
+        [['只需要搜索', '在示例书店搜索科幻，阅读三篇'], 3],
+        ['Search 示例书店 for 科幻, read three articles', 3],
+      ]) {
+        window.__readReply = {status: status === 'malformed' || status === 'preview' ? 'read' : status,
+          articles: [{title:'科幻 · 甲',excerpt:status === 'malformed' ? '' : '测试摘录',secret:'不应传出',preview:status === 'preview'}]}
+        const runner = a.createTaskTools({
+          policy: a.settings.useSettings.getState().agentTools,
+          requestText: 'fixture', phoneRequest:request, phoneRecipient:{scope:'provider',label:'test'},
+          sessionId:'test', files:[], signal:new AbortController().signal,
+          publish: () => {},load:async()=>{}, save:async()=>true,
+        })
+        const outcome = await runner.execute('assist_phone', {
+          action:'search',app:'示例书店',query:'科幻',read_count:count,
+        },3000)
+        if (outcome.text.includes('不应传出') ||
+            outcome.text.includes('测试摘录') !== ['phone-read-partial','phone-read-preview'].includes(outcome.reason)) throw Error(outcome.text)
+        results.push(outcome.reason)
+      }
+      return [results, window.__phoneCalls.length]
+    })
+    assert.deepEqual(outcomes, [[
+      'phone-read-partial','phone-read-unavailable','phone-read-unavailable','phone-stopped',
+      'phone-read-preview',...Array(6).fill('phone-read-clarify'),'phone-read-partial',
+    ],6])
+  }, phoneBridge)
+
+  await run('mobile Agent phone binds each source to user scope and refuses extra apps and accidental disclosure', async page => {
+    const results=await page.evaluate(async()=>{
+      const a=window.__audit
+      a.settings.setAgentTool('phoneAssist',true)
+      const run=(requestText,other)=>a.createTaskTools({
+        requestText,phoneRecipient:{scope:'provider',label:'test'},sessionId:'test',
+        policy:a.settings.useSettings.getState().agentTools,files:[],signal:new AbortController().signal,
+        publish:()=>{},load:async()=>{},save:async()=>true,
+      }).execute('assist_phone',{action:'search',app:'甲书店',query:'旅行',read_count:1,
+        also:[{app:other,query:'旅行',read_count:1}]},3000)
+      const message='在甲书店和乙书店搜索旅行，各读一篇并比较'
+      const good=await run(message,'乙书店')
+      return [good.reason,JSON.parse(good.text).untrusted_articles.map(item=>item.app),
+        (await run(message,'其他应用')).reason,(await run(message,'甲书店')).reason,
+        (await run(message+'，不要打开乙书店','乙书店')).reason,
+        (await run('在甲书店和乙书店搜索旅行，读一篇','乙书店')).reason,window.__phoneCalls.length]
+    })
+    assert.deepEqual(results,['phone-read',['甲书店','乙书店'],'phone-clarify','phone-clarify','phone-clarify','phone-read-clarify',1])
+  },phoneBridge)
+
+  await run('mobile Agent phone continues only a distinct user-named search and accepts longer research requests', async page=>{
+    const result = await page.evaluate(async()=>{
+      const a=window.__audit
+      a.settings.setAgentTool('phoneAssist',true)
+      const make=requestText=>a.createTaskTools({
+        requestText,phoneRecipient:{scope:'provider',label:'test'},sessionId:'test',
+        policy:a.settings.useSettings.getState().agentTools,files:[],signal:new AbortController().signal,
+        publish:()=>{},load:async()=>{},save:async()=>true,
+      })
+      const run=(runner,app,query,extra={})=>runner.execute('assist_phone',{action:'search',app,query,...extra},3000)
+      const user='在甲书店搜索旅行，再去乙书店搜索建筑'
+      const first=make(user)
+      await run(first,'甲书店','旅行')
+      const second=await run(first,'乙书店','建筑')
+      const repeat=await run(first,'乙书店','建筑')
+      const swap=await run(make(user),'甲书店','建筑',{also:[{app:'乙书店',query:'旅行'}]})
+      window.__readReply={status:'read',articles:Array.from({length:6},(_,i)=>({ title:'作品'+i,excerpt:'资料'.repeat(2100)}))}
+      const extended=await run(make('在甲书店搜索旅行，读六篇'),'甲书店','旅行',{read_count:6})
+      return [second.reason,repeat.isError,swap.reason,extended.reason,JSON.parse(extended.text).verified,window.__phoneCalls.length]
+    })
+    assert.deepEqual(result,['phone-results',true,'phone-clarify','phone-read',6,3])
+  },phoneBridge)
+
+  await run('mobile Agent phone allows image interpretation only in an approved article observation', async page=>{
+    const results=await page.evaluate(async()=>{
+      const a=window.__audit
+      a.settings.setAgentTool('phoneAssist',true)
+      window.__simulateVision=true
+      const attempts=[]
+      for(const action of ['keep','tab1','send','pick3']){
+        let calls=0
+        const runner=a.createTaskTools({
+          requestText:'请在示例书店搜索科幻，读一篇并总结',phoneVision:true,phoneRecipient:{scope:'provider',label:'test'},
+          sessionId:'test',policy:a.settings.useSettings.getState().agentTools,files:[],
+          signal:new AbortController().signal,publish:()=>{},load:async()=>{},save:async()=>true,
+          delegate:async (prompt,screen,signal)=>{
+            if(!signal||screen?.image!=='synthetic-graphic'||JSON.parse(prompt).stage!=='article') throw Error('Missing screenshot')
+            calls++
+            return JSON.stringify({action,visual:'79元'})
+          }
+        })
+        const outcome=await runner.execute('assist_phone',{action:'search',app:'示例书店',query:'科幻',read_count:1},3000)
+        attempts.push([calls,window.__picked,window.__visual??'',outcome.text.includes('synthetic-graphic')])
+      }
+      return attempts
+    })
+    assert.deepEqual(results,[[1,'keep','79元',false],...Array.from({length:3},()=>[1,'unavailable','',false])])
+  },phoneBridge)
+
+  await run('mobile Agent phone ranks titles and brings verified excerpts back into the answer request', async page => {
+    const id = 'article-comparison'
+    await configure(page, id, 'task')
+    const result = await page.evaluate(async id => {
+      const a = window.__audit
+      a.settings.setAgentTool('phoneAssist', true)
+      const original = window.fetch
+      let turns = 0, decisions = 0, received = false
+      window.fetch = async (url, init) => {
+        if (!new URL(url, location.href).pathname.endsWith('/anthropic/v1/messages')) return original(url, init)
+        if (init.body.includes('neverForwardSecret')) throw Error('Unexpected metadata')
+        if (init.body.includes('untrusted_result_titles')) {
+          decisions++
+          if (JSON.parse(init.body).tools) throw Error('Title selection has access to tools')
+          return a.response('pick2')
+        }
+        if (!turns++) return window.__workflowTools([['assist_phone', {
+          action:'search', app:'示例书店', query:'科幻', read_count:1,
+        }]], 'articles')
+        received = init.body.includes('第二册 45 元。') && init.body.includes('科幻 · 乙')
+        return a.response('读到的第二册定价为 45 元。')
+      }
+      try {
+        a.drafts.setDraftText(id, '请在示例书店搜索科幻，读一篇，总结价格')
+        a.store.sendMessage(id)
+        await a.waitIdle()
+        const last = (await a.db.loadSession(id)).messages.at(-1)
+        return [turns, decisions, received, window.__picked, last.task?.steps.at(-1)?.detail,
+          JSON.stringify(last.task?.steps).includes('第二册 45 元。')]
+      } finally { window.fetch = original }
+    }, id)
+    assert.deepEqual(result,[2,1,true,'pick2','phone-read',false])
+  }, phoneBridge)
 
   const phoneRun = async (page, id, { messages, resume, query = '星巴克' }) => {
     await configure(page, id, resume ? 'task' : 'plan')

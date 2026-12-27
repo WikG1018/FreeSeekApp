@@ -73,6 +73,20 @@ test('a failed save defaults to staying open and escape never approves exit', as
   assert.equal(window.isDestroyed(), true)
 })
 
+test('unsent drafts get a specific warning and are not closed by default', async () => {
+  for (const [result, message] of [['draft-attachments', '未发送的附件'], ['draft-unsaved', '草稿文字']]) {
+    const { window, requests, reply, warnings } = fixture()
+    window.close()
+    reply(requests[0].id, result)
+    await turn()
+    assert.ok(warnings[0].message.includes(message))
+    assert.equal(window.isDestroyed(), false)
+    window.close()
+    reply(requests[1].id, true)
+    assert.equal(window.isDestroyed(), true)
+  }
+})
+
 test('a silent renderer cannot auto-close the window after timeout', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { window, requests, warnings, reply } = fixture()

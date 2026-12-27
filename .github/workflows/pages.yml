@@ -72,7 +72,11 @@ jobs:
           (cd "$output" && sha256sum -c SHA256SUMS)
           cp runtime/android/agent-runtime-release.json "$output/"
           cp runtime/android/distribution-index.html "$output/index.html"
-          git archive HEAD LICENSE android/runtime runtime | tar -x -C runtime-sources/freeseek
+          # Keep the source download paired with the published v1 APK as the main branch evolves.
+          runtime_source=04a7d7ddf4b373e9be5e55e3ba5fa8fadc348397
+          git fetch --no-tags --depth=1 origin "$runtime_source"
+          git archive "$runtime_source" LICENSE android/runtime runtime | tar -x -C runtime-sources/freeseek
+          cmp runtime-sources/freeseek/runtime/android/agent-runtime-release.json "$output/agent-runtime-release.json"
           python3 runtime/android/collect_distribution_sources.py runtime-sources
           tar -czf "$output/runtime-v1-sources.tar.gz" -C runtime-sources .
           (cd "$output" && sha256sum runtime-v1-sources.tar.gz >> SHA256SUMS)

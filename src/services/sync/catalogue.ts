@@ -1,6 +1,6 @@
 import { openDB, type DBSchema } from 'idb'
 import { archiveFingerprint, exportOne, importOne, inventory } from './archive.js'
-import { check, fail, hash, hexId, isObject, randomId, requireSync } from './common.js'
+import { check, deferredConversation, fail, hash, hexId, isObject, randomId, requireSync } from './common.js'
 import type { SyncOptions, SyncReport } from './types.js'
 
 type Clock = Record<string, number>
@@ -11,6 +11,49 @@ type Source<T> = { version: Version; ref: T }
 interface Catalogue extends DBSchema {
   settings: { key: string; value: string }
   sessions: { key: string; value: RecordState }
+}
+
+const conflictId = async (id: string, token: string) =>
+  (await hash('FreeSeek/copy/' + id + '/' + token)).slice(0, 32)
+
+// Old conflict copies have no embedded origin. Only a matching ledger token
+// can prove that the deterministic copy ID came from this conversation.
+export const priorUsageOrigins = async (
+  sessions: readonly { id: string; createdAt: number; usageOriginId?: string }[],
+  signal?: AbortSignal
+) => {
+  const result = new Map<string, string>()
+  const candidates = sessions.filter(s => !s.usageOriginId && hexId(s.id))
+  if (!candidates.length || !indexedDB.databases ||
+    !(await indexedDB.databases()).some(db => db.name === 'freeseek-device-sync')) { return result }
+  const byTime = new Map<number, typeof sessions[number][]>()
+  for (const session of sessions) {
+    const group = byTime.get(session.createdAt) ?? []
+    group.push(session)
+    byTime.set(session.createdAt, group)
+  }
+  const db = await openDB<Catalogue>('freeseek-device-sync', undefined, {
+    upgrade(_db, _old, _next, tx) { tx.abort() },
+  })
+  try {
+    for (const copy of candidates) {
+      signal?.throwIfAborted()
+      const group = byTime.get(copy.createdAt)
+      // Avoid a quadratic scan when an imported batch shares a timestamp.
+      if (!group || group.length < 2 || group.length > 64) { continue }
+      const row = await db.get('sessions', copy.id)
+      if (row?.version.id !== copy.id || !hexId(row.version.token)) { continue }
+      for (const source of group) {
+        if (source.id !== copy.id && await conflictId(source.id, row.version.token) === copy.id) {
+          result.set(copy.id, source.usageOriginId ?? source.id)
+          break
+        }
+      }
+    }
+  } finally {
+    db.close()
+  }
+  return result
 }
 
 const bound = 50_000
@@ -59,6 +102,11 @@ export const openCatalogue = async ({ signal, onProgress, automatic }: SyncOptio
     },
   }).catch(() => fail('SYNC_STORAGE'))
   const state = new Map<string, RecordState>()
+  const postponed = new Set<string>()
+  const defer = (id: string) => {
+    if (!postponed.has(id)) { report.skipped++ }
+    postponed.add(id)
+  }
   const known = new Set<string>()
   let site: string
   try {
@@ -143,12 +191,14 @@ export const openCatalogue = async ({ signal, onProgress, automatic }: SyncOptio
     jobs.sort((a, b) => Number(state.has(a.id)) - Number(state.has(b.id)))
     const total = jobs.length
     let completed = 0
-    let missingNew = false
+    const missingTokens = new Set<string>()
     for (const { id, heads } of jobs) {
       check(signal)
       const local = state.get(id)
-      if (local && missingNew) {
-        report.skipped++
+      const missingCopy = local && postponed.size > 0 && (missingTokens.has(local.version.token) ||
+        postponed.has(await conflictId(id, local.version.token)))
+      if (postponed.has(id) || missingCopy) {
+        defer(id)
         continue
       }
       // Hold at most this conversation's competing versions. A LAN peer offers each once.
@@ -179,7 +229,7 @@ export const openCatalogue = async ({ signal, onProgress, automatic }: SyncOptio
             if (other.ref === null && value === fingerprint) { keep = true }
             if (seen.has(value)) { continue }
             seen.add(value)
-            const copyId = (await hash('FreeSeek/copy/' + id + '/' + other.version.token)).slice(0, 32)
+            const copyId = await conflictId(id, other.version.token)
             const copy = { ...other.version, id: copyId }
             const old = state.get(copyId)
             check(signal)
@@ -210,11 +260,13 @@ export const openCatalogue = async ({ signal, onProgress, automatic }: SyncOptio
           report.received++
         }
       } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'SYNC_INCOMPLETE') { throw error }
-        // If an incoming addition might have been the only copy of local edits,
-        // defer replacements until the source can supply its originals.
-        if (!local) { missingNew = true }
-        report.skipped++
+        if (!deferredConversation(error)) { throw error }
+        // A new conflict copy shares its token with the replaced original.
+        // Keep that original in place while unrelated chats continue.
+        if (!local) {
+          for (const head of heads) { missingTokens.add(head.version.token) }
+        }
+        defer(id)
       }
       completed++
     }
@@ -223,7 +275,8 @@ export const openCatalogue = async ({ signal, onProgress, automatic }: SyncOptio
     site,
     read,
     merge,
-    list: () => [...state.values()].map(row => row.version),
+    defer,
+    list: () => [...state.values()].map(row => row.version).filter(version => !postponed.has(version.id)),
     close: () => db.close(),
   }
 }

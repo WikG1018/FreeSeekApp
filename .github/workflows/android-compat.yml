@@ -6,6 +6,9 @@ on:
     paths:
       - 'android/app/src/**'
       - 'android/app/build.gradle'
+      - 'android/linkFixture/**'
+      - 'android/settings.gradle'
+      - 'android/runtime/src/main/**'
       - 'android/variables.gradle'
       - '.github/workflows/android-compat.yml'
 permissions:
@@ -28,7 +31,12 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: pnpm install --frozen-lockfile && pnpm build && pnpm test:compat && pnpm exec cap sync android
-      - run: cd android && chmod +x gradlew && ./gradlew assembleDebug assembleDebugAndroidTest --console=plain
+      - run: cd android && chmod +x gradlew && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :linkFixture:assembleDebug --console=plain
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-link-fixture
+          path: android/linkFixture/build/outputs/apk/debug/linkFixture-debug.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: compatibility-apks
@@ -60,6 +68,11 @@ jobs:
         with:
           name: compatibility-apks
           path: apks
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: matrix.api == 37
+        with:
+          name: runtime-link-fixture
+          path: companion
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
         with:
           distribution: temurin
@@ -116,6 +129,54 @@ jobs:
               grep -Eq '^OK \(1 test\)' "vault-$mode.log"
             done
           fi
+          # Enforce actual completion, since AndroidJUnitRunner also reports OK on an assumption skip.
+          if [ "${{ matrix.api }}" -eq 37 ]; then
+            set -euo pipefail
+            test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            adb install -r companion/linkFixture-debug.apk
+            require_result() {
+              local log="$1"
+              local pass fail skip
+              pass=$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0' "$log" || true)
+              fail=$(grep -Ec '^INSTRUMENTATION_STATUS_CODE: -(1|2)' "$log" || true)
+              skip=$(grep -Ec '^INSTRUMENTATION_STATUS_CODE: -(3|4)' "$log" || true)
+              echo "$log passed=$pass failed=$fail skipped=$skip" | tee -a "$GITHUB_STEP_SUMMARY"
+              test "$pass" -eq 1 && test "$fail" -eq 0 && test "$skip" -eq 0 &&
+                grep -q '^OK (1 test)' "$log" || { cat "$log"; exit 1; }
+            }
+            adb shell am instrument --user 0 -w -r -e companion installed \
+              -e class 'app.freeseek.chat.RuntimeLinkTest#delayedColdStartRecoversAndReusesTheSameClient' \
+              "$runner" > check-link.log
+            require_result check-link.log
+            adb shell pm grant app.freeseek.chat android.permission.POST_NOTIFICATIONS
+            for prompt in true false; do
+              log="check-phone-$prompt.log"
+              adb shell am instrument --user 0 -w -r -e phoneJourney synthetic -e osPrompt "$prompt" \
+                -e class 'app.freeseek.chat.PhoneJourneyTest#pauseResumeAndCancelFromNotice' \
+                "$runner" > "$log" &
+              pid=$!
+              # Starting instrumentation stops the package. Enable the test service after that restart.
+              for i in $(seq 1 100); do
+                grep -q 'INSTRUMENTATION_STATUS_CODE: 1' "$log" && break
+                sleep .2
+              done
+              adb shell settings put secure enabled_accessibility_services app.freeseek.chat/.PhoneAssistService
+              adb shell settings put secure accessibility_enabled 1
+              if [ "$prompt" = true ]; then
+                for i in $(seq 1 150); do
+                  if grep -q 'fixtureStep=waiting-for-user-dismissal' "$log"; then
+                    adb shell input keyevent KEYCODE_BACK
+                    break
+                  fi
+                  sleep .2
+                done
+              fi
+              wait "$pid"
+              adb shell settings delete secure enabled_accessibility_services
+              adb shell settings put secure accessibility_enabled 0
+              require_result "$log"
+            done
+          fi
           # AndroidCompatibilityTest checks the same data through the native diagnostics bridge.
           adb shell dumpsys webviewupdate > webview.txt 2>&1 || true
           adb shell getconf PAGESIZE > page-size.txt 2>&1 || true
@@ -131,3 +192,4 @@ jobs:
             crash.log
             sdk-install.log
             vault-*.log
+            check-*.log

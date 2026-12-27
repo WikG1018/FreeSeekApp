@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { openBrowserPreview, readerDocument } from '../../services/tasks/browser.js'
 import type { BrowserPage } from '../../services/tasks/browserDocument.js'
-import { openExternal } from '../../utils/openExternal.js'
+import { openWebsite } from '../base/openWebsite.js'
 import { saveBackup } from '../../services/saveBackup.js'
 import { captureReader, workspaceDeviceFiles } from '../../services/tasks/workspacePlatform.js'
 import { Button } from '../base/Button.js'
@@ -164,7 +164,7 @@ export const TaskBrowserViewer = ({ source, close }: { source: string; close: ()
               {t('browserCapture')}
             </Button>
           )}
-          <Button variant="outlined" onClick={() => void openExternal(page?.url ?? address)}>
+          <Button variant="outlined" onClick={() => void openWebsite(page?.url ?? address)}>
             {t('taskBrowserOriginal')}
           </Button>
           <Button onClick={() => closeTopModal()}>{t('taskBrowserDone')}</Button>

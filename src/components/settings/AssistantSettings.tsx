@@ -1,3 +1,6 @@
+import { getVisibleMessages } from '../../services/chat/branches.js'
+import type { Session } from '../../services/chat/types.js'
+import { loadSession } from '../../services/chat/db.js'
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import { API_ORIGIN } from '../../services/api/client.js'
 import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
@@ -5,8 +8,12 @@ import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { modelInputLabel } from '../../i18n/modelInputs.js'
 import {
   AGENT_PROMPT_LIMIT,
+  containsCredential,
+  resolveMemoryConflict,
+  clearSensitiveMemories,
   exportAssistantLibrary,
   importAssistantBackup,
+  memoryReplacementConflict,
   readAssistantBackup,
   refreshAssistantLibrary,
   removeAgent,
@@ -21,7 +28,6 @@ import {
   type MemoryGrant,
   type MemoryNote,
 } from '../../services/assistants/library.js'
-import { migrateAutomaticSuggestions } from '../../services/assistants/automatic.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { localizePersona, usePersonas } from '../../services/personas.js'
 import {
@@ -68,7 +74,7 @@ export const AssistantLibraryStatus = () => {
 export const AssistantSettingsPage = ({ open }: { open: (page: SettingsPageId) => void }) => {
   const t = useTranslate()
   const askMode = useSettings((state) => state.askChatMode)
-  const { data, ready } = useAssistantLibrary()
+  const { data, ready, failed } = useAssistantLibrary()
   const toolCount = useSettings((state) => Object.values(state.agentTools).filter(Boolean).length)
   const [saving, setSaving] = useState(false)
   const [memoryError, setMemoryError] = useState<TranslationKey>()
@@ -90,15 +96,15 @@ export const AssistantSettingsPage = ({ open }: { open: (page: SettingsPageId) =
             setMemoryError(undefined)
             setSaving(true)
             void setAutomaticMemory(enabled)
-              .then(() => {
-                if (enabled) {
-                  void migrateAutomaticSuggestions().catch(reportMemoryError)
-                }
-              })
               .catch(reportMemoryError)
               .finally(() => setSaving(false))
           }}
         />
+        {failed && (
+          <p className={styles.settingError} role="alert">
+            {t('memoryMissing')}
+          </p>
+        )}
         {legacyMemory && <p className={styles.settingNote}>{t('assistantMemoryUpgrade')}</p>}
         {memoryError && (
           <p className={styles.settingError} role="alert">
@@ -113,6 +119,26 @@ export const AssistantSettingsPage = ({ open }: { open: (page: SettingsPageId) =
         />
         <Row
           label={t('assistantPendingMemories')}
+          description={
+            data.enabled && data.automatic && data.result
+              ? t(
+                  (
+                    {
+                      waiting: 'memoryStateWaiting',
+                      running:
+                        Date.now() - (data.maintenance.lastAt ?? 0) > 25000
+                          ? 'memoryStateFailed'
+                          : 'memoryStateRunning',
+                      saved: 'memoryStateSaved',
+                      empty: 'memoryStateEmpty',
+                      failed: 'memoryStateFailed',
+                      invalid: 'memoryStateInvalid',
+                      cancelled: 'memoryStateCancelled',
+                    } as const
+                  )[data.result]
+                )
+              : undefined
+          }
           target="memorySuggestions"
           onClick={() => open('memorySuggestions')}
         />
@@ -264,7 +290,11 @@ export const MemoryDetailsPage = () => {
                 change={(enabled) => void changeProvider(id, enabled)}
               />
             ))}
-            {error && <p className={styles.settingError} role="alert">{t(error)}</p>}
+            {error && (
+              <p className={styles.settingError} role="alert">
+                {t(error)}
+              </p>
+            )}
           </SettingsDisclosure>
         )}
         {data.enabled && !usesAutomaticMemory(data) && data.grants.length > 0 && (
@@ -274,6 +304,11 @@ export const MemoryDetailsPage = () => {
       <Section>
         <Row
           label={t('assistantMaintenanceTitle')}
+          detail={
+            data.maintenance.unreported
+              ? t('memoryUnknownUsage', { count: data.maintenance.unreported })
+              : undefined
+          }
           description={t('assistantMaintenanceUsage', {
             requests: data.maintenance.requests,
             input: data.maintenance.input,
@@ -291,6 +326,8 @@ const LibraryBackup = () => {
   const t = useTranslate()
   const picker = useRef<HTMLInputElement>(null)
   const [backup, setBackup] = useState<Backup>()
+  const localMemories = useAssistantLibrary((state) => state.data.memories)
+  const conflict = backup && memoryReplacementConflict(localMemories, backup)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<TranslationKey>()
   const handle = async (operation: () => Promise<unknown>) => {
@@ -364,7 +401,11 @@ const LibraryBackup = () => {
               <Button variant="outlined" disabled={busy} onClick={closeTopModal}>
                 {t('cancel')}
               </Button>
-              <Button variant="outlined" disabled={busy} onClick={() => importAll(true)}>
+              <Button
+                variant="outlined"
+                disabled={busy || conflict}
+                onClick={() => importAll(true)}
+              >
                 {t('assistantReplaceMatches')}
               </Button>
               <Button disabled={busy} onClick={() => importAll(false)}>
@@ -377,6 +418,14 @@ const LibraryBackup = () => {
             {t('assistantMemoryCount', { count: backup.memories.length })} ·{' '}
             {t('assistantAgentCount', { count: backup.agents.length })}
           </p>
+          {!!backup.skipped && (
+            <p className={styles.hint}>{t('memorySkipped', { count: backup.skipped })}</p>
+          )}
+          {conflict && (
+            <p className={styles.error} role="alert">
+              {t('assistantReplaceConflict')}
+            </p>
+          )}
           <ul className={styles.noteList}>
             {backup.agents.map((agent) => (
               <li key={'agent-' + agent.id}>{agent.name}</li>
@@ -396,12 +445,129 @@ const LibraryBackup = () => {
   )
 }
 
+function HistoryMemoryPicker() {
+  const t = useTranslate()
+  const sessions = useChatStore((s) => s.sessions)
+  const agents = useAssistantLibrary((s) => s.data.agents)
+  const [id, setId] = useState('')
+  const [session, setSession] = useState<Session>()
+  const [query, setQuery] = useState('')
+  const [failed, setFailed] = useState(false)
+  const [limit, setLimit] = useState(12)
+  const current = useRef('')
+  const needle = useDeferredValue(query.trim().toLowerCase())
+  const available =
+    session &&
+    !session.memoryPaused &&
+    (!session.agent || agents.some((a) => a.id === session.agent?.id && a.memory !== 'off'))
+  const matches = useMemo(() => {
+    if (!session || !available) {
+      return []
+    }
+    const list = getVisibleMessages(session)
+    const results = []
+    for (let i = list.length - 1; i >= 0 && results.length <= limit; i--) {
+      const msg = list[i]
+      if (
+        msg.role === 'user' &&
+        msg.content.trim() &&
+        (!needle || msg.content.toLowerCase().includes(needle)) &&
+        !containsCredential(msg.content)
+      ) {
+        results.push(msg)
+      }
+    }
+    return results
+  }, [available, session, needle, limit])
+  const choose = async (next: string) => {
+    current.current = next
+    setId(next)
+    setSession(undefined)
+    setFailed(false)
+    setQuery('')
+    setLimit(12)
+    try {
+      const saved = await loadSession(next)
+      if (current.current === next) {
+        setSession(saved)
+        setFailed(!saved)
+      }
+    } catch {
+      if (current.current === next) {
+        setFailed(true)
+      }
+    }
+  }
+  return (
+    <SettingsDisclosure title={t('memoryFromHistory')}>
+      <p className={styles.hint}>{t('memoryFromHint')}</p>
+      <Select
+        value={id}
+        ariaLabel={t('memoryHistoryPick')}
+        placeholder={t('memoryHistoryPick')}
+        settingRow="value"
+        options={sessions.map((s) => ({ value: s.id, label: s.title || t('untitledChat') }))}
+        onChange={(next) => void choose(next)}
+      />
+      {failed && (
+        <p role="alert" className={styles.error}>
+          {t('assistantMemorySourceUnavailable')}
+        </p>
+      )}
+      {available && (
+        <label className={styles.memorySearch}>
+          <IconSearchOutline16 />
+          <input
+            type="search"
+            aria-label={t('memoryHistoryFind')}
+            placeholder={t('memoryHistoryFind')}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setLimit(12)
+            }}
+          />
+        </label>
+      )}
+      {session && matches.length === 0 && <p className={styles.hint}>{t('memoryNoHistory')}</p>}
+      {session && matches.length > 0 && (
+        <Section title={t('memoryRecentChoice')}>
+          {matches.slice(0, limit).map((m) => (
+            <Row
+              key={m.id}
+              label={m.content.slice(0, 88) + (m.content.length > 88 ? '…' : '')}
+              onClick={() =>
+                openMemoryEditor({
+                  text: m.content,
+                  agentId: session.agent?.id,
+                  source: { sessionId: session.id, messageId: m.id },
+                })
+              }
+            />
+          ))}
+        </Section>
+      )}
+      {matches.length > limit && (
+        <Button variant="outlined" onClick={() => setLimit(limit + 12)}>
+          {t('assistantMoreMemories')}
+        </Button>
+      )}
+    </SettingsDisclosure>
+  )
+}
+
 export const MemoryListPage = () => {
   const t = useTranslate()
   const { ready, data } = useAssistantLibrary()
   const sessions = useChatStore((state) => state.sessions)
   const [search, setSearch] = useState('')
-  const [scope, setScope] = useState(':all')
+  const [kind, setKind] = useState('all')
+  const [issue, setIssue] = useState<TranslationKey>()
+  const sensitive = useMemo(
+    () => data.memories.filter((n) => containsCredential(n.text)),
+    [data.memories]
+  )
+  const [selectedScope, setScope] = useState(':all')
   const [limit, setLimit] = useState(48)
   const query = useDeferredValue(search).trim().normalize('NFKC').toLowerCase()
   const agentNames = useMemo(
@@ -413,9 +579,21 @@ export const MemoryListPage = () => {
     [sessions, t]
   )
   const formerAgent = data.memories.some(({ agentId }) => agentId && !agentNames.has(agentId))
+  const validScope =
+    selectedScope === ':all' ||
+    selectedScope === '' ||
+    (selectedScope === ':former' ? formerAgent : agentNames.has(selectedScope))
+  const scope = validScope ? selectedScope : ':all'
+  if (ready && !validScope) {
+    setScope(':all')
+    setLimit(48)
+  }
   const visible = useMemo(
     () =>
       data.memories
+        .filter(
+          (n) => !sensitive.includes(n) && (kind === 'all' || (kind === 'auto') === !!n.observedAt)
+        )
         .filter(
           ({ agentId, text }) =>
             (scope === ':all' ||
@@ -425,7 +603,7 @@ export const MemoryListPage = () => {
             (!query || text.normalize('NFKC').toLowerCase().includes(query))
         )
         .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt),
-    [data.memories, scope, agentNames, query]
+    [data.memories, scope, agentNames, query, kind, sensitive]
   )
   if (!ready) {
     return <AssistantLibraryStatus />
@@ -450,9 +628,11 @@ export const MemoryListPage = () => {
         </span>
         <span className={styles.recordMeta}>
           <span>
-            {note.agentId
-              ? (agentNames.get(note.agentId) ?? t('assistantFormerAgentMemories'))
-              : t('assistantGlobal')}
+            {note.contextId
+              ? t('memoryContext')
+              : note.agentId
+                ? (agentNames.get(note.agentId) ?? t('assistantFormerAgentMemories'))
+                : t('assistantGlobal')}
           </span>
           {sourceTitle && (
             <span className={styles.recordSource}>
@@ -495,6 +675,7 @@ export const MemoryListPage = () => {
           <span>{t('assistantAddMemory')}</span>
         </Button>
       </div>
+      {sessions.length > 0 && <HistoryMemoryPicker />}
       {data.memories.length > 0 && (data.agents.length > 0 || formerAgent) && (
         <Select
           settingRow="value"
@@ -513,6 +694,55 @@ export const MemoryListPage = () => {
             setLimit(48)
           }}
         />
+      )}
+      {data.memories.length > 0 && (
+        <Select
+          settingRow="value"
+          ariaLabel={t('memoryType')}
+          value={kind}
+          onChange={(value) => {
+            setKind(value)
+            setLimit(48)
+          }}
+          options={[
+            { value: 'all', label: t('memoryAll') },
+            { value: 'auto', label: t('memoryAuto') },
+            { value: 'manual', label: t('memoryManual') },
+          ]}
+        />
+      )}
+      {sensitive.length > 0 && (
+        <Section>
+          <Row
+            label={t('memoryClear')}
+            danger
+            description={t('memoryBlocked', { count: sensitive.length })}
+            onClick={() =>
+              void clearSensitiveMemories().catch((error) => setIssue(assistantErrorKey(error)))
+            }
+          />
+        </Section>
+      )}
+      {data.conflicts.map((remote) => {
+        const local = data.memories.find((n) => n.id === remote.id)
+        if (!local || containsCredential(remote.text) || containsCredential(local.text)) {
+          return null
+        }
+        const resolve = (other: boolean) =>
+          void resolveMemoryConflict(local, remote, other).catch((error) =>
+            setIssue(assistantErrorKey(error))
+          )
+        return (
+          <Section title={t('memoryConflict')} key={remote.revision}>
+            <Row label={t('memoryLocal')} description={local.text} onClick={() => resolve(false)} />
+            <Row label={t('memoryOther')} description={remote.text} onClick={() => resolve(true)} />
+          </Section>
+        )
+      })}
+      {issue && (
+        <p role="alert" className={styles.error}>
+          {t(issue)}
+        </p>
       )}
       {visible.length ? (
         <>

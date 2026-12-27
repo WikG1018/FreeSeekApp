@@ -18,6 +18,9 @@ export const watchReplyConnection = () => {
   window.addEventListener('offline', onOffline)
   window.addEventListener('online', onOnline)
   return {
+    get offline() {
+      return !online || navigator.onLine === false
+    },
     waitForRecovery: async (signal: AbortSignal, bodyDisconnected: boolean): Promise<boolean> => {
       if (bodyDisconnected && online && restoredAt === undefined) {
         // The socket can close before the browser reports a change in connectivity.

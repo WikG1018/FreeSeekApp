@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import { useRef } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useSettings } from '../../services/settings.js'
-import { openExternal } from '../../utils/openExternal.js'
+import { openWebsite } from '../base/openWebsite.js'
 import { Button } from '../base/Button.js'
 import { IconRightUpOutline14 } from '../base/icons.js'
 import { closeTopModal, Modal } from '../base/Modal.js'
@@ -82,7 +82,7 @@ export const RoleVoiceIntro = ({ onDone }: { onDone: () => void }) => {
         onClick={(event) => {
           if (Capacitor.isNativePlatform()) {
             event.preventDefault()
-            void openExternal(pricingUrl).catch(() => window.open(pricingUrl, '_blank', 'noopener'))
+            void openWebsite(pricingUrl)
           }
         }}
       >

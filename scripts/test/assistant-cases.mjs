@@ -1,6 +1,399 @@
 import assert from 'node:assert/strict'
 
 export const runAssistantCases = async (run) => {
+  await run('memory import and old peer packets withdraw stale shared notes without exposing private text', async page => {
+    const actual = await page.evaluate(async () => {
+      const l = window.__audit.assistantLibrary
+      await l.setMemoryEnabled(true)
+      await l.setMemorySync(true)
+      const agent = await l.saveAgent({prompt:'准备清单', name:'工作', memory:'private', model:null, search:true, attachments:true})
+      const old = await l.saveMemory({ text:'单独报价', pinned:false })
+      const before = await l.memoryPacket()
+      await l.importAssistantBackup({memories:[{ ...old, text:'仅供内部参考', agentId:agent.id }],agents:[]}, true)
+      await l.receiveMemoryPacket(before)
+      const privateNote = (await l.readAssistantLibrary()).memories[0]
+      const packet = JSON.parse(await l.memoryPacket())
+      const global = await l.saveMemory({text:'允许共享的新内容',pinned:true},privateNote)
+      await l.receiveMemoryPacket(before)
+      const after = JSON.parse(await l.memoryPacket())
+      await l.removeMemory(global)
+      await l.receiveMemoryPacket(JSON.stringify(after))
+      return [packet.deleted.includes(old.id),packet.memories.length,privateNote.text,global.id !== old.id,
+        after.memories.map(n => n.text), (await l.readAssistantLibrary()).memories.length]
+    })
+    assert.deepEqual(actual, [true,0,'仅供内部参考',true,['允许共享的新内容'],0])
+  })
+  await run('memory packet retires shared identity on scope change and converges after duplicate edits', async page => {
+    const result = await page.evaluate(async () => {
+      const l = window.__audit.assistantLibrary
+      await l.setMemoryEnabled(true)
+      await l.setMemorySync(true)
+      const agent = await l.saveAgent({prompt:'准备清单', name:'工作', memory:'private', model:null, search:true, attachments:true})
+      const old = await l.saveMemory({ text:'报价单独发。', pinned:false })
+      const stale = await l.memoryPacket()
+      const moved = await l.saveMemory({ text:old.text, agentId:agent.id, pinned:false }, old)
+      await l.receiveMemoryPacket(stale)
+      const packet = JSON.parse(await l.memoryPacket())
+      const a = await l.saveMemory({ text:'我喜欢游泳。', pinned:false })
+      const b = await l.saveMemory({ text:'我喜欢跑步。', pinned:true })
+      const remote = { ...a, revision:'remote-v2', parents:[a.revision], text:b.text }
+      const raw = JSON.stringify({ ...packet, memories:[remote] })
+      await l.receiveMemoryPacket(raw)
+      await l.receiveMemoryPacket(raw)
+      const current = await l.readAssistantLibrary()
+      const merged = current.memories.find(n => n.text === b.text)
+      const changed = await l.saveMemory({ text:merged.text, pinned:false }, merged)
+      return [packet.memories.length, packet.deleted.includes(old.id), old.id !== moved.id,
+        current.memories.some(n => n.id === moved.id && n.agentId === agent.id),
+        current.memories.length, current.conflicts.length, merged.pinned, changed.pinned]
+    })
+    assert.deepEqual(result, [0,true,true,true,2,0,true,false])
+  })
+  await run('memory archive keeps expanded receipts through a real ZIP round trip', async page=>{
+    const actual=await page.evaluate(async()=>{
+      const a=window.__audit
+      const memoryUse={references:Array.from({length:16},(_,i)=>({id:'item'+i,revision:'r'+i})),tokens:1234}
+      const s=a.fixtures.session({id:'large-memory-use',messages:[
+        a.fixtures.user('ask','问题'),a.fixtures.assistant('reply','回答',{memoryUse})]})
+      await a.seed([s])
+      const {name,blob}=await a.backup.exportHistory()
+      await a.backup.importHistory(new File([blob],name,{type:'application/zip'}),undefined,async()=>new Set([s.id]))
+      const receipt=(await a.db.loadSession(s.id)).messages[1].memoryUse
+      return [receipt.tokens,receipt.references.length,receipt.references.at(-1).revision]
+    })
+    assert.deepEqual(actual,[1234,16,'r15'])
+  })
+
+  await run('memory can retrieve an unfamiliar phrasing without sending neighbouring personal facts',async page=>{
+    await page.evaluate(async()=>{
+      const a=window.__audit
+      await a.assistantLibrary.setAutomaticMemory(true)
+      for(const text of ['服装优先选择纯棉','休假喜欢去海边','我喜欢游泳，尤其是蛙泳','我喜欢收集邮票','汽车我更喜欢手动挡']){
+        await a.assistantLibrary.saveMemory({text,pinned:false})
+      }
+    })
+    await page.waitForFunction(()=>{
+      const a=window.__audit
+      const notes=a.assistantLibrary.useAssistantLibrary.getState().data.memories
+      return a.assistantMemory.selectMemories(notes,'我放假爱去哪儿？',undefined,800).some(n=>n.text.includes('海边'))
+    })
+    const matches=await page.evaluate(()=>{
+      const a=window.__audit
+      const notes=a.assistantLibrary.useAssistantLibrary.getState().data.memories
+      return ['买衣服时我喜欢什么面料？','同事想买衣服','买轿车时我对变速箱有什么要求？'].map(q=>a.assistantMemory.selectMemories(notes,q,undefined,800).map(n=>n.text))
+    })
+    assert.deepEqual(matches,[['服装优先选择纯棉'],[],['汽车我更喜欢手动挡']])
+  })
+  await run('memory distinguishes generic sentence starts and weak associations from the actual subject',async page=>{
+    await page.evaluate(async()=>window.__audit.assistantLibrary.setAutomaticMemory(true))
+    await page.waitForFunction(()=>{
+      const notes=[{id:'home',revision:'rev',text:'我的故乡在昆明',updatedAt:1,pinned:false}]
+      return window.__audit.assistantMemory.selectMemories(notes,'我老家在哪里？',undefined,800).length===1
+    })
+    const matches=await page.evaluate(()=>{
+      const notes=['我一般坐靠窗的位置','我去图书馆习惯坐一楼','我出差只订无烟房','旅行攻略包含素食餐厅']
+        .map((text,i)=>({id:'case'+i,revision:'revision'+i,text,updatedAt:i,pinned:false}))
+      return ['我一般在图书馆几层看书？','出发前我会预留多久去候机？','旅行背包怎么选'].map(
+        q=>window.__audit.assistantMemory.selectMemories(notes,q,undefined,800).map(n=>n.text))
+    })
+    assert.deepEqual(matches,[['我去图书馆习惯坐一楼'],[],[]])
+  })
+  await run('memory groups related turns and retains unsent evidence on a different subject',async page=>{
+    await page.evaluate(async()=>{
+      const a=window.__audit
+      await a.seed([a.fixtures.session({id:'multi'})])
+      a.settings.setApiKey('fixture-evidence')
+      a.settings.setSearch(false)
+      await a.assistantLibrary.setAutomaticMemory(true)
+      window.inputs=[]
+      window.fetch=async(_,init)=>{
+        const body=JSON.parse(init.body)
+        if(String(body.system).startsWith('Extract only stable preferences')){
+          window.inputs.push(JSON.parse(body.messages[0].content))
+          return a.response('{"items":[]}')
+        }
+        return a.response('收到')
+      }
+      for(const text of ['核对图纸时，我喜欢先看总表。','我喜欢看科幻电影。','对照图纸时，我希望总表更清晰。','审核工程图纸时我更想先看总表。']){
+        a.drafts.setDraftText('multi',text)
+        a.store.sendMessage('multi')
+        await a.waitIdle()
+      }
+    })
+    await page.waitForFunction(()=>window.__audit.assistantLibrary.useAssistantLibrary.getState().data.result==='empty')
+    const output=await page.evaluate(()=>[window.inputs.length,window.inputs[0].length,window.inputs[0].some(x=>x.includes('电影')),window.__audit.assistantLibrary.useAssistantLibrary.getState().data.jobs.length])
+    assert.deepEqual(output,[1,3,false,1])
+  })
+  await run('memory learns natural wording, respects a temporary exception and forgets only its target', async page=>{
+    const observed = await page.evaluate(async()=>{
+      const a=window.__audit,l=a.assistantLibrary
+      await a.seed(['one','two'].map(id=>a.fixtures.session({id})))
+      a.settings.setApiKey('fixture-natural')
+      a.settings.setSearch(false)
+      await l.setAutomaticMemory(true)
+      const prompts=[]
+      window.fetch=async(_,init)=>{prompts.push(JSON.parse(init.body).system);return a.response('收到')}
+      const ask=async(text,id='one')=>{
+        a.store.useChatStore.setState({activeId:id})
+        a.drafts.setDraftText(id,text)
+        a.store.sendMessage(id)
+        await a.waitIdle()
+        return l.readAssistantLibrary()
+      }
+      for(const msg of ['我叫小林，周六去看车。','我做暖通设计已经八年了。','我不吃香菜。','以后周报用表格，但这次用 PDF。','记住，我喜欢喝咖啡。','记住，我现在不喜欢喝咖啡。'])await ask(msg)
+      const saved=await ask('我喜欢喝咖啡吗？','two')
+      const prompt=prompts.at(-1)
+      await ask('我喜欢下班后去跑步。')
+      const before=await ask('忘记我对咖啡的偏好。')
+      const after=await ask('我喜欢喝咖啡吗？','two')
+      return {texts:saved.memories.map(n=>n.text),prompt,after:JSON.stringify([after.memories,after.activity,prompts.at(-1)]), hints:before.jobs.filter(j=>j.kind==='hint').length}
+    })
+    assert.deepEqual(observed.texts.sort(),['我叫小林','我做暖通设计已经八年了','我不吃香菜','周报用表格','我现在不喜欢喝咖啡'].sort())
+    assert.match(observed.prompt,/现在不喜欢喝咖啡/)
+    assert.doesNotMatch(observed.prompt,/我喜欢喝咖啡|看车/)
+    assert.doesNotMatch(observed.after,/咖啡/)
+    assert.equal(observed.hints,1)
+  })
+  await run('memory does not stop at 600 and expands references with available context',async page=>{
+    const result=await page.evaluate(async()=>{
+      const {assistantLibrary:l,assistantMemory:m}=window.__audit
+      const notes=Array.from({length:605},(_,i)=>({id:'item'+i,revision:'r'+i,updatedAt:i,text:i<15?'海滨小区项目清单第'+i+'项':'其他条件'+i,pinned:false}))
+      await l.importAssistantBackup({memories:notes,agents:[]},false)
+      await l.saveMemory({text:'本地新建的第606条',pinned:false})
+      const backup=await l.readAssistantBackup(new File([await l.exportAssistantLibrary()],'demo.json'))
+      return [backup.memories.length,m.selectMemories(backup.memories,'请整理海滨小区项目清单',undefined,100000).length]
+    })
+    assert.deepEqual(result,[606,15])
+  })
+
+  await run('memory isolates project instructions and never exports model secrets or permissions',async page=>{
+    const result=await page.evaluate(async()=>{
+      const a=window.__audit,l=a.assistantLibrary
+      await a.seed([a.fixtures.session({id:'project',persona:{name:'实验场景',prompt:'仅用于本次测试'}}),a.fixtures.session({id:'other'})])
+      a.settings.setApiKey('fixture-project-key')
+      a.settings.setSearch(false)
+      await l.setAutomaticMemory(true)
+      await l.setMemorySync(true)
+      const prompts=[]
+      window.fetch=async(_,request)=>{prompts.push(JSON.parse(request.body).system);return a.response('知道了')}
+      for(const [id,text] of [['project','以后周报都用表格。'],['project','写一份周报。'],['other','写一份周报。']]){
+        a.drafts.setDraftText(id,text)
+        a.store.sendMessage(id)
+        await a.waitIdle()
+      }
+      const snapshot=await l.memoryPacket()
+      const backup=await(await l.exportAssistantLibrary()).text()
+      return {prompts:prompts.map(p=>String(p).includes('周报都用表格')),cloud:JSON.parse(snapshot).memories.length,
+        permissionLeak:/fixture-project-key|memoryPermit|automaticExcludedProviders|jobs|grants/.test(backup+snapshot)}
+    })
+    assert.deepEqual(result,{prompts:[false,true,false],cloud:0,permissionLeak:false})
+  })
+
+  await run('memory startup keeps unsent evidence and consumes a pair once after a restart',async page=>{
+    await page.evaluate(async()=>{
+      const a=window.__audit,l=a.assistantLibrary
+      await a.seed([a.fixtures.session({id:'survive'})])
+      a.settings.setApiKey('fixture-restart-key')
+      a.settings.setSearch(false)
+      await l.setAutomaticMemory(true)
+      window.fetch=async()=>a.response('收到')
+      for(const text of ['工程进度汇报我喜欢先看目录。','工程进度汇报我希望有简明目录。']){
+        a.drafts.setDraftText('survive',text)
+        a.store.sendMessage('survive')
+        await a.waitIdle()
+      }
+    })
+    const before=await page.evaluate(async()=> (await window.__audit.assistantLibrary.readAssistantLibrary()).jobs)
+    assert.equal(before.length,2)
+    assert.doesNotMatch(JSON.stringify(before),/工程进度|简明目录|fixture-restart-key/)
+    await page.reload()
+    await page.waitForFunction(()=>window.__audit?.store.useChatStore.getState().ready)
+    await page.evaluate(()=>{
+      const a=window.__audit
+      window.reviewCount=0
+      const before=window.fetch
+      window.fetch=async (url,init)=>{
+        if (!new URL(url,location.href).pathname.endsWith('/anthropic/v1/messages')) return before(url,init)
+        if (!String(JSON.parse(init.body).system).startsWith('Extract only stable preferences')) throw Error('Unexpected model request')
+        window.reviewCount++
+        return a.response('{"items":[]}')
+      }
+    })
+    await page.waitForFunction(()=>window.__audit.assistantLibrary.useAssistantLibrary.getState().data.result==='empty',undefined,{timeout:16000})
+    assert.deepEqual(await page.evaluate(async()=>[window.reviewCount,(await window.__audit.assistantLibrary.readAssistantLibrary()).jobs.length,window.__audit.assistantLibrary.useAssistantLibrary.getState().data.maintenance.requests]),[1,0,1])
+  })
+
+  await run('memory evidence excludes secrets, respects pauses and can undo multiple changes together',async page=>{
+    const result=await page.evaluate(async()=>{
+      const a=window.__audit,l=a.assistantLibrary
+      await a.seed([a.fixtures.session({id:'permits'})])
+      a.settings.setApiKey('local-testing-only')
+      a.settings.setSearch(false)
+      await l.setAutomaticMemory(true)
+      const payloads=[]
+      window.fetch=async(_,request)=>{
+        const body=JSON.parse(request.body)
+        payloads.push(body.system)
+        return a.response('收到')
+      }
+      const ask=async text=>{
+        a.drafts.setDraftText('permits',text)
+        a.store.sendMessage('permits')
+        await a.waitIdle()
+        return l.readAssistantLibrary()
+      }
+      await ask('记住，我的测试验证码是829412。')
+      await ask('记住，我的收货地址是示例路25号。')
+      a.store.setSessionMemoryPaused('permits',true)
+      await ask('我喜欢阅读项目目录。')
+      a.store.setSessionMemoryPaused('permits',false)
+      await l.setAutomaticMemoryProvider('deepseek',false)
+      await ask('记住，我叫小叶。')
+      await l.setAutomaticMemoryProvider('deepseek',true)
+      const current=await ask('以后叫我小林，用简体中文，周报都用表格。')
+      await l.undoAutomaticMemory(current.activity.map(e=>e.id))
+      const after=await ask('帮我写周报。')
+      const backup=await(await l.exportAssistantLibrary()).text()
+      return {saved:current.memories.length, jobs:current.jobs.length,after:after.memories.length,
+        leaked:/829412|示例路|小林|小叶|项目目录/.test(JSON.stringify([after,backup,payloads.at(-1)]))}
+    })
+    assert.deepEqual(result,{saved:3,jobs:0,after:0,leaked:false})
+  })
+  await run('memory recalls a verified previous decision but ignores it after deleting the chat',async page=>{
+    const result=await page.evaluate(async()=>{
+      const a=window.__audit,l=a.assistantLibrary
+      await a.seed([a.fixtures.session({id:'first'}),a.fixtures.session({id:'second'})])
+      a.settings.setApiKey('fixture-memory-decision')
+      a.settings.setSearch(false)
+      await l.setAutomaticMemory(true)
+      const payloads=[]
+      window.fetch=async(_,request)=>{payloads.push(JSON.parse(request.body).system);return a.response('知道了')}
+      for(const [id,text] of [['first','我决定采用橡木桌面'],['second','上次桌面选的哪种材料？'],['second','上次桌面选的哪种材料？']]){
+        if(payloads.length===2)await l.cleanSessionMemory('first',true)
+        a.drafts.setDraftText(id,text)
+        a.store.sendMessage(id)
+        await a.waitIdle()
+      }
+      return payloads.map(s=>String(s).includes('橡木桌面'))
+    })
+    assert.deepEqual(result,[false,true,false])
+  })
+  await run('memory import detects replacement conflicts in preview and again at commit', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit, l = a.assistantLibrary
+      const original = await l.saveMemory({ text: '周报请按团队分类', pinned: false })
+      const file = new File([await l.exportAssistantLibrary()], 'memories.json')
+      const backup = await l.readAssistantBackup(file)
+      await l.saveMemory({ text: '日记请按日期分类', pinned: false }, original)
+      const agent = await l.saveAgent({
+        name: '仅本地', prompt: '整理信息', model: null, search: false, attachments: false, memory: 'private',
+      })
+      await l.saveMemory({ text: original.text, pinned: false, agentId: agent.id })
+      const scoped = l.memoryReplacementConflict((await l.readAssistantLibrary()).memories, backup)
+      await l.saveMemory({ text: original.text, pinned: true })
+      let conflict
+      try {
+        await l.importAssistantBackup(backup, true)
+      } catch (error) {
+        conflict = error.reason
+      }
+      await l.importAssistantBackup(backup, false)
+      await l.importAssistantBackup(backup, false)
+      a.settingsDialog.openSettings('memories')
+      return { scoped, conflict, backup: await file.text(), notes: (await l.readAssistantLibrary()).memories }
+    })
+    assert.equal(result.scoped, false)
+    assert.equal(result.conflict, 'duplicate')
+    assert.equal(result.notes.length, 3)
+    assert.ok(result.notes.some(note => note.text === '日记请按日期分类'))
+    await page.getByRole('button', { name: /记忆与 Agent 备份/ }).click()
+    await page.getByTestId('settings-scroll').locator('input[type=file]').setInputFiles({
+      name: 'memories.json', mimeType: 'application/json', buffer: Buffer.from(result.backup),
+    })
+    const preview = page.getByRole('dialog', { name: '确认导入配置' })
+    await preview.getByText(/替换会在同一范围内产生重复记忆/).waitFor()
+    assert.ok(await preview.getByRole('button', { name: '替换同项' }).isDisabled())
+    await preview.getByRole('button', { name: '保留本机同项' }).click()
+    await preview.waitFor({ state: 'hidden' })
+  })
+
+  await run('memory scope resets when its last removed agent disappears', async (page) => {
+    await page.evaluate(async () => {
+      const a = window.__audit, l = a.assistantLibrary
+      const agent = await l.saveAgent({
+        name: '整理助手', prompt: '归档', model: null, search: false, attachments: false, memory: 'private',
+      })
+      await l.saveMemory({ text: '保留的全局记忆', pinned: false })
+      await l.saveMemory({ text: '独立记忆', pinned: false, agentId: agent.id })
+      window.agentBeforeRemoval = agent
+      a.settingsDialog.openSettings('memories')
+    })
+    const scope = page.getByRole('button', { name: '适用范围', exact: true })
+    const global = page.getByRole('button', { name: /保留的全局记忆/ })
+    const filter = async name => {
+      await scope.click()
+      await page.getByRole('option', { name }).click()
+      await global.waitFor({ state: 'hidden' })
+    }
+    await filter('整理助手')
+    await page.evaluate(() => window.__audit.assistantLibrary.removeAgent(window.agentBeforeRemoval))
+    await global.waitFor()
+    await filter('已移除的 Agent')
+    await page.evaluate(async () => {
+      const l = window.__audit.assistantLibrary
+      const old = (await l.readAssistantLibrary()).memories.find(n => n.agentId)
+      await l.importAssistantBackup({ memories: [{ ...old, agentId: undefined }], agents: [] }, true)
+    })
+    await global.waitFor()
+    await page.evaluate(async () => {
+      const l = window.__audit.assistantLibrary
+      await l.saveMemory({ text: '待删除的记忆', pinned: false, agentId: window.agentBeforeRemoval.id })
+    })
+    await filter('已移除的 Agent')
+    await page.evaluate(async () => {
+      const l = window.__audit.assistantLibrary
+      await l.removeMemory((await l.readAssistantLibrary()).memories.find(n => n.agentId))
+    })
+    await global.waitFor()
+    assert.equal(await scope.count(), 0)
+  })
+
+  await run('English automatic memory changes the format without losing the invoice subject', async (page) => {
+    for (const preposition of ['for', 'in']) {
+      const result = await page.evaluate(async preposition => {
+        const a = window.__audit, l = a.assistantLibrary
+        const chat = 'invoices-' + preposition
+        a.settings.setApiKey('memory-test')
+        a.settings.setSearch(false)
+        await a.seed([a.fixtures.session({ id: chat, title: 'Invoices' })])
+        await l.setAutomaticMemory(true)
+        const report = await l.saveMemory({ text: 'use Word for reports', pinned: false })
+        const original = window.fetch
+        window.fetch = async (url, init) => String(url).includes('/anthropic/v1/messages')
+          ? a.response('OK.') : original(url, init)
+        const send = async text => {
+          a.drafts.setDraftText(chat, text)
+          a.store.sendMessage(chat)
+          await a.waitIdle()
+          return l.readAssistantLibrary()
+        }
+        const first = await send('Always use PDF ' + preposition + ' invoices.')
+        const prior = first.memories.find(n => n.id !== report.id)
+        await send('From now on, switch to CSV.')
+        window.fetch = original
+        const updated = await l.readAssistantLibrary()
+        const saved = updated.activity[0].prior?.id === prior.id
+        await l.undoAutomaticMemory(updated.activity[0].id)
+        const restored = (await l.readAssistantLibrary()).memories
+        for (const note of restored) await l.removeMemory(note)
+        return [saved, updated.memories.find(n => n.id === prior.id).text,
+          updated.memories.find(n => n.id === report.id).text, restored.find(n => n.id === prior.id).text]
+      }, preposition)
+      assert.deepEqual(result, [true, 'use CSV ' + preposition + ' invoices', 'use Word for reports',
+        'use PDF ' + preposition + ' invoices'])
+    }
+  })
+
   await run('resuming an older Agent task uses the current memory permission', async (page) => {
     const result = await page.evaluate(async () => {
       const a = window.__audit
@@ -1374,7 +1767,8 @@ export const runAssistantCases = async (run) => {
         before: 1,
         after: 0,
         grantFields: ['format', 'version', 'memories', 'agents'],
-        restored: 1,
+        // A pre-deletion backup cannot silently resurrect a forgotten memory.
+        restored: 0,
         grants: 0,
         unrelated: 0,
       })

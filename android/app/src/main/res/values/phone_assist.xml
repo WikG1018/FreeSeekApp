@@ -1,4 +1,5 @@
 <resources>
+    <string name="phone_assist_receipt" translatable="false">%1$s · %2$s</string>
     <string name="phone_assist_name">FreeSeek · In-app assistance</string>
-    <string name="phone_assist_description">FreeSeek can open apps you name, recognize screens, skip startup ads, search and scroll. When supported, screenshots of the target window go to your current vision model. Permissions, sign-in and payments pause the task. Stop at any time.</string>
+    <string name="phone_assist_description">FreeSeek can open apps you name, recognize screens, skip ads, dismiss promotions, search, scroll and open details you explicitly request. When supported, screenshots of the target window go to your current vision model. Permissions, sign-in and payments pause the task. Stop at any time.</string>
 </resources>

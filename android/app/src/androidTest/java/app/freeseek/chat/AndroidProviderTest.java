@@ -18,6 +18,77 @@ import java.util.concurrent.atomic.*;
 
 @RunWith(AndroidJUnit4.class)
 public class AndroidProviderTest {
+    @Test public void projectBackupsAndOriginalsReachTheRightDestination() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertTrue(ShareFiles.canSave("测试工程-工程备份.jsonl", false));
+        assertEquals("application/x-ndjson", ShareFiles.typeOf("project.jsonl"));
+        assertFalse(ShareFiles.isDocumentName("project.jsonl"));
+        for (String ext : new String[]{"py", "yaml", "c++", "log"}) {
+            String name = "原件." + ext;
+            assertTrue(ShareFiles.canSave(name, true));
+            assertFalse(ShareFiles.canSave(name, false));
+            assertFalse(ShareFiles.isDocumentName(name));
+            assertEquals("application/octet-stream", ShareFiles.typeOf(name));
+        }
+        for (String name : new String[]{"../旧表.xls", "bad\\file.wav", "file.pdf.apk", "x.cmd",
+                "a.exe", "a.lnk", "file\u202eppt.xls", "a\n.txt", ".txt", "file."}) {
+            assertFalse(ShareFiles.canSave(name, true));
+            assertFalse(ShareFiles.isDocumentName(name));
+        }
+        String[] extensions = {"doc", "xls", "PPT", "wav", "webm", "txt"};
+        String[] types = {"application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+            "audio/wav", "video/webm", "text/plain"};
+        for (int i = 0; i < extensions.length; i++) {
+            StringBuilder text = new StringBuilder();
+            for (int j = 0; j < 50; j++) text.append("设备🐳");
+            String name = text + "." + extensions[i];
+            assertTrue(ShareFiles.canSave(name, false));
+            File file = ShareFiles.create(context, name, true);
+            try {
+                assertTrue(file.getName().endsWith("." + extensions[i]));
+                assertTrue(file.getName().getBytes(StandardCharsets.UTF_8).length <= 255);
+                assertEquals(file.getName(), new String(file.getName().getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
+                try (FileOutputStream stream = new FileOutputStream(file)) { stream.write(123); }
+                Intent share = ShareFiles.intent(context, file);
+                assertEquals(types[i], share.getType());
+                try (InputStream in = context.getContentResolver().openInputStream(share.getClipData().getItemAt(0).getUri())) {
+                    assertEquals(123, in.read());
+                    assertEquals(-1, in.read());
+                }
+            } finally {
+                ShareFiles.discard(file);
+            }
+        }
+    }
+
+    @Test public void searchImageSharesKeepFileBytesTypeAndReadPermission() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        for (String ext : new String[]{"jpg", "jpeg", "WEBP", "gif", "png"}) {
+            String mime = "image/" + (ext.equals("jpg") ? "jpeg" : ext.toLowerCase(Locale.ROOT));
+            File file = ShareFiles.create(context, "FreeSeek-321." + ext, true);
+            byte[] data = {11, 50, 106, 3};
+            try {
+                try (FileOutputStream stream = new FileOutputStream(file)) { stream.write(data); }
+                Intent intent = ShareFiles.intent(context, file);
+                assertEquals(Intent.ACTION_SEND, intent.getAction());
+                assertEquals(mime, intent.getType());
+                assertTrue((intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+                var uri = intent.getClipData().getItemAt(0).getUri();
+                assertEquals(uri, intent.getParcelableExtra(Intent.EXTRA_STREAM));
+                assertEquals("content", uri.getScheme());
+                try (InputStream stream = context.getContentResolver().openInputStream(uri)) {
+                    for (byte value : data) assertEquals(value, stream.read());
+                    assertEquals(-1, stream.read());
+                }
+            } finally {
+                ShareFiles.discard(file);
+            }
+        }
+        assertFalse(ShareFiles.isDocumentName("../photo.jpg"));
+        assertFalse(ShareFiles.isDocumentName("photo.jpg.apk"));
+        assertFalse(ShareFiles.isDocumentName("photo.svg"));
+    }
+
     private String evaluate(MainActivity activity, String code) throws Exception {
         CountDownLatch done = new CountDownLatch(1); AtomicReference<String> result = new AtomicReference<>();
         activity.runOnUiThread(() -> activity.getBridge().getWebView().evaluateJavascript(code, value -> { result.set(value); done.countDown(); }));
@@ -52,6 +123,33 @@ public class AndroidProviderTest {
             Thread.sleep(100);
         }
         throw new AssertionError("Native HTTP did not finish buffering while the WebView paused reads");
+    }
+
+    @Test public void cancelledRequestPartsAreNotReusable() throws Exception {
+        MainActivity activity = start();
+        try {
+            evaluate(activity, """
+                window.__postCancelled = null;
+                (async () => {
+                    const api = Capacitor.Plugins.CustomHttp, id = 'cancel-staged-post';
+                    await api.appendRequest({ id, index: 0, part: '旧数据' });
+                    await api.cancel({ id });
+                    try {
+                        await api.appendRequest({ id, index: 1, part: '无效片段' });
+                        return false;
+                    } catch (error) {
+                        if (error.code !== 'REQUEST_BUFFER_ERROR') return false;
+                    }
+                    await api.appendRequest({ id, index: 0, part: '新数据' });
+                    await api.cancel({ id });
+                    return true;
+                })().then(ok => window.__postCancelled = ok, () => window.__postCancelled = false);
+                """);
+            awaitTrue(activity, "window.__postCancelled !== null");
+            assertEquals("true", evaluate(activity, "window.__postCancelled"));
+        } finally {
+            activity.runOnUiThread(activity::finish);
+        }
     }
 
     @Test public void nativeHttpBuffersUntilWebViewReadsAndCancels() throws Exception {

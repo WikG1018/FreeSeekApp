@@ -6,6 +6,8 @@ FreeSeek 是一个开源聊天客户端，支持 Android、Windows 和浏览器�
 
 [![最新版本](https://img.shields.io/github/v/release/WikG1018/FreeSeekApp.svg)](https://github.com/WikG1018/FreeSeekApp/releases/latest) [![MIT 许可](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+> 本页介绍主分支的功能。网页版会随主分支更新，Android 和 Windows 安装包的功能请看[最新发行说明](https://github.com/WikG1018/FreeSeekApp/releases/latest)。
+
 ## 获取与安装
 
 | 平台 | 使用方法 |
@@ -31,16 +33,17 @@ FreeSeek 是一个开源聊天客户端，支持 Android、Windows 和浏览器�
 
 | 你可以做什么 | 在哪里使用 |
 | --- | --- |
-| **切模型、调思考、按需联网** | API 服务可配置 DeepSeek 或自定义模型。对话偏好可显示模型和思考强度选择。开启「智能搜索」后，模型在需要时查网页并展示来源。 |
+| **切模型、调思考** | 可同时保存多组服务连接。打开「对话偏好」中的模型和思考强度选项，就能在输入框上方切换。 |
+| **查网页、搜图片** | 打开「智能搜索」，直接说想找什么。可以上传图片找相似款，也可以裁出一小块再搜。点开结果可看出处、保存、分享或继续提问。[查看例子](docs/guides/user-guide.md#用文字或图片找图) |
 | **搜索和整理聊天** | 侧边栏搜索标题与正文，展开会话内的多条命中，逐条定位。对话可置顶、按时间或类型排序、修改提问和切换回答版本。 |
 | **选字与分享对话** | 长按消息选中文字，拖动手柄跨段选择，滚动时保留选区。也可勾选几条消息，分享文字或生成长图。 |
-| **阅读长对话** | 输入区圆环查看预计上下文占用。侧边栏会话菜单可整理并压缩较早历史，留下近期原文继续聊。也可以在对话偏好开启自动压缩。 |
+| **阅读长对话** | 点输入框上方的圆环查看还能聊多少。可以手动或自动把较早的聊天整理成摘要，完整记录留在本机。 |
 | **处理附件与成果** | 点输入框的「＋」选文件或图片。支持的内容取决于模型。图片可缩放，支持的 PDF、Word、Excel、PowerPoint 和 3D 成果可在应用内预览。 |
 | **朗读和角色配音** | 麦克风可以将语音转成文字。普通朗读可选 DeepSeek 或 Google Gemini。角色配音可用小米 MiMo 或 Gemini，为旁白和人物分别选音色。 |
-| **设置人设和记忆** | 人设可以只用于当前聊天，也可以设为新对话的默认人设。自动记忆默认关闭，开启后可查看和撤销已保存的偏好。 |
+| **设置人设和记忆** | 为当前聊天或新对话选人设。记忆默认关闭。开启后可以从聊天中挑一句保存，查看、纠正或删除记住的偏好。 |
 | **用 Agent 完成任务** | 在安卓和手机浏览器里，可以先看计划再执行，按轮次预览和保存成果。安卓还支持按需安装 Python 和 Node.js 环境，以及单独授权的跨应用协助。 |
 | **在不同设备上接着聊** | 安卓和 Windows 支持网盘自动同步和局域网配对。网页版可手动同步到允许跨域访问的 WebDAV 网盘。同步默认关闭。 |
-| **看用量和使用时长** | 「用量与费用」按会话、模型查看 Token、缓存命中率和费用估算。「使用时长」查看记录和会话排行。 |
+| **看用量和使用时长** | 查看每条回复的耗时、用量和费用估算，也可按会话和模型汇总。支持给自定义模型设置高峰和空闲价格。 |
 | **换主题、字体和图标** | 在「外观与语言」选经典蓝、晨雾陶土、暮色暖陶或萤夜苔绿。默认使用系统字体和双鲸图标，也可选 MiSans 或经典图标。 |
 | **迁移历史和反馈问题** | 数据管理支持备份和合并导入，对重复会话逐条选择版本。「关于 FreeSeek」可保存或分享诊断包。 |
 
@@ -48,23 +51,25 @@ Android 用户也可以在「关于 FreeSeek」点「分享安装包」，通过
 
 ## 使用截图
 
-以下为 FreeSeek 3.3.1 Android 和 Windows 正式包的简体中文界面，使用演示会话。点图可查看原图。
+以下是用主分支源码在安卓模拟器和 Windows 桌面端截取的界面。对话和搜索结果使用演示数据。点图可看原图。
 
-| Android 对话 | 侧边栏正文搜索 | 角色配音 |
+| 河边散步计划 | 智能搜索找图 | 图片来源与裁剪 |
 | :---: | :---: | :---: |
-| <a href="docs/screenshots/current/android-chat.png"><img src="docs/screenshots/current/android-chat.png" alt="FreeSeek 安卓对话界面和表格回复" width="240" /></a> | <a href="docs/screenshots/current/android-history-search.png"><img src="docs/screenshots/current/android-history-search.png" alt="按聊天分组的多条正文命中" width="240" /></a> | <a href="docs/screenshots/current/android-role-voices.png"><img src="docs/screenshots/current/android-role-voices.png" alt="角色列表与主配角音色" width="240" /></a> |
+| <a href="docs/screenshots/current/android-chat.png"><img src="docs/screenshots/current/android-chat.png" alt="河边散步计划" width="240" /></a> | <a href="docs/screenshots/current/android-image-search.png"><img src="docs/screenshots/current/android-image-search.png" alt="智能搜索找图" width="240" /></a> | <a href="docs/screenshots/current/android-image-viewer.png"><img src="docs/screenshots/current/android-image-viewer.png" alt="图片来源与裁剪" width="240" /></a> |
 
-| API 服务 | Agent 成果 | 合并导入 |
+| 搜索聊天正文 | 勾选消息分享 | 角色配音 |
 | :---: | :---: | :---: |
-| <a href="docs/screenshots/current/android-api-service.png"><img src="docs/screenshots/current/android-api-service.png" alt="官方 DeepSeek 密钥配置和模型选项" width="240" /></a> | <a href="docs/screenshots/current/android-agent-results.png"><img src="docs/screenshots/current/android-agent-results.png" alt="Agent 成果预览与保存原件" width="240" /></a> | <a href="docs/screenshots/current/android-backup-duplicates.png"><img src="docs/screenshots/current/android-backup-duplicates.png" alt="合并导入时选择重复会话的版本" width="240" /></a> |
+| <a href="docs/screenshots/current/android-history-search.png"><img src="docs/screenshots/current/android-history-search.png" alt="搜索聊天正文" width="240" /></a> | <a href="docs/screenshots/current/android-share-conversation.png"><img src="docs/screenshots/current/android-share-conversation.png" alt="勾选消息分享" width="240" /></a> | <a href="docs/screenshots/current/android-role-voices.png"><img src="docs/screenshots/current/android-role-voices.png" alt="角色配音" width="240" /></a> |
 
-| 主题风格 | 分享对话 |
-| :---: | :---: |
-| <a href="docs/screenshots/current/android-appearance.png"><img src="docs/screenshots/current/android-appearance.png" alt="四套主题风格的选择列表" width="240" /></a> | <a href="docs/screenshots/current/android-share-conversation.png"><img src="docs/screenshots/current/android-share-conversation.png" alt="勾选消息后分享文字或生成长图" width="240" /></a> |
+| 管理记忆 | Agent 生成文件 | 多设备同步 |
+| :---: | :---: | :---: |
+| <a href="docs/screenshots/current/android-memory.png"><img src="docs/screenshots/current/android-memory.png" alt="管理记忆" width="240" /></a> | <a href="docs/screenshots/current/android-agent-results.png"><img src="docs/screenshots/current/android-agent-results.png" alt="Agent 生成文件" width="240" /></a> | <a href="docs/screenshots/current/android-sync.png"><img src="docs/screenshots/current/android-sync.png" alt="多设备同步" width="240" /></a> |
 
-<a href="docs/screenshots/current/windows-chat.png"><img src="docs/screenshots/current/windows-chat.png" alt="Windows 版 FreeSeek 的会话侧栏和对话区" width="840" /></a>
+[API 服务](docs/screenshots/current/android-api-service.png) · [主题风格](docs/screenshots/current/android-appearance.png) · [导入重复对话](docs/screenshots/current/android-backup-duplicates.png) · [插图来源](docs/README.md#截图素材)
 
-*Windows 版对话和侧边栏*
+### Windows 对话与侧边栏
+
+<a href="docs/screenshots/current/windows-chat.png"><img src="docs/screenshots/current/windows-chat.png" alt="Windows 对话与侧边栏" width="880" /></a>
 
 ## 文档与反馈
 

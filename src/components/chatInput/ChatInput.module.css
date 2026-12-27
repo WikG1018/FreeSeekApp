@@ -419,6 +419,12 @@ button:disabled .modelReason {
   align-self: stretch;
 }
 
+/* Keep the empty editor at the width it will have on first input. Rewrapping
+   an entire paste a second time when the send button appears stalls WebView. */
+.actionColumn[data-reserve-send] {
+  min-width: calc(2 * var(--compact-action-width, 44px));
+}
+
 .right {
   display: flex;
   align-items: center;

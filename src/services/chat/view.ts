@@ -1,3 +1,4 @@
+import { pictureHits, type PictureHit } from './pictures.js'
 import type {
   ServerToolKind,
   TextCitation,
@@ -87,6 +88,7 @@ export type ReplyView = {
   sources: Source[]
   /** 搜索到的网页（去重），用于底部汇总与搜索结果列表 */
   searchResults: Source[]
+  images: PictureHit[]
 }
 
 export const getSiteName = (url: string) => {
@@ -206,6 +208,7 @@ export const buildReplyView = (
 
   const registry = new SourceRegistry()
   const searchResults: Source[] = []
+  const photos: WebSearchResult[] = []
   const steps: Step[] = []
   const mergedSearch = new Map<ServerToolKind, SearchStep>()
   let mergedThinking: ThinkingStep | null = null
@@ -221,6 +224,9 @@ export const buildReplyView = (
       for (const item of result.content) {
         if (item.type === 'web_search_result') {
           const source = registry.add(item.url, item.title, item.page_age, item)
+          if (source && isImageSearchKind(block.kind)) {
+            photos.push(item)
+          }
           if (source && !searchResults.includes(source)) {
             searchResults.push(source)
           }
@@ -403,6 +409,7 @@ export const buildReplyView = (
     answer: answer && answer.text ? answer : null,
     sources: registry.list,
     searchResults,
+    images: pictureHits(photos),
   }
 }
 

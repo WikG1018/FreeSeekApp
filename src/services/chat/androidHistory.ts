@@ -113,6 +113,20 @@ const encode = (value: unknown) => {
 
 // An old installation can still edit or delete a chat after a failed attempt.
 // Never skip a saved row on its id or length alone.
+const matchesHeader = (row: Row, header: ReturnType<typeof encode>['header']) =>
+  row.doc === header.doc && row.jsonBytes === header.jsonBytes && row.field === header.field &&
+  row.mime === header.mime && row.bytes === header.bytes
+
+const matchesBody = async (tx: string, store: Store, key: string, body: Blob) => {
+  for (let offset = 0; offset < body.size; offset += chunkBytes) {
+    const saved = await request({ tx, store, op: 'piece', key, part: offset / chunkBytes })
+    if (saved.data !== (await bounded(blobBase64(body.slice(offset, offset + chunkBytes))))) {
+      return false
+    }
+  }
+  return true
+}
+
 const matchesRecord = async (
   tx: string,
   store: Store,
@@ -121,26 +135,8 @@ const matchesRecord = async (
 ) => {
   const { rows } = await request({ tx, store, op: 'scan', key })
   const row = rows?.[0]
-  if (
-    !row ||
-    row.key !== key ||
-    row.doc !== header.doc ||
-    row.jsonBytes !== header.jsonBytes ||
-    row.field !== header.field ||
-    row.mime !== header.mime ||
-    row.bytes !== header.bytes
-  ) {
-    return false
-  }
-  if (body) {
-    for (let offset = 0; offset < body.size; offset += chunkBytes) {
-      const saved = await request({ tx, store, op: 'piece', key, part: offset / chunkBytes })
-      if (saved.data !== (await blobBase64(body.slice(offset, offset + chunkBytes)))) {
-        return false
-      }
-    }
-  }
-  return true
+  return !!row && row.key === key && matchesHeader(row, header) &&
+    (!body || await matchesBody(tx, store, key, body))
 }
 
 const writeRecord = async (
@@ -161,7 +157,7 @@ const writeRecord = async (
   await request({ tx, store, op: 'put', key, add, ...header, files })
   if (body) {
     for (let offset = 0; offset < body.size; offset += chunkBytes) {
-      const data = await blobBase64(body.slice(offset, offset + chunkBytes))
+      const data = await bounded(blobBase64(body.slice(offset, offset + chunkBytes)))
       await request({ tx, store, op: 'append', key, part: offset / chunkBytes, data })
     }
   }
@@ -508,33 +504,71 @@ const inventory = async (source: Source, stores: readonly Store[]) => {
   return result
 }
 
-// Only the six migrated stores are owned by this transfer. Recheck each key set
-// inside one exclusive transaction, so an interrupted cleanup leaves the whole
-// old copy intact. Never delete the site, its other databases, or disk originals.
-const retireVerifiedSource = async (
+// Recheck the actual records under a write lock spanning SQLite activation.
+// The source stays intact on any mismatch, interruption or lost acknowledgement.
+const activateVerifiedCopy = async (
   source: Source,
   stores: readonly Store[],
-  original: Map<Store, string[]>
+  original: Map<Store, string[]>,
+  nativeTx: string,
+  counts: Partial<Record<Store, number>>
 ) => {
   const tx = source.transaction(stores, 'readwrite')
-  const checks = stores.map(async (name) => {
-    const keys = await tx.objectStore(name).getAllKeys()
-    const expected = original.get(name)
-    if (!expected || keys.length !== expected.length || keys.some((id, i) => id !== expected[i])) {
-      throw new Error('Changed migration source')
-    }
-  })
+  void tx.done.catch(() => {})
+  // IndexedDB commits when its last pending request finishes. While waiting
+  // for the bridge, keep a single lightweight key read pending and resume
+  // within an IndexedDB callback so the same transaction can still be used.
+  const withinTransaction = async <T>(operation: Promise<T>) => {
+    let done = false
+    const finish = () => { done = true }
+    void operation.then(finish, finish)
+    do {
+      await bounded(tx.objectStore('historyState').getKey('confirmedEmpty'))
+    } while (!done)
+    return operation
+  }
+  let activated = false
   try {
-    await Promise.all(checks)
-    await Promise.all([...stores.map((name) => tx.objectStore(name).clear()), tx.done])
+    for (const store of stores) {
+      const table = tx.objectStore(store)
+      const remaining = new Set(original.get(store))
+      const changed = () => Object.assign(new Error('Changed migration record'), { code: 'RETRY' })
+      if (remaining.size !== await bounded(table.count())) { throw changed() }
+      // Fetch bounded pages of SQLite headers instead of crossing the bridge
+      // once per small row. Source reads themselves keep the transaction alive.
+      let after: string | undefined
+      while (remaining.size) {
+        const { rows, more } = await withinTransaction(request({ tx: nativeTx, store, op: 'scan', after }))
+        if (!rows?.length) { throw changed() }
+        for (const row of rows) {
+          if (!remaining.delete(row.key)) { throw changed() }
+          const value = await bounded(table.get(row.key))
+          if (value === undefined) { throw changed() }
+          const { header, body } = encode(value)
+          if (!matchesHeader(row, header) ||
+            (body && !await withinTransaction(matchesBody(nativeTx, store, row.key, body)))) {
+            throw changed()
+          }
+        }
+        if (!!more !== (remaining.size > 0)) { throw changed() }
+        after = rows[rows.length - 1].key
+      }
+    }
+    await withinTransaction(request({ op: 'commit', tx: nativeTx, counts }))
+    activated = true
+    if ([...original.values()].some(keys => keys.length)) {
+      await bounded(Promise.all(stores.map(async name => tx.objectStore(name).clear())))
+    }
+    await bounded(tx.done)
   } catch (error) {
     try {
       tx.abort()
     } catch {
       /* already aborted */
     }
-    await tx.done.catch(() => {})
-    throw error
+    await bounded(tx.done).catch(() => {})
+    if (!activated) { throw error }
+    logEvent('storage', 'history.sqlite-source-retained', diagnosticError(error), 'warn')
   }
 }
 
@@ -665,13 +699,6 @@ const copyHistory = async (
       throw new Error('Chat migration count mismatch')
     }
   }
-  const final = await bounded(inventory(legacy, stores))
-  for (const [name, keys] of original) {
-    const saved = final.get(name)
-    if (!saved || keys.length !== saved.length || keys.some((id, i) => id !== saved[i])) {
-      throw new Error('Source changed during migration')
-    }
-  }
   return { counts, reused, processed }
 }
 
@@ -722,13 +749,8 @@ export const openAndroidHistory = async (
         stage = 'copy'
         const result = await copyHistory(tx, legacy, stores, original)
         stage = 'activate'
-        await request({ op: 'commit', tx, counts: result.counts })
-        if (result.processed) {
-          useHistoryMigration.setState({ verified: true })
-          await bounded(retireVerifiedSource(legacy, stores, original)).catch((error) =>
-            logEvent('storage', 'history.sqlite-source-retained', diagnosticError(error), 'warn')
-          )
-        }
+        await activateVerifiedCopy(legacy, stores, original, tx, result.counts)
+        if (result.processed) { useHistoryMigration.setState({ verified: true }) }
         legacy.close()
         logEvent('storage', 'history.sqlite-migration-completed', {
           processed: result.processed,

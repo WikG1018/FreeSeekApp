@@ -16,6 +16,7 @@ const canAnimate = () => !document.hidden &&
   window.matchMedia('(prefers-reduced-motion: no-preference)').matches
 
 const textRowBottom = (body: HTMLElement, end: number, line: number) => {
+  if (end <= 0) { return line }
   const height = body.offsetHeight
   if (end >= (body.textContent?.length ?? 0)) {
     return height
@@ -72,6 +73,7 @@ export const ThoughtPreview = ({ step, show, close }: { step?: ThinkingStep; sho
   const lastGlyph = useRef(0)
   const trimAt = useRef(0)
   const nextFrame = useRef<number>()
+  const paintedHeight = useRef<number>()
   const [, finishExit] = useReducer((value: number) => value + 1, 0)
   const source = show ? step?.blocks.map(({ thinking }) => thinking).join('').trimEnd() ?? '' : ''
   const key = step?.key ?? ''
@@ -127,6 +129,14 @@ export const ThoughtPreview = ({ step, show, close }: { step?: ThinkingStep; sho
     }
   }, [])
 
+  const queuePosition = useCallback(() => {
+    if (nextFrame.current !== undefined) { return }
+    nextFrame.current = requestAnimationFrame(() => {
+      nextFrame.current = undefined
+      position()
+    })
+  }, [position])
+
   useLayoutEffect(() => {
     if (!showing || !content || !body.current) {
       return
@@ -136,7 +146,14 @@ export const ThoughtPreview = ({ step, show, close }: { step?: ThinkingStep; sho
     const firstPending = reveal?.[0]?.start ?? offset + text.length
     lastGlyph.current = fresh ? firstPending : Math.max(offset, lastGlyph.current, firstPending)
     current.current = content
-    position(fresh || cropped || !canAnimate())
+    // An incoming packet and the animation starts for its glyphs often land
+    // together. Measure their common row once, after the DOM changes settle.
+    if (!fresh && !cropped && reveal?.length && canAnimate()) {
+      queuePosition()
+    } else {
+      // A new viewport has no previous height to transition from.
+      position(!fresh && (cropped || !canAnimate()))
+    }
     lastKey.current = key
     if (fresh || cropped) {
       trimAt.current = offset
@@ -152,16 +169,26 @@ export const ThoughtPreview = ({ step, show, close }: { step?: ThinkingStep; sho
     if (!showing || !flow) {
       return undefined
     }
-    let width = flow.clientWidth
+    const surface = frame.current
+    let width: number | undefined
+    paintedHeight.current = undefined
     const observer = typeof ResizeObserver === 'function'
-      ? new ResizeObserver(() => {
-          if (width !== flow.clientWidth) {
-            width = flow.clientWidth
-            trimAt.current = current.current?.offset ?? 0
-            position(true)
+      ? new ResizeObserver(entries => {
+          for (const entry of entries) {
+            if (entry.target === surface) {
+              paintedHeight.current = entry.contentRect.height
+            } else {
+              const resized = width !== undefined && width !== entry.contentRect.width
+              width = entry.contentRect.width
+              if (resized) {
+                trimAt.current = current.current?.offset ?? 0
+                position(true)
+              }
+            }
           }
         }) : undefined
     observer?.observe(flow)
+    if (surface) { observer?.observe(surface) }
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
     const revealImmediately = () => {
       const view = current.current
@@ -196,7 +223,7 @@ export const ThoughtPreview = ({ step, show, close }: { step?: ThinkingStep; sho
       return undefined
     }
     const animation = element.animate([
-      { height: `${element.offsetHeight}px`, opacity: 1 },
+      { height: `${paintedHeight.current ?? element.offsetHeight}px`, opacity: 1 },
       { height: '0px', opacity: 0 },
     ], { duration: EXIT_MS, easing: 'cubic-bezier(0.23, 0.65, 0.3, 1)', fill: 'forwards' })
     return watchUiMotion(animation, () => {
@@ -212,12 +239,7 @@ export const ThoughtPreview = ({ step, show, close }: { step?: ThinkingStep; sho
     const end = Number(event.target.dataset.replyReveal)
     if (end > lastGlyph.current) {
       lastGlyph.current = end
-      if (nextFrame.current === undefined) {
-        nextFrame.current = requestAnimationFrame(() => {
-          nextFrame.current = undefined
-          position()
-        })
-      }
+      queuePosition()
     }
   }
 

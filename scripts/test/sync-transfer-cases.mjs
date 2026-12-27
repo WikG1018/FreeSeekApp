@@ -157,6 +157,186 @@ const exchange = async (host, guest, allow = true) => {
 }
 
 export const runSyncTransferCases = async run => {
+  for (const method of ['cloud','LAN']) {
+    await run('memory sync '+method+' requires consent, preserves conflicts and honors deletion', page=>withPeer(page,async peer=>{
+      const enable=(tab,share)=>tab.evaluate(async share=>{
+        const l=window.__audit.assistantLibrary
+        await l.setAutomaticMemory(true)
+        await l.setMemorySync(share)
+      },share)
+      const notes=tab=>tab.evaluate(async()=>{
+        const s=await window.__audit.assistantLibrary.readAssistantLibrary()
+        return [s.memories.map(n=>n.text),s.conflicts.map(n=>n.text)]
+      })
+      const update=(tab,text)=>tab.evaluate(async text=>{
+        const l=window.__audit.assistantLibrary
+        await l.saveMemory({text,pinned:false},(await l.readAssistantLibrary()).memories[0])
+      },text)
+      const transfer=async()=>{
+        const results=method==='LAN'?await exchange(page,peer):[await cloud(page),await cloud(peer),await cloud(page)]
+        for(const result of results)assert.equal(typeof result,'object',String(result))
+      }
+      const check=async()=>{
+        await enable(page,true)
+        await enable(peer,false)
+        await update(page,'周报默认用表格')
+        await transfer()
+        assert.deepEqual(await notes(peer),[[],[]])
+        await enable(peer,true)
+        await transfer()
+        assert.deepEqual(await notes(peer),[['周报默认用表格'],[]])
+        await update(page,'周报改用 Word')
+        await update(peer,'周报改用 PDF')
+        await transfer()
+        assert.deepEqual(await notes(peer),[['周报改用 PDF'],['周报改用 Word']])
+        await peer.evaluate(async()=>{
+          const l=window.__audit.assistantLibrary
+          const s=await l.readAssistantLibrary()
+          await l.resolveMemoryConflict(s.memories[0],s.conflicts[0],true)
+        })
+        await transfer()
+        assert.deepEqual(await notes(page),[['周报改用 Word'],[]])
+        await page.evaluate(async()=>{
+          const l=window.__audit.assistantLibrary
+          await l.removeMemory((await l.readAssistantLibrary()).memories[0])
+        })
+        await transfer()
+        assert.deepEqual(await notes(peer),[[],[]])
+      }
+      if(method==='LAN')await echo(page,peer,check)
+      else{await drive(page,peer);await check()}
+    }))
+  }
+  for (const method of ['cloud', 'LAN']) {
+    await run('sync ' + method + ' postpones only busy chats and retains local reminders on rename',
+      page => withPeer(page, async peer => {
+        const transfer = async () => {
+          if (method === 'cloud') {
+            return [await cloud(page), await cloud(peer), await cloud(page)]
+          }
+          return exchange(page, peer)
+        }
+        const check = async () => {
+          await write(page, '待发一', 'A')
+          await write(page, '正常会话', 'B')
+          await write(page, '待发二', 'Z')
+          const queue = active => page.evaluate(async active => {
+            const a = window.__audit
+            for (const id of ['A', 'Z']) {
+              const item = { id: 'queued', text: '待发送', files: [], connection: { providerId: 'deepseek' }, model: 'deepseek-flash' }
+              const record = { sessionId: id, revision: 'r1', items: [item] }
+              await a.db.savePendingSends(id, active ? undefined : record, active ? record : undefined, item)
+            }
+          }, active)
+          await queue(true)
+          const first = await transfer()
+          assert.equal(first[0].skipped, 2)
+          assert.deepEqual(await titles(peer), ['正常会话'])
+          await queue(false)
+          await transfer()
+          assert.deepEqual(await titles(peer), ['待发一', '待发二', '正常会话'].sort())
+          await peer.evaluate(() => window.__audit.db.renameSession('B', '改名'))
+          await transfer()
+          assert.deepEqual(await titles(page), ['待发一', '待发二', '改名'].sort())
+          assert.deepEqual(await page.evaluate(() => window.cancelledReminders), [])
+          await queue(true)
+          await page.evaluate(() => window.__audit.db.renameSession('A', '本机修改'))
+          await peer.evaluate(() => window.__audit.db.renameSession('A', '其他修改'))
+          await peer.evaluate(() => window.__audit.db.renameSession('B', '继续修改'))
+          await transfer()
+          assert.deepEqual(await titles(page), ['本机修改', '待发二', '继续修改'].sort())
+          await queue(false)
+          await transfer()
+          await transfer()
+          assert.equal((await titles(page)).length, 4)
+          assert.deepEqual(await titles(peer), await titles(page))
+          assert.ok((await transfer()).every(report => report.sent === 0 && report.received === 0))
+          assert.ok(await page.evaluate(() => window.__audit.store.removeSession('B')))
+          assert.deepEqual(await page.evaluate(() => window.cancelledReminders), ['B'])
+        }
+        if (method === 'cloud') {
+          await drive(page, peer)
+          await check()
+        } else {
+          await echo(page, peer, check)
+        }
+      }), context => context.addInitScript(() => {
+        window.CapacitorCustomPlatform = { name: 'android' }
+        window.cancelledReminders = []
+        window.Capacitor = {
+          PluginHeaders: [{ name: 'WorkspaceFiles', methods: [
+            { name: 'cancelReminder', rtype: 'promise' }, { name: 'addListener', rtype: 'callback' },
+            { name: 'removeListener', rtype: 'promise' },
+          ] }],
+          nativeCallback: () => 'test',
+          nativePromise: async (_, method, args) => {
+            if (method === 'cancelReminder') window.cancelledReminders.push(args.sessionId)
+            return {}
+          },
+        }
+      }))
+  }
+
+  await run('sync counts shared reply and compression charges once while retaining independent turns', page =>
+    withPeer(page, async peer => {
+      await drive(page, peer)
+      await page.evaluate(async () => {
+        const a = window.__audit, f = a.fixtures
+        const usage = { input_tokens: 12000, output_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+        const model = 'deepseek-flash'
+        await a.db.saveSession(f.session({ id: 'origin', title: '标题',
+          messages: [f.user('1', '你好'), f.assistant('2', '收到', { model, usage })],
+          compressionUsage: [{ requestId: 'compression', createdAt: 30, model, usage, connection: { providerId: 'deepseek' } }],
+        }))
+      })
+      const totals = p => p.evaluate(async () => {
+        const a = window.__audit, stats = await a.usage.collectUsage(), models = await a.usage.collectModelUsage()
+        return [stats.total.requests, stats.total.outputTokens,
+          models.flatMap(m => m.days).reduce((n, day) => n + day.requests, 0)]
+      })
+      await cloud(page)
+      await cloud(peer)
+      for (const [index, device] of [page, peer].entries()) {
+        await device.evaluate(i => window.__audit.db.renameSession('origin', '标题' + i), index)
+      }
+      await cloud(page)
+      await cloud(peer)
+      await cloud(page)
+      for (const device of [page, peer]) {
+        assert.equal((await titles(device)).length, 2)
+        assert.deepEqual(await totals(device), [2, 2000, 2])
+      }
+      // Simulate a pre-upgrade copy. The sync ledger still proves its source.
+      await peer.evaluate(async () => {
+        const a = window.__audit
+        const copy = (await a.syncArchive.inventory()).find(row => row.id !== 'origin')
+        const session = await a.db.loadSession(copy.id)
+        delete session.usageOriginId
+        await a.db.saveSession(session)
+      })
+      assert.deepEqual(await totals(peer), [2, 2000, 2])
+      // Same title, time, ordinary message IDs and usage are insufficient proof.
+      await peer.evaluate(async () => {
+        const a = window.__audit
+        const copy = (await a.syncArchive.inventory()).find(row => row.id !== 'origin')
+        await a.db.saveSession({ ...await a.db.loadSession(copy.id), id: 'e'.repeat(32) })
+      })
+      assert.deepEqual(await totals(peer), [4, 4000, 4])
+      await page.evaluate(async () => {
+        const a = window.__audit, f = a.fixtures
+        for (const { id } of await a.syncArchive.inventory()) {
+          const chat = await a.db.loadSession(id)
+          const usage = chat.messages[1].usage
+          const extra = f.assistant('regenerate-' + id, '答复', { createdAt: 100, usage,
+            usageHistory: [{ createdAt: 100, requestId: 'new-' + id, usage }] })
+          await a.db.saveSession(a.branches.appendBranch(chat, '1', [extra]))
+        }
+      })
+      assert.deepEqual(await totals(page), [4, 4000, 4])
+      await page.evaluate(() => window.__audit.db.deleteSession('origin'))
+      assert.deepEqual(await totals(page), [3, 3000, 3])
+    }))
+
   await run('sync automatic cloud waits for setup, resumes from offline and only transfers committed edits', page =>
     withPeer(page, async peer => {
       const driveState = await drive(page, peer)
@@ -232,6 +412,26 @@ export const runSyncTransferCases = async run => {
       await pair(false)
       await page.getByText('对方未勾选信任，仅完成本次同步。').waitFor()
       for (const device of [page, peer]) assert.equal(await device.evaluate(() => window.testPeers), undefined)
+      // The first automatic handshake may still be transferring when pairing
+      // finishes. Let it close before editing, otherwise it can carry the edit
+      // before the packet-loss fixture has intercepted a single announcement.
+      await peer.evaluate(() => {
+        const bridge = window.freeseekSync
+        const { connect, close } = bridge
+        let initial
+        bridge.connect = async args => {
+          if (args.automatic) initial = args.id
+          return connect(args)
+        }
+        bridge.close = async args => {
+          const result = await close(args)
+          if (initial && args.id === initial) {
+            window.initialSyncClosed = true
+            Object.assign(bridge, { connect, close })
+          }
+          return result
+        }
+      })
       await pair(true)
       for (const device of [page, peer]) {
         await device.getByText('已配对。下次两边都打开应用时会自动同步。').waitFor()
@@ -244,7 +444,7 @@ export const runSyncTransferCases = async run => {
           window.__audit.store.useChatStore.subscribe(state => { if (state.importingHistory) window.importLocked = true })
         })
       }
-      await page.waitForTimeout(1000)
+      await peer.waitForFunction(() => window.initialSyncClosed, null, { timeout: 13000 })
       // Lose a whole discovery burst (unicast hint and multicast) after editing.
       // The next authenticated burst must recover before the 30s idle heartbeat.
       await peer.evaluate(() => {

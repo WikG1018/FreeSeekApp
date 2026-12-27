@@ -1,6 +1,72 @@
 import assert from 'node:assert/strict'
 
 export const runSyncArchiveCases = async (run) => {
+  await run('sync freezes inherited streams without stopping the source, including preexisting snapshots', async page => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const parent = f.session({ id: 'parent', messages: [
+        f.user('q', '问题'), f.assistant('a', '已收到部分', { status: 'streaming' }),
+      ] })
+      await a.seed([parent])
+      a.store.startInheritSession('parent')
+      const snapshot = a.store.useChatStore.getState().inheritFrom
+      const child = f.session({ id: 'child', inherited: { ...snapshot, messages: parent.messages },
+        messages: [f.user('next', '继续'), f.assistant('done', '完成')] })
+      await a.db.saveSession(child)
+      const check = async id => a.syncArchive.exportOne(id, await a.db.syncConversationRevision(id)).then(
+        blob => blob.size > 0, e => e.message)
+      return [parent.messages[1].status, snapshot.messages[1].status, snapshot.messages[1].blocks[0].text,
+        await check('child'), await check('parent')]
+    })
+    assert.deepEqual(result, ['streaming', 'stopped', '已收到部分', true, 'SYNC_BUSY'])
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    assert.equal(await page.evaluate(async () => {
+      const a = window.__audit
+      await a.syncArchive.exportOne('child', await a.db.syncConversationRevision('child'))
+      return (await a.db.loadSession('child')).inherited.messages[1].status
+    }), 'stopped')
+  })
+
+  await run('sync keeps live review gates but retires prior plans and stopped runtime or tool jobs', async page => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const answer = (id, status, extra = {}) => f.assistant(id, '计划', { task: {
+        plan: [], artifacts: [], steps: [], ...extra,
+        run: { id, mode: 'plan', status, revision: 1, criteria: [], met: [], budgetMinutes: 5, budgetRequests: 12,
+          segmentRequests: 1, totalRequests: 1, startedAt: 20, elapsedMs: 5,
+          ...(status === 'awaiting-input' && { question: '何时执行？' }),
+          ...(status === 'paused' && { reason: 'waiting-runtime', requestInFlight: true }) },
+      } })
+      const check = async id => a.syncArchive.exportOne(id, await a.db.syncConversationRevision(id)).then(
+        blob => blob.size > 0, e => e.message)
+      const plan = f.session({ id: 'plan', mode: 'agent', messages: [f.user('q', '开始'), answer('a', 'awaiting-review')] })
+      await a.db.saveSession(plan)
+      const review = await check('plan')
+      const question = a.branches.appendBranch(plan, 'a', [f.user('q2', '修改'), answer('a2', 'awaiting-input')])
+      await a.db.saveSession(question)
+      const needsInput = await check('plan')
+      const final = a.branches.appendBranch(question, 'a2', [f.user('q3', '现在'), answer('a3', 'completed')])
+      await a.db.saveSession(final)
+      const task = f.session({ id: 'job', mode: 'agent', messages: [f.user('j', '等待'),
+        answer('step', 'paused', { pendingRuntime: { id: 'install', tool: 'run_project_script', args: { path: 'demo.py' },
+          sourceIds: [], installRequested: true }, pendingMcp: { id: 'tool', tool: 'sample', args: {}, endpoint: 'fixture', submitted: true } })] })
+      await a.seed([task])
+      const waiting = await check('job')
+      await a.store.requestAgentRuntime('job', 'step', true)
+      const ended = a.store.endAgentRun('job', 'step')
+      await a.store.saveChatsBeforeRestart()
+      const saved = await a.db.loadSession('job')
+      const stopped = saved.messages[1].task
+      const legacy = a.readNativeSession({ ...task, messages: [task.messages[0], answer('step', 'stopped', {
+        pendingRuntime: { id: 'old' } })] })
+      return [review, needsInput, await check('plan'), waiting, ended, await check('job'),
+        stopped.run.status, !!stopped.pendingRuntime, !!stopped.pendingMcp, !!stopped.run.requestInFlight,
+        legacy.messages[1].task.run.status, localStorage.getItem('freeseek:agent-runtime-installs')]
+    })
+    assert.deepEqual(result, ['SYNC_BUSY', 'SYNC_BUSY', true, 'SYNC_BUSY', true, true, 'stopped', false, false, false, 'stopped', null])
+  })
+
   await run('sync transfers one committed conversation with branches, artifacts and voice originals only', async (page) => {
     const result = await page.evaluate(async () => {
       const a = window.__audit, f = a.fixtures, sync = a.syncArchive

@@ -1,5 +1,13 @@
 import type { SyncErrorCode } from './types.js'
 
+// Only failures scoped to a single chat may be deferred. A busy database,
+// cancelled transfer or another active sync must still stop the entire pass.
+export class ConversationBusy extends Error {
+  constructor() { super('SYNC_BUSY') }
+}
+export const deferredConversation = (error: unknown) =>
+  error instanceof ConversationBusy || (error instanceof Error && error.message === 'SYNC_INCOMPLETE')
+
 export const fail = (code: SyncErrorCode): never => {
   throw new Error(code)
 }

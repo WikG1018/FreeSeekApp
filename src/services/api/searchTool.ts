@@ -36,8 +36,20 @@ const parameters = {
   required: ['query', 'count'],
   additionalProperties: false,
 }
-export type SearchInput = { query: string; count: number }
-export type SearchOutput = { text: string; isError?: boolean; sourceUrls?: string[]; references?: string[]; images?: string[] }
+export type SearchInput = {
+  query: string
+  count: number
+  type?: 'text_to_image' | 'image_to_image'
+  image?: Blob
+}
+export type SearchOutput = {
+  pictures?: import('../chat/pictures.js').PictureHit[]
+  text: string
+  isError?: boolean
+  sourceUrls?: string[]
+  references?: string[]
+  images?: string[]
+}
 export type SearchTool = {
   execute: (input: SearchInput, timeoutMs: number) => Promise<SearchOutput>
   unavailable: () => void

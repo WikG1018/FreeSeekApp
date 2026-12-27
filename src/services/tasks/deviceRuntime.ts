@@ -145,9 +145,42 @@ export const officeReportTool = {
     ['basis', 'sources']
   ),
 }
+export type TestCounts = {
+  passed: number
+  failed: number
+  skipped: number
+  expectedFailures: number
+  notRun: number
+}
+
+export const validTestCounts = (value: unknown): value is TestCounts =>
+  !!value && typeof value === 'object' && ['passed', 'failed', 'skipped', 'expectedFailures', 'notRun']
+    .every(key => {
+      const count = (value as Record<string, unknown>)[key]
+      return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+    })
+
+export const runtimeOutputProblem = (outputs: unknown) => {
+  if (!Array.isArray(outputs)) { return undefined }
+  const names = new Set<string>()
+  for (const path of outputs) {
+    if (typeof path !== 'string') { continue }
+    const name = path.split('/').pop() ?? ''
+    if (name.toLowerCase() === 'result.json') {
+      return 'Rename result.json in both the script and outputs before running. This name is reserved for the runtime receipt.'
+    }
+    if (name.length > 90 || names.has(name.toLowerCase())) {
+      return 'Use distinct output file names up to 90 characters, including files in different directories.'
+    }
+    names.add(name.toLowerCase())
+  }
+  return undefined
+}
+
 type Result = {
   output: string
   assertions: number
+  testCounts?: TestCounts
   exitCode: number
   files?: { name: string; blob: Blob; sha256: string }[]
   receipt?: OfficeReceipt
@@ -234,6 +267,8 @@ export async function prepareRuntimeInput(
       sources,
     }
   } else {
+    const problem = runtimeOutputProblem(job.args.outputs)
+    if (problem) { throw Error(problem) }
     if (!job.projectHash || (await projectDigest(project)) !== job.projectHash) {
       throw Error('runtime-project-changed')
     }
@@ -442,13 +477,12 @@ export async function executeRuntimeJob(
   if (!Number.isInteger(data.exitCode)) {
     throw Error('runtime-output')
   }
+  const testCounts = job.args.tests === true && validTestCounts(data.testCounts) ? data.testCounts : undefined
   const result: Result = {
     exitCode: data.exitCode,
     output: String(data.output ?? '').slice(-8000),
-    assertions:
-      job.args.tests === true && Number.isSafeInteger(data.assertions) && data.assertions > 0
-        ? data.assertions
-        : 0,
+    assertions: !data.exitCode && testCounts ? testCounts.passed : 0,
+    testCounts,
   }
   if (data.exitCode) {
     return result

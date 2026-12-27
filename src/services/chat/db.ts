@@ -9,7 +9,7 @@ import {
   type Session,
   type SessionSummary,
 } from './types.js'
-import { sessionOriginalIds } from './sessionData.js'
+import { sessionOriginalIds, settleStoredHistory } from './sessionData.js'
 import type { PendingSend, PendingSendMove, PendingSendRecord } from './pendingSend.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { useStorageHeadroom } from '../storageHeadroom.js'
@@ -1278,7 +1278,7 @@ export const loadSession = async (id: string): Promise<Session | undefined> => {
     return undefined
   }
   const compression = compressionRecord(progress)
-  const session = withCompressionRecord(await unpackSession(record), compression)
+  const session = settleStoredHistory(withCompressionRecord(await unpackSession(record), compression))
   editVersions.set(session, {
     exists: true,
     revision: summary?.revision,
@@ -1535,13 +1535,16 @@ export const loadAllSessions = async (): Promise<Session[]> => {
 }
 
 type UsageIndexRow = {
+  // Older Android projections did not include the standalone image search counter.
+  schema: 2
   id: string
+  usageOriginId?: string
   revision: string
   vaultRevision?: string
   entries: UsageEntry[]
 }
 
-type UsageRow = Pick<UsageIndexRow, 'id' | 'entries'> & { title: string }
+type UsageRow = Pick<UsageIndexRow, 'id' | 'usageOriginId' | 'entries'> & { title: string; createdAt: number }
 type UsagePage = (ids: string[]) => Promise<{ count: number; records: Session[] }>
 const usageRows = new Map<string, UsageIndexRow>()
 const usageMatches = (
@@ -1549,7 +1552,8 @@ const usageMatches = (
   summary?: StoredSessionSummary
 ): row is UsageIndexRow =>
   !!summary?.revision &&
-  row?.revision === summary.revision &&
+  row?.schema === 2 &&
+  row.revision === summary.revision &&
   row.vaultRevision === summary.vaultRevision
 
 // On Android a cold read of large conversations has to pass through the WebView
@@ -1642,7 +1646,10 @@ const readUsageSnapshot = async (
     }
     const reuse = (row: UsageIndexRow | undefined, summary: StoredSessionSummary | undefined) => {
       if (summary && usageMatches(row, summary)) {
-        result.set(summary.id, { id: summary.id, title: summary.title, entries: row.entries })
+        result.set(summary.id, {
+          id: summary.id, title: summary.title, createdAt: summary.createdAt,
+          entries: row.entries, usageOriginId: row.usageOriginId,
+        })
         return true
       }
       return false
@@ -1661,7 +1668,7 @@ const readUsageSnapshot = async (
           row &&
           active.has(row.id) &&
           Array.isArray(row.entries) &&
-          row.entries.every((e) => e?.usage && Number.isFinite(e.createdAt)) &&
+          row.entries.every((e) => e?.usage && typeof e.usageId === 'string' && Number.isFinite(e.createdAt)) &&
           reuse(row, index.get(row.id))
         ) {
           usageRows.set(row.id, row)
@@ -1674,13 +1681,15 @@ const readUsageSnapshot = async (
       const { id, title } = session
       const entries = sessionUsageEntries(session)
       const summary = index.get(id)
-      result.set(id, { id, title: summary?.title ?? title, entries })
+      const usageOriginId = session.usageOriginId
+      result.set(id, { id, title: summary?.title ?? title, createdAt: summary?.createdAt ?? session.createdAt, entries, usageOriginId })
       if (summary?.revision) {
-        const row = {
+        const row: UsageIndexRow = {
+          schema: 2,
           id,
           revision: summary.revision,
           vaultRevision: summary.vaultRevision,
-          entries,
+          entries, usageOriginId,
         }
         fresh.push(row)
       }
@@ -2470,7 +2479,12 @@ export type HistoryImportPreview = {
   usingStagingStores: boolean
 }
 
-export type ExpectedConversation = { id: string; revision: string | null; background?: AbortSignal }
+export type ExpectedConversation = {
+  id: string
+  revision: string | null
+  background?: AbortSignal
+  preserveReminder?: boolean
+}
 export type VaultRepairs = {
   originals: ReadonlyMap<string, string | null>
   verifiedRevisions: ReadonlyMap<string, string>
@@ -2632,14 +2646,16 @@ const commitMergedRecords = async (
           (current ? await syncRevision(files, current) : null) !== expected.revision) {
           throw new BackupError('backupMergeChanged')
         }
-        if (pendingRecord(await state.get(pendingSendKey(id)))) {
-          throw new BackupError('backupConversationBusy')
-        }
       }
       if (current && (!choice || !useBackup.has(id))) {
         kept += 1
         await cursor.delete()
         continue
+      }
+      // A pending draft and its originals belong to the local chat, outside the ZIP.
+      // Recheck in this transaction even when another window queued it after preview.
+      if (pendingRecord(await state.get(pendingSendKey(id)))) {
+        throw new BackupError(expected ? 'backupConversationBusy' : 'backupPendingSend')
       }
       if (choice && (!current || !sameConversationVersion(current, choice))) {
         throw new BackupError('backupMergeChanged')

@@ -5,6 +5,7 @@ declare const styles: {
   readonly "files": string;
   readonly "filesWithDocuments": string;
   readonly "bubble": string;
+  readonly "remembered": string;
   readonly "bottom": string;
   readonly "alwaysShow": string;
   readonly "editor": string;

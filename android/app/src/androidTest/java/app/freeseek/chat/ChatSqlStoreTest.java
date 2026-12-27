@@ -146,12 +146,13 @@ public class ChatSqlStoreTest {
 
     @Test public void usagePageOnlyReturnsBillingFieldsFromInlineChunkedAndPackedChats() throws Exception {
         activate();
-        String json = "{\"id\":\"bill\",\"title\":\"private title\",\"messages\":["
+        String json = "{\"id\":\"bill\",\"usageOriginId\":\"origin\",\"title\":\"private title\",\"messages\":["
             + "{\"role\":\"user\",\"content\":\"private question\"},"
-            + "{\"role\":\"assistant\",\"model\":\"requested\",\"responseModel\":\"reported\","
+            + "{\"role\":\"assistant\",\"id\":\"answer\",\"model\":\"requested\",\"responseModel\":\"reported\","
             + "\"connection\":{\"providerId\":\"connection1\",\"revision\":\"private\"},"
             + "\"blocks\":[{\"text\":\"private %s\"}],"
-            + "\"usageHistory\":[{\"usage\":{\"input_tokens\":8,\"cache_counts\":null},\"createdAt\":123},"
+            + "\"usageHistory\":[{\"usage\":{\"input_tokens\":8,\"cache_counts\":null,"
+            + "\"standalone_search_requests\":2,\"standalone_image_requests\":1},\"createdAt\":123},"
             + "{\"providerId\":null,\"requestedModel\":\"chosen\",\"model\":\"provider\",\"createdAt\":456,"
             + "\"usage\":{\"cache_counts\":{\"input\":12,\"hit\":5},\"server_tool_use\":{\"tool_fetch\":3}}}]}],"
             + "\"inherited\":{\"messages\":[{\"usage\":{\"output_tokens\":999}}]},"
@@ -187,11 +188,15 @@ public class ChatSqlStoreTest {
             var messages = row.getJSONArray("messages");
             assertEquals(1, messages.length());
             var reply = messages.getJSONObject(0);
+            assertEquals("origin", row.getString("usageOriginId"));
+            assertEquals("answer", reply.getString("id"));
             assertEquals("reported", reply.getString("responseModel"));
             assertEquals("connection1", reply.getJSONObject("connection").getString("providerId"));
             var history = reply.getJSONArray("usageHistory");
             assertEquals(2, history.length());
             assertTrue(history.getJSONObject(0).getJSONObject("usage").isNull("cache_counts"));
+            assertEquals(2, history.getJSONObject(0).getJSONObject("usage").getInt("standalone_search_requests"));
+            assertEquals(1, history.getJSONObject(0).getJSONObject("usage").getInt("standalone_image_requests"));
             assertTrue(history.getJSONObject(1).has("providerId"));
             assertEquals("chosen", history.getJSONObject(1).getString("requestedModel"));
             assertEquals(3, history.getJSONObject(1).getJSONObject("usage").getJSONObject("server_tool_use").getInt("tool_fetch"));

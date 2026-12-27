@@ -1,6 +1,8 @@
-import { useEffect, useId, useState } from 'react'
+import { setMemorySync, useAssistantLibrary } from '../../services/assistants/library.js'
+import { useEffect, useId, useLayoutEffect, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
+  perform,
   forgetCloudConfig,
   hasCloudConfig,
   hostLan,
@@ -11,6 +13,7 @@ import {
   syncCloud,
   type CloudConfig,
 } from '../../services/sync/index.js'
+import { logEvent } from '../../services/diagnostics/log.js'
 import { Button } from '../base/Button.js'
 import { openExternal } from '../../utils/openExternal.js'
 import { IconEyeOffOutline16, IconEyeOutline16, IconRightUpOutline14 } from '../base/icons.js'
@@ -18,11 +21,20 @@ import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { Row, Section, SwitchRow } from './SettingsRows.js'
 import { PairingInput, PairingInvite } from './SyncPairing.js'
+import { useSettingsLeave } from './useSettingsLeave.js'
 import { LastSync, revealSyncFeedback, useSyncTransfer } from './SyncTransfer.js'
 import { forgetDevice, trustedDevices, type TrustedDevice } from '../../services/sync/devices.js'
 import { useSettings } from '../../services/settings.js'
 import {
-  clearStatus, configureSync, flagKey, isEnabled, optedIn, setAutomatic, type Method,
+  runManually,
+  clearStatus,
+  configureSync,
+  flagKey,
+  isEnabled,
+  optedIn,
+  pauseCloudEdits,
+  setAutomatic,
+  type Method,
 } from '../../services/sync/signals.js'
 import styles from './SyncSettings.module.css'
 
@@ -56,6 +68,8 @@ const useMethod = (method: Method) => {
 export const SyncPage = ({ open }: { open: (page: Method) => void }) => {
   const t = useTranslate()
   const native = supportsNativeSync()
+  const library = useAssistantLibrary((s) => s.data)
+  const [error, setError] = useState(false)
   return (
     <>
       <Section title={t('syncMethods')}>
@@ -76,6 +90,24 @@ export const SyncPage = ({ open }: { open: (page: Method) => void }) => {
           />
         )}
       </Section>
+      {library.enabled && (
+        <Section>
+          <SwitchRow
+            label={t('memorySync')}
+            description={t('memorySyncHelp')}
+            checked={Boolean(library.syncMemory)}
+            change={(value) => {
+              setError(false)
+              void setMemorySync(value).catch(() => setError(true))
+            }}
+          />
+          {error && (
+            <p role="alert" className={styles.error}>
+              {t('syncFlagFailed')}
+            </p>
+          )}
+        </Section>
+      )}
       <div className={styles.notes}>
         {native && <p>{t('syncManual')}</p>}
         <p>{t('syncScope')}</p>
@@ -199,12 +231,38 @@ export const SyncCloudPage = () => {
   const [custom, setCustom] = useState(false)
   const [remember, setRemember] = useState(false)
   const [auto, setAuto] = useState(() => optedIn('syncCloud'))
-  const [dirty, setDirty] = useState(false)
+  const [pendingAuto, setPendingAuto] = useState(false)
+  const [baseline, setBaseline] = useState(blank)
+  // Keep an edit for the original credentials in this mounted form only.
+  // A different address or account must never receive it.
+  const [originalPasswordEdit, setOriginalPasswordEdit] = useState<string>()
+  const [retrySave, setRetrySave] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const identityChanged = config.baseUrl !== baseline.baseUrl || config.username !== baseline.username
+  const dirty = pendingAuto || identityChanged || config.password !== baseline.password || config.passphrase !== baseline.passphrase
   const [saved, setSaved] = useState(false)
   const [loading, setLoading] = useState(native && method.enabled)
+  const [erase, setErase] = useState(false)
+  const canErase = useAssistantLibrary(({ data }) => !!data.cloudMemoryWritten && !data.syncMemory)
   const [forget, setForget] = useState(false)
   const [message, setMessage] = useState<TranslationKey>()
-  const disabled = transfer.busy || loading
+  const disabled = transfer.busy || loading || saving
+  const suspend = native && (dirty || saving || retrySave)
+  const paused = native && auto && saved && (dirty || retrySave)
+  useLayoutEffect(() => {
+    if (!suspend) { return undefined }
+    logEvent('ui', 'cloud.auto.pause', { editing: true })
+    const resume = pauseCloudEdits()
+    return () => {
+      resume()
+      logEvent('ui', 'cloud.auto.resume', { enabled: optedIn('syncCloud') })
+    }
+  }, [suspend])
+  // A running transfer owns the single leave guard until it settles.
+  const leave = useSettingsLeave(!transfer.busy && (dirty || retrySave), {
+    saving,
+    detail: paused && !retrySave && optedIn('syncCloud') ? t('syncDiscardHint') : undefined,
+  })
 
   useEffect(() => {
     // Turning sync off must not decrypt a stored password, even to check whether it exists.
@@ -213,12 +271,20 @@ export const SyncCloudPage = () => {
     }
     let current = true
     if (!method.enabled) {
-      void hasCloudConfig().then((present) => {
-        if (current) { setSaved(present) }
-      }).catch(() => {
-        if (current) { setMessage('syncLoadFailed') }
-      })
-      return () => { current = false }
+      void hasCloudConfig()
+        .then((present) => {
+          if (current) {
+            setSaved(present)
+          }
+        })
+        .catch(() => {
+          if (current) {
+            setMessage('syncLoadFailed')
+          }
+        })
+      return () => {
+        current = false
+      }
     }
     setLoading(true)
     void readCloudConfig()
@@ -229,6 +295,7 @@ export const SyncCloudPage = () => {
         setSaved(!!stored)
         if (stored) {
           setConfig(stored)
+          setBaseline(stored)
           setCustom(stored.baseUrl !== nutstore)
           setRemember(true)
         }
@@ -250,7 +317,11 @@ export const SyncCloudPage = () => {
 
   const clearForm = () => {
     setConfig(blank)
-    setDirty(false)
+    setBaseline(blank)
+    setOriginalPasswordEdit(undefined)
+    setPendingAuto(false)
+    setAuto(optedIn('syncCloud'))
+    setRetrySave(false)
     setCustom(false)
     setRemember(false)
     transfer.reset()
@@ -275,17 +346,52 @@ export const SyncCloudPage = () => {
   }
   const edit = (field: keyof CloudConfig, value: string) => {
     setMessage(undefined)
-    if (optedIn('syncCloud')) {
-      try { setAutomatic('syncCloud', false) } catch { setMessage('syncFlagFailed'); return }
-    }
-    setDirty(true)
+    setRetrySave(false)
     transfer.reset()
-    // A saved drive password must never follow an edit to a different endpoint.
-    setConfig((previous) => ({
-      ...previous,
-      ...(field === 'baseUrl' || (saved && field === 'username') ? { password: '' } : {}),
-      [field]: value,
-    }))
+    if (field === 'password' && saved && !identityChanged) {
+      setOriginalPasswordEdit(value === baseline.password ? undefined : value)
+    }
+    setConfig((previous) => {
+      const next = { ...previous, [field]: value }
+      // A password can only be restored to the exact account we read it from.
+      if (field === 'baseUrl' || (saved && field === 'username')) {
+        next.password = saved && next.baseUrl === baseline.baseUrl && next.username === baseline.username
+          ? originalPasswordEdit ?? baseline.password : ''
+      }
+      return next
+    })
+  }
+  const saveTarget = async (target: CloudConfig) => {
+    setSaving(true)
+    setMessage(undefined)
+    try {
+      await saveCloudConfig(target)
+      setSaved(true)
+      setRemember(true)
+      setAutomatic('syncCloud', auto)
+      setPendingAuto(false)
+      setOriginalPasswordEdit(undefined)
+      setConfig(target)
+      setBaseline(target)
+      logEvent('ui', 'cloud.settings.saved', { retried: retrySave })
+      setRetrySave(false)
+    } catch {
+      logEvent('ui', 'cloud.settings.failed', { retried: retrySave }, 'warn')
+      // After a completed transfer to a new destination, do not schedule a
+      // background upload to the old one if the secret store failed.
+      if (optedIn('syncCloud')) {
+        try { setAutomatic('syncCloud', false) } catch {
+          setMessage('syncFlagFailed')
+          setRetrySave(true)
+          return
+        }
+      }
+      setRetrySave(true)
+      setPendingAuto(auto)
+      setMessage('syncRememberFailed')
+    } finally {
+      setSaving(false)
+    }
   }
   const sync = async () => {
     const target = { ...config, username: config.username.trim(), baseUrl: config.baseUrl.trim() }
@@ -294,27 +400,26 @@ export const SyncCloudPage = () => {
     if (invalid) {
       return
     }
+    if (retrySave) {
+      await saveTarget(target)
+      return
+    }
     const completed = await transfer.start(
       (options) => syncCloud(target, options),
       target.passphrase
     )
-    if (completed && native && (remember || auto)) {
-      setLoading(true)
-      try {
-        await saveCloudConfig(target)
-        setSaved(true)
-        setRemember(true)
-        setDirty(false)
-        setAutomatic('syncCloud', auto)
-      } catch {
-        setMessage('syncRememberFailed')
-      } finally {
-        setLoading(false)
+    if (completed) {
+      if (native && (remember || auto)) {
+        await saveTarget(target)
+      } else {
+        setBaseline(target)
+        setConfig(target)
       }
     }
   }
   return (
     <>
+      {leave.dialog}
       <Section>
         <SwitchRow
           checked={method.enabled}
@@ -403,45 +508,58 @@ export const SyncCloudPage = () => {
                 <SwitchRow
                   checked={auto}
                   label={t('syncAuto')}
-                  description={t('syncAutoHelp')}
+                  badge={paused ? <span className={styles.paused}>{t('syncPaused')}</span> : undefined}
+                  description={t(paused ? 'syncEditHint' : 'syncAutoHelp')}
                   disabled={disabled}
                   change={(checked) => {
                     try {
-                      if (!checked || (saved && !dirty)) { setAutomatic('syncCloud', checked) }
+                      if (!checked || (saved && !dirty && !retrySave)) {
+                        setAutomatic('syncCloud', checked)
+                        setPendingAuto(false)
+                      } else {
+                        // A request made while editing must not activate the
+                        // stored account until "Sync and save" succeeds.
+                        setPendingAuto(saved)
+                      }
                       setAuto(checked)
-                    } catch { setMessage('syncFlagFailed') }
-                  }}
-                />
-                {!auto && <SwitchRow
-                  checked={remember}
-                  change={(checked) => {
-                    if (!checked && saved) {
-                      setForget(true)
-                    } else {
-                      setRemember(checked)
+                    } catch {
+                      setMessage('syncFlagFailed')
                     }
                   }}
-                  disabled={disabled}
-                  label={t('syncSecureSave')}
-                  description={t('syncSaveHint')}
-                />}
+                />
+                {!auto && (
+                  <SwitchRow
+                    checked={remember}
+                    change={(checked) => {
+                      if (!checked && saved) {
+                        setForget(true)
+                      } else {
+                        setRemember(checked)
+                      }
+                    }}
+                    disabled={disabled}
+                    label={t('syncSecureSave')}
+                    description={t('syncSaveHint')}
+                  />
+                )}
               </div>
             )}
           </Section>
-          {auto && (!saved || dirty) && <p className={styles.notice}>{t('syncFirst')}</p>}
+          {auto && !saved && !retrySave && <p className={styles.notice}>{t('syncFirst')}</p>}
           <div className={styles.start}>
             {!transfer.busy && (
               <Button block disabled={disabled} onClick={sync}>
-                {t('syncNow')}
+                {t(saving ? 'syncSavingSettings' : retrySave ? 'syncRetrySave' :
+                  native && saved && dirty && (remember || auto) ? 'syncAndSave' : 'syncNow')}
               </Button>
             )}
             {transfer.feedback}
           </div>
-          {!transfer.busy && <LastSync method="syncCloud" />}
+          {!transfer.busy && !retrySave && <LastSync method="syncCloud" previous={saved && identityChanged} />}
         </>
       )}
       {message &&
-        (message === 'syncForgot' ? (
+        (message === 'syncForgot' || message === 'memoryEraseDone' ? (
           <p className={styles.help} role="status" ref={revealSyncFeedback}>
             {t(message)}
           </p>
@@ -452,9 +570,7 @@ export const SyncCloudPage = () => {
         ))}
       {native &&
         message !== 'syncForgot' &&
-        (saved ||
-          message === 'syncLoadFailed' ||
-          message === 'syncForgetFailed') && (
+        (saved || message === 'syncLoadFailed' || message === 'syncForgetFailed') && (
           <Section>
             <Row
               label={t('syncForget')}
@@ -464,6 +580,64 @@ export const SyncCloudPage = () => {
             />
           </Section>
         )}
+      {canErase && method.enabled && (
+        <Section>
+          <Row
+            label={t('memoryEraseCloud')}
+            danger
+            disabled={disabled}
+            onClick={() => setErase(true)}
+          />
+        </Section>
+      )}
+      {erase && (
+        <Modal
+          centered
+          title={t('memoryEraseCloud')}
+          dismissible={!loading}
+          onClose={() => setErase(false)}
+          footer={
+            <>
+              <Button variant="outlined" disabled={loading} onClick={() => setErase(false)}>
+                {t('cancel')}
+              </Button>
+              <Button
+                variant="danger"
+                disabled={loading}
+                onClick={async () => {
+                  const error = validationError(config)
+                  if (error) {
+                    setMessage(error)
+                    setErase(false)
+                    return
+                  }
+                  setLoading(true)
+                  try {
+                    const signal = new AbortController().signal
+                    await runManually(() =>
+                      perform({ signal, onProgress: () => {} }, async (id) => {
+                        await (
+                          await import('../../services/sync/cloud.js')
+                        ).clearCloudMemory(id, config, signal)
+                      })
+                    )
+                    setMessage('memoryEraseDone')
+                  } catch {
+                    setMessage('memoryEraseError')
+                  } finally {
+                    setLoading(false)
+                    setErase(false)
+                  }
+                }}
+              >
+                {t('memoryEraseCloud')}
+              </Button>
+            </>
+          }
+        >
+          <p className={styles.notice}>{t('memoryEraseExplain')}</p>
+        </Modal>
+      )}
       {forget && (
         <Modal
           centered
@@ -490,7 +664,7 @@ export const SyncCloudPage = () => {
 
 const PairedDevices = () => {
   const t = useTranslate()
-  const locale = useSettings(state => state.locale)
+  const locale = useSettings((state) => state.locale)
   const [devices, setDevices] = useState<Pick<TrustedDevice, 'id' | 'platform' | 'added'>[]>([])
   const [auto, setAuto] = useState(() => optedIn('syncLan'))
   const [failure, setFailure] = useState(false)
@@ -498,46 +672,98 @@ const PairedDevices = () => {
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     let current = true
-    void trustedDevices().then(peers => {
-      if (current) { setDevices(peers.map(({ id, platform, added }) => ({ id, platform, added }))) }
-    }).catch(() => { if (current) { setFailure(true) } })
-    return () => { current = false }
+    void trustedDevices()
+      .then((peers) => {
+        if (current) {
+          setDevices(peers.map(({ id, platform, added }) => ({ id, platform, added })))
+        }
+      })
+      .catch(() => {
+        if (current) {
+          setFailure(true)
+        }
+      })
+    return () => {
+      current = false
+    }
   }, [])
   const remove = async () => {
     setBusy(true)
     try {
       await forgetDevice(removing || undefined)
-      setDevices(devices.filter(device => removing && device.id !== removing))
+      setDevices(devices.filter((device) => removing && device.id !== removing))
       setAuto(optedIn('syncLan'))
       setFailure(false)
-    } catch { setFailure(true) }
-    finally { setBusy(false); setRemoving(undefined) }
+    } catch {
+      setFailure(true)
+    } finally {
+      setBusy(false)
+      setRemoving(undefined)
+    }
   }
-  if (!devices.length && !failure) { return null }
-  return <>
-    <Section title={t('syncPeers')}>
-      {!!devices.length && <SwitchRow label={t('syncAuto')} description={t('syncLanAutoHelp')}
-        checked={auto} disabled={busy} change={value => {
-          try { setAutomatic('syncLan', value); setAuto(value) } catch { setFailure(true) }
-        }} />}
-      {devices.map(device => (
-        <Row key={device.id} label={device.platform + ' · ' + device.id.slice(0, 6).toUpperCase()}
-          description={new Date(device.added).toLocaleString(locale)} value={t('syncRemove')}
-          onClick={() => setRemoving(device.id)} disabled={busy} />
-      ))}
-      {failure && !devices.length && <Row label={t('syncRemoveAll')} danger onClick={() => setRemoving('')} />}
-    </Section>
-    {failure && <p className={styles.error} role="alert">{t('syncSecret')}</p>}
-    {removing !== undefined && (
-      <Modal centered title={t('syncRemoveQuestion')} onClose={() => setRemoving(undefined)}
-        dismissible={!busy} footer={<>
-          <Button variant="outlined" disabled={busy} onClick={() => setRemoving(undefined)}>{t('cancel')}</Button>
-          <Button variant="danger" disabled={busy} onClick={() => void remove()}>{t('syncRemove')}</Button>
-        </>}>
-        {t('syncRemoveHelp')}
-      </Modal>
-    )}
-  </>
+  if (!devices.length && !failure) {
+    return null
+  }
+  return (
+    <>
+      <Section title={t('syncPeers')}>
+        {!!devices.length && (
+          <SwitchRow
+            label={t('syncAuto')}
+            description={t('syncLanAutoHelp')}
+            checked={auto}
+            disabled={busy}
+            change={(value) => {
+              try {
+                setAutomatic('syncLan', value)
+                setAuto(value)
+              } catch {
+                setFailure(true)
+              }
+            }}
+          />
+        )}
+        {devices.map((device) => (
+          <Row
+            key={device.id}
+            label={device.platform + ' · ' + device.id.slice(0, 6).toUpperCase()}
+            description={new Date(device.added).toLocaleString(locale)}
+            value={t('syncRemove')}
+            onClick={() => setRemoving(device.id)}
+            disabled={busy}
+          />
+        ))}
+        {failure && !devices.length && (
+          <Row label={t('syncRemoveAll')} danger onClick={() => setRemoving('')} />
+        )}
+      </Section>
+      {failure && (
+        <p className={styles.error} role="alert">
+          {t('syncSecret')}
+        </p>
+      )}
+      {removing !== undefined && (
+        <Modal
+          centered
+          title={t('syncRemoveQuestion')}
+          onClose={() => setRemoving(undefined)}
+          dismissible={!busy}
+          footer={
+            <>
+              <Button variant="outlined" disabled={busy} onClick={() => setRemoving(undefined)}>
+                {t('cancel')}
+              </Button>
+              <Button variant="danger" disabled={busy} onClick={() => void remove()}>
+                {t('syncRemove')}
+              </Button>
+            </>
+          }
+        >
+          {t('syncRemoveHelp')}
+        </Modal>
+      )}
+    </>
+  )
 }
 
 export const SyncLanPage = () => {

@@ -9,7 +9,7 @@ export type Notice = {
   /** 模板答复使用正文样式；其余统一为红色错误提示。 */
   presentation?: 'response'
   /** 需要用户处理的问题附带的操作 */
-  action?: 'apiKey' | 'topUp' | 'openCodeConsole' | 'newChat' | 'compression'
+  action?: 'apiKey' | 'searchKey' | 'topUp' | 'openCodeConsole' | 'newChat' | 'compression'
 }
 
 export const contextReplyWasRejected = (message?: TranslationMessage) =>
@@ -41,10 +41,56 @@ const localizeErrorText = (text: string) => {
   return local ? translate(local.key, local.params) : text
 }
 
+// Use the same explanation in the conversation and the paused send queue.
+// Never infer the cause of an old error from the device's current network.
+export const replyFailureDetail = (reply: AssistantMessage): TranslationMessage | undefined => {
+  const error = reply.error
+  if (!error) {
+    return
+  }
+  const { kind, status, localMessage: local } = error
+  if (kind === 'network' || kind === 'interrupted') {
+    if (error.offline && (!local || [
+      'streamIdleTimeout', 'streamProgressTimeout', 'streamConnectionLost',
+      'providerNetworkError', 'providerInterrupted',
+    ].includes(local.key))) {
+      return { key: 'replyDeviceOffline' }
+    }
+    if (local?.key === 'streamProgressTimeout' && !reply.blocks.some((block) =>
+      block.type === 'text' ? block.text.trim() :
+        block.type === 'thinking' ? block.thinking.trim() : true
+    )) {
+      return { key: 'replyNoContentTimeout' }
+    }
+    if (kind === 'network' && (!local || local.key === 'providerNetworkError')) {
+      return { key: 'replyConnectionFailed' }
+    }
+  }
+  if (kind === 'http' && local?.key !== 'replyInsufficientBalance') {
+    if (status === 504 || status === 524) {
+      return { key: 'replyServiceTimeout' }
+    }
+    if (status === 408) {
+      return { key: 'replyRequestTimeout' }
+    }
+    if (status === 429) {
+      return { key: 'replyRateLimited' }
+    }
+    if (status && status >= 500) {
+      if (local?.key === 'replyServiceTimeout' || local?.key === 'completionServerBusyToast') {
+        return local
+      }
+      return { key: status === 529 ? 'completionServerBusyToast' : 'replyServiceUnavailable' }
+    }
+  }
+  return local
+}
+
 /** 回复出错或未正常结束时展示的提示 */
 export const describeReply = (reply: AssistantMessage): Notice | null => {
   if (reply.status === 'error' && reply.error) {
-    const { kind, status, localMessage } = reply.error
+    const { kind, status } = reply.error
+    const localMessage = replyFailureDetail(reply)
     if (previousOfficialTurnLimit(reply)) {
       return { text: translate('replyTurnLegacy') }
     }
@@ -61,7 +107,7 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
       }
     }
     if (kind === 'network') {
-      return { text: localMessage ? message : translate('commonNetworkErrorToast') }
+      return { text: localMessage && isTranslationKey(localMessage.key) ? message : translate('replyConnectionFailed') }
     }
     if (kind === 'interrupted' && !message) {
       return { text: translate('providerInterrupted') }
@@ -104,6 +150,14 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
         action: lengthWithoutRecovery ? undefined : 'newChat',
       }
     }
+    if (localMessage && /^(?:photo|thirdPartySearch)/.test(localMessage.key)) {
+      if (localMessage.key === 'photoKey' || localMessage.key === 'thirdPartySearchMissingKey') {
+        const official = reply.connection?.providerId === 'deepseek' && supportsOfficialChatExtensions(reply.model ?? '')
+        return { text: message, action: official ? 'apiKey' : 'searchKey' }
+      }
+      if (localMessage.key === 'photoBalance') { return { text: message, action: 'topUp' } }
+      return { text: message }
+    }
     switch (localMessage?.key === 'replyInsufficientBalance' ? 'insufficientBalance' : classifyStatus(status)) {
       case 'unauthorized':
         return { text: translate('replyInvalidApiKey'), action: 'apiKey' }
@@ -114,7 +168,7 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
       case 'rateLimited':
         return { text: translate('replyRateLimited') }
       case 'serverBusy':
-        return { text: translate('completionServerBusyToast') }
+        return { text: kind === 'http' ? message : translate('completionServerBusyToast') }
       default:
         return message ? { text: message } : null
     }

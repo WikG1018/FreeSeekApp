@@ -1,9 +1,13 @@
+import { pictureIntent, usePictureApproval } from '../../services/api/imageSearch.js'
+import { preparePictureDraft, pictureSearchEnabled } from '../../services/chat/photoTurn.js'
+import { PictureApproval } from '../search/Pictures.js'
 import clsx from 'clsx'
 import { Capacitor } from '@capacitor/core'
 import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type RefObject,
@@ -72,7 +76,7 @@ import { AgentQuestionPanel } from './AgentQuestionPanel.js'
 import { WebcamDialog } from './WebcamDialog.js'
 import { useChatMode, useSessionAgent } from '../session/SessionAssistant.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
-import { isPlanWaitingForUser, TASK_ANSWER_LIMIT } from '../../services/tasks/runState.js'
+import { isPlanWaitingForUser } from '../../services/tasks/runState.js'
 import assistantStyles from '../settings/AssistantSettings.module.css'
 
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
@@ -83,6 +87,26 @@ export const ChatInput = memo(function ChatInput({
   sessionId: string | null
   editorRef?: RefObject<HTMLTextAreaElement>
 }) {
+  const decisionReply = useChatStore((state) => {
+    const session = sessionId !== null ? state.sessionCache[sessionId] : undefined
+    const tail = !isAgentDesktop() && session?.mode === 'agent' ? getVisibleMessages(session).at(-1) : undefined
+    return tail?.role === 'assistant' && tail.task?.run?.status === 'awaiting-input' &&
+      tail.task.run.pendingQuestion ? tail : undefined
+  })
+  const decision = decisionReply?.task?.run?.pendingQuestion
+  const blocked = useChatStore(state => !!decision &&
+    (state.importingHistory || (sessionId !== null && Object.hasOwn(state.streaming, sessionId))))
+  if (sessionId && decision && decisionReply?.task?.run) {
+    const id = JSON.stringify([sessionId, decisionReply.task.run.id, decision.id])
+    return (
+      <div className={styles.wrapper} data-testid="chat-composer">
+        <AgentQuestionPanel key={id} draftId={id} sessionId={sessionId} question={decision}
+          editorRef={editorRef} disabled={blocked}
+          onSubmit={(answer, typed) => answerAgentQuestion(sessionId, decisionReply.id, decision.id, answer, typed)}
+        />
+      </div>
+    )
+  }
   // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
   return (
     <Input
@@ -138,15 +162,6 @@ const Input = ({
   const setText = (value: string) => setDraftText(sessionId, value)
   const agent = useSessionAgent(sessionId)
   const mode = useChatMode(sessionId)
-  const decisionReply = useChatStore((state) => {
-    const session = sessionId !== null ? state.sessionCache[sessionId] : undefined
-    const tail = !isAgentDesktop() && session?.mode === 'agent' ? getVisibleMessages(session).at(-1) : undefined
-    return tail?.role === 'assistant' && tail.task?.run?.status === 'awaiting-input' &&
-      tail.task.run.pendingQuestion ? tail : undefined
-  })
-  const decision = decisionReply?.task?.run?.pendingQuestion
-  const [answerEditorId, setAnswerEditorId] = useState<string>()
-  const [answerErrorId, setAnswerErrorId] = useState<string>()
   const planReview = useChatStore((state) => {
     const session = sessionId !== null ? state.sessionCache[sessionId] : undefined
     const tail = session?.mode === 'agent' ? getVisibleMessages(session).at(-1) : undefined
@@ -386,38 +401,60 @@ const Input = ({
     !invalidAgent &&
     !(filesDisabled && attachments.length)
   const hasDraft = hasText || attachments.length > 0
-  const questionDisabled = importingHistory || busy || voice.active
   const stopSession = replyStop ? sessionId : null
   const sendLabel = t(queue?.editing ? 'sendQueueEditSave' : queueing ? 'sendQueueAdd' : 'send')
-  const answerLength = decision ? text.trim().length : 0
-  const answerTooLong = answerLength > TASK_ANSWER_LIMIT
-  const writingAnswer = !!decision && (answerEditorId === decision.id || !decision.choices.length)
-  const submitAgentAnswer = (answer: string) =>
-    !!decision && !!decisionReply && sessionId !== null && !questionDisabled &&
-    answerAgentQuestion(sessionId, decisionReply.id, decision.id, answer)
-  const send = () => {
-    if (decision) {
-      const answer = getDraft(sessionId).text.trim()
-      if (!answer || answer.length > TASK_ANSWER_LIMIT || questionDisabled) {
-        return
-      }
-      if (submitAgentAnswer(answer)) {
-        setText('')
-        composerEditor.finish()
-        if (isMobile) {
-          textareaRef.current?.blur()
-        }
-      } else {
-        setAnswerErrorId(decision.id)
-      }
-      return
-    }
+  const approvalControl = useRef<AbortController>()
+  useEffect(() => () => approvalControl.current?.abort(), [sessionId, draft, selection])
+  const showingPermission = usePictureApproval(s => s.items.some(a => a.sessionId === sessionId))
+  const explicitPicture = useMemo(() =>
+    hasText && text.length <= 10000 && mode !== 'agent' && agent?.search !== false &&
+    !attachments.some((a) => !a.isImage) && !!pictureIntent(text, !!attachments.length),
+    [hasText, text, attachments, mode, agent?.search]
+  )
+  const photoOn = useSettings((s) => pictureSearchEnabled(s, selection.providerId, selection.model))
+  const sendWithApproval = (approved = false) => {
     if (
       (busy && !queueing) || queue?.working ||
       useChatStore.getState().importingHistory ||
       voice.active ||
       !prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks, route)
     ) {
+      return
+    }
+    if (!approved && explicitPicture && photoOn) {
+      if (approvalControl.current && !approvalControl.current.signal.aborted) {
+        return
+      }
+      const controller = (approvalControl.current = new AbortController())
+      const captured = getDraft(sessionId)
+      composerEditor.finish()
+      void preparePictureDraft(
+        sessionId,
+        selection,
+        captured.text,
+        captured.attachments,
+        controller.signal
+      )
+        .then((accepted) => {
+          if (
+            !controller.signal.aborted &&
+            accepted !== false &&
+            getDraft(sessionId) === captured &&
+            useChatStore.getState().activeId === sessionId
+          ) {
+            sendWithApproval(true)
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            showToast({ key: 'photoNoAccess' })
+          }
+        })
+        .finally(() => {
+          if (approvalControl.current === controller) {
+            approvalControl.current = undefined
+          }
+        })
       return
     }
     // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。
@@ -436,6 +473,7 @@ const Input = ({
     }
   }
 
+  const send = () => sendWithApproval()
   const latestSend = useRef(send)
   latestSend.current = send
   useEffect(() => {
@@ -483,6 +521,7 @@ const Input = ({
   return (
     <div data-testid="chat-composer" className={styles.wrapper} data-editor-expanded={composerEditor.open || undefined}>
       <div className={styles.composerTools} aria-hidden={composerEditor.open || undefined}>
+        <PictureApproval sessionId={sessionId} />
         {mode === 'agent' && sessionId !== null && <ToolApproval sessionId={sessionId} />}
         {mode === 'agent' && (
           <div className={styles.agentDockRow}>
@@ -510,30 +549,6 @@ const Input = ({
               {t('agentAnswerQuestion')}
             </Button>
           </section>
-        )}
-        {decision && (
-          <AgentQuestionPanel
-            key={decision.id}
-            question={decision}
-            hidden={composerEditor.open}
-            writing={writingAnswer}
-            disabled={questionDisabled}
-            answerError={writingAnswer && answerTooLong
-              ? t('agentQuestionTooLong', { limit: TASK_ANSWER_LIMIT })
-              : writingAnswer && answerErrorId === decision.id
-                ? t('agentQuestionSubmitFailed')
-                : undefined}
-            onWrite={() => {
-              setAnswerEditorId(decision.id)
-              textareaRef.current?.focus({ preventScroll: true })
-            }}
-            onBack={() => {
-              textareaRef.current?.blur()
-              setAnswerEditorId(undefined)
-              setAnswerErrorId(undefined)
-            }}
-            onSubmit={submitAgentAnswer}
-          />
         )}
         {importMinimized ? (
           <div className={styles.progressRow}>
@@ -577,6 +592,9 @@ const Input = ({
               event.preventDefault()
             }
           }}>
+            {explicitPicture && !showingPermission && (
+              <small className="fs-picture-cost">{t(photoOn ? 'photoSearchCost' : 'photoOff')}</small>
+            )}
             <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
             {(voice.error || voice.status === 'failed') && (
               <div className={styles.voiceFeedback}>
@@ -637,28 +655,17 @@ const Input = ({
                 placeholder={t(
                   planStatus === 'awaiting-review'
                     ? 'agentPlanFeedbackPlaceholder'
-                    : planStatus === 'awaiting-input' || decisionReply
+                    : planStatus === 'awaiting-input'
                       ? 'agentPlanQuestionPlaceholder'
                       : 'composerMessage'
                 )}
                 rows={1}
                 enterKeyHint={enterSends ? 'send' : 'enter'}
                 // 移动端不自动聚焦，避免一打开就弹出键盘
-                autoFocus={!isMobile && !decision}
+                autoFocus={!isMobile}
                 disabled={importingHistory || voice.active}
                 value={text}
-                onFocus={() => {
-                  if (decision) {
-                    setAnswerEditorId(decision.id)
-                  }
-                }}
-                onChange={(event) => {
-                  setText(event.target.value)
-                  if (decision) {
-                    setAnswerEditorId(decision.id)
-                    setAnswerErrorId(undefined)
-                  }
-                }}
+                onChange={(event) => setText(event.target.value)}
                 onCompositionStart={() => (composing.current = true)}
                 onCompositionEnd={() => (composing.current = false)}
                 onMouseDown={(event) => {
@@ -725,7 +732,9 @@ const Input = ({
               )}
             </div>
 
-            <div className={styles.actionColumn}>
+            <div className={styles.actionColumn} data-reserve-send={
+              isMobile && voiceAvailable && !voice.active && !replyStop && !composerEditor.open && !hasDraft || undefined
+            }>
               {!composerEditor.open && composerEditor.overflow && !voice.active && (
                 <button
                   type="button"
@@ -768,7 +777,7 @@ const Input = ({
                     aria-label={stopSession ? t('chatInputStopButtonTooltip') : sendLabel}
                     title={stopSession ? undefined : sendLabel}
                     data-chat-mode-send={stopSession ? undefined : ''}
-                    disabled={!stopSession && (decision ? questionDisabled || !answerLength || answerTooLong : !canSend)}
+                    disabled={!stopSession && !canSend}
                     onClick={() => {
                       if (stopSession) {
                         stopReadAloud()

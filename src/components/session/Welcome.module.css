@@ -182,6 +182,7 @@
 }
 
 .inputArea {
+  flex: none;
   width: 100%;
 }
 
@@ -273,4 +274,71 @@
     width: 48px;
     height: 48px;
   }
+}
+
+.intro {
+  display: contents;
+}
+
+/* Only the introduction can scroll. Composer geometry never depends on how
+   many lines the greeting, inherited chat or sign-in call to action needs. */
+.container[data-short] .welcome {
+  height: 100%;
+  padding-block: calc(var(--fs-safe-top) + 6px) calc(var(--fs-safe-bottom) + 10px);
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.container[data-short] .intro {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  align-items: center;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.container[data-short] .intro > * {
+  flex: none;
+}
+.container[data-short] .intro > :first-child {
+  margin-block-start: auto;
+}
+.container[data-short] .intro > :last-child {
+  margin-block-end: auto;
+}
+.container[data-short] .brand {
+  gap: 6px;
+  margin: 0;
+}
+.container[data-short] .whaleButton,
+.container[data-minimal] .whales,
+.container[data-minimal] .brand:not(:has(.apiKeyCta)) {
+  display: none;
+}
+.container[data-short] .greeting {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+}
+.container[data-short] .apiKeyCta {
+  margin: 0;
+}
+@media (max-width: 767px) {
+  .container[data-short] .intro {
+    box-sizing: border-box;
+    padding-block-start: 56px;
+  }
+  .container[data-short] .brand {
+    margin-block-end: 0;
+  }
+}
+:global([data-ime-compact]) .container[data-short] .intro {
+  display: none;
+}
+:global([data-ime-compact]) .container[data-short] .welcome {
+  padding: calc(var(--fs-safe-top) + 4px) calc(var(--fs-safe-right) + 12px) 4px calc(var(--fs-safe-left) + 12px);
 }

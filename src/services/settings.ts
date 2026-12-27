@@ -336,8 +336,11 @@ useSettings.subscribe((current, previous) => {
 })
 
 export const setLocale = (locale: Locale) => {
-  write(KEYS.locale, locale)
+  if (!write(KEYS.locale, locale)) {
+    return false
+  }
   useSettings.setState({ locale })
+  return true
 }
 
 export const setLocation = (value: UserLocation | null) => {
@@ -459,10 +462,13 @@ export const setRoleVoice = (patch: Partial<RoleVoiceSettings>): boolean => {
 }
 
 export const setFontScale = (fontScale: number) => {
-  logEvent('ui', 'font-scale.changed', { scale: fontScale })
   const value = Math.min(1.25, Math.max(0.85, Number(fontScale.toFixed(2))))
-  write(KEYS.fontScale, String(value))
+  if (!write(KEYS.fontScale, String(value))) {
+    return false
+  }
+  logEvent('ui', 'font-scale.changed', { scale: value })
   useSettings.setState({ fontScale: value })
+  return true
 }
 
 export const setUseSystemFont = (enabled: boolean) => {
@@ -495,9 +501,12 @@ export const setAgentTool = (name: AgentTool, enabled: boolean) => {
 }
 
 export const setShowUsage = (showUsage: boolean) => {
-  write(KEYS.showUsage, String(showUsage))
+  if (!write(KEYS.showUsage, String(showUsage))) {
+    return false
+  }
   useSettings.setState({ showUsage })
   logEvent('ui', 'usage-display.changed', { enabled: showUsage })
+  return true
 }
 
 export const setShowWelcomeIsle = (showWelcomeIsle: boolean) => {
@@ -525,16 +534,25 @@ export const setComposerEnter = (composerEnter: ComposerEnter) => {
 }
 
 export const setShowModelSwitcher = (showModelSwitcher: boolean) => {
-  write(KEYS.showModelSwitcher, String(showModelSwitcher))
+  if (!write(KEYS.showModelSwitcher, String(showModelSwitcher))) {
+    return false
+  }
   useSettings.setState({ showModelSwitcher })
+  return true
 }
 
 export const setShowReasoningPicker = (showReasoningPicker: boolean) => {
-  write(KEYS.showReasoningPicker, String(showReasoningPicker))
+  if (!write(KEYS.showReasoningPicker, String(showReasoningPicker))) {
+    return false
+  }
   useSettings.setState({ showReasoningPicker })
+  return true
 }
 
 export const setAutoCompress = (autoCompress: boolean) => {
-  write(KEYS.autoCompress, String(autoCompress))
+  if (!write(KEYS.autoCompress, String(autoCompress))) {
+    return false
+  }
   useSettings.setState({ autoCompress })
+  return true
 }

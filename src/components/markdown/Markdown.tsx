@@ -191,6 +191,7 @@ export const Markdown = memo(function Markdown({
   stabilizeLinks = false,
   onRevealSettling,
   deferOffscreen = false,
+  exactLayout = false,
   expanded = false,
 }: {
   content: string
@@ -204,9 +205,12 @@ export const Markdown = memo(function Markdown({
   stabilizeLinks?: boolean
   onRevealSettling?: (pending: ReplySettling) => void
   deferOffscreen?: boolean
+  exactLayout?: boolean
   expanded?: boolean
 }) {
-  const throttledMarkdown = useThrottleMarkdownRender(content, loading)
+  const observedTail = useRef<{ key: string; near: boolean }>()
+  const nearTail = observedTail.current?.key !== cacheKey || observedTail.current.near
+  const throttledMarkdown = useThrottleMarkdownRender(content, loading, !nearTail)
   const keepLinkLabels = !disableLink && (loading || stabilizeLinks)
   const request = useMemo(() => ({
     content: throttledMarkdown,
@@ -248,7 +252,6 @@ export const Markdown = memo(function Markdown({
     : firstText
   const body = useRef<HTMLDivElement>(null)
   const tail = useRef<HTMLSpanElement>(null)
-  const observedTail = useRef<{ key: string; near: boolean }>()
   const trackTail = !!ast && revealText && loading
   useEffect(() => {
     const marker = tail.current
@@ -264,7 +267,6 @@ export const Markdown = memo(function Markdown({
     observer.observe(marker)
     return () => observer.disconnect()
   }, [cacheKey, trackTail])
-  const nearTail = observedTail.current?.key !== cacheKey || observedTail.current.near
   const reveal = useReplyReveal(cacheKey, ast ? renderedText : '', loading, revealText, {
     nearTail,
     animateInitial: revealInitial,
@@ -350,6 +352,7 @@ export const Markdown = memo(function Markdown({
         rootRef={body}
         className={className}
         ast={visibleAst}
+        exactLayout={exactLayout || expanded}
         loading={loading}
         reveal={reveal}
       />

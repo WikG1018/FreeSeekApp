@@ -35,6 +35,8 @@ export const agentToolMask = (policy: AgentToolPolicy) =>
   ordered.reduce((mask, name, index) => mask + (policy[name] ? 1 << index : 0), 0)
 
 export const agentToolAllowed = (policy: AgentToolPolicy, name: string) => {
+  if (name === 'search_images' || name === 'inspect_search_images') { return policy.search }
+  if (name === 'create_illustrated_file') { return policy.search && policy.output }
   if (name === 'assist_phone') { return policy.phoneAssist }
   if (name === 'phone_action') { return policy.phone }
   if (name === 'export_animation') { return policy.output && policy.code }

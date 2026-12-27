@@ -32,6 +32,7 @@ import { roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
 import { roleVoiceActive } from '../../services/speech/roleVoiceBridge.js'
 import { RoleSpeechControls, RoleSpeechDetails } from './RoleSpeechControls.js'
 import { CopyButton } from './CopyButton.js'
+import { PictureGrid } from '../search/Pictures.js'
 import { ReplyArea } from './ReplyArea.js'
 import { openContextSummary } from './ContextSummary.js'
 import { useReplyView } from './useReplyView.js'
@@ -51,6 +52,32 @@ import {
 import styles from './AssistantMessage.module.css'
 
 const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
+
+const AttachmentNotice = ({ message }: { message: AssistantMessageType }) => {
+  const t = useTranslate()
+  const params = message.contextWarnings?.find(warning => warning.key === 'contextAttachmentsSkipped')?.params
+  if (!params) {
+    return null
+  }
+  const total = Number(params.count ?? 0) + Number(params.excerptCount ?? 0)
+  const compact = params.compactImages || params.partialWordFiles ? <>
+    {!!params.compactImages && <div>{t('historyFileCompact', params)}</div>}
+    {!!params.partialWordFiles && <div>{t('historyWordPartial', { count: params.partialWordFiles })}</div>}
+  </> : null
+  return total > 0 ? (
+    <details className={styles.attachmentNotice}>
+      <summary>{t('historyFileNotice', { total })}</summary>
+      {!!params.count && <div>{t('historyFileOmitted', params)}{Number(params.count) > 3 && '…'}</div>}
+      {!!params.excerptCount && <div>{t('historyFileExcerpt', params)}{Number(params.excerptCount) > 3 && '…'}</div>}
+      {!!params.skippedMissing && <div>{t('historyFileLocal', params)}</div>}
+      {!!params.skippedUnsupported && <div>{t('historyFileFormat', params)}</div>}
+      {!!params.skippedForSize && <div>{t('historyFileCapacity', params)}</div>}
+      {compact}
+      {(!!params.excerptCount || !!params.skippedForSize ||
+        (!params.skippedMissing && !params.skippedUnsupported)) && <div>{t('historyFileHint')}</div>}
+    </details>
+  ) : compact ? <div className={styles.attachmentNotice}>{compact}</div> : null
+}
 
 export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
@@ -129,6 +156,17 @@ export const AssistantMessage = memo(function AssistantMessage({
   const layoutPending = holdFooter && replySettling === 'layout'
   const footerFrame = useRef<HTMLDivElement>(null)
   const footerStart = useRef<number>()
+  const nearFooter = useRef(true)
+  useLayoutEffect(() => {
+    const frame = footerFrame.current
+    if (!streaming || !frame || typeof IntersectionObserver !== 'function') { return }
+    nearFooter.current = true
+    const observer = new IntersectionObserver(([entry]) => {
+      nearFooter.current = entry.isIntersecting
+    }, { root: frame.closest('[data-testid="message-scroll"]'), rootMargin: '160px' })
+    observer.observe(frame)
+    return () => observer.disconnect()
+  }, [streaming])
   useLayoutEffect(() => {
     const frame = footerFrame.current
     if (!frame) {
@@ -137,6 +175,12 @@ export const AssistantMessage = memo(function AssistantMessage({
     frame.style.removeProperty('height')
     if (streaming) {
       footerStart.current = 0
+      return undefined
+    }
+    // If the reader is well above the tail, finish offscreen controls in
+    // normal flow without synchronously measuring the full answer twice.
+    if (!nearFooter.current) {
+      footerStart.current = undefined
       return undefined
     }
     if (holdFooter) {
@@ -193,7 +237,22 @@ export const AssistantMessage = memo(function AssistantMessage({
     (!notice || timeoutNotice) &&
     hasRunRecovery(task)
   )
-  const renderedAnswer = answer ? (
+  const directGallery = !!view.images.length && message.blocks.some(
+    b => b.type === 'web_search_tool_result' && b.tool_use_id.startsWith('search-') && b.kind === 'image_search'
+  )
+  const showPages = view.searchResults.length > 0 && (!directGallery ||
+    message.blocks.some(b => b.type === 'web_search_tool_result' && !b.kind.includes('image')))
+  const galleryHeading = directGallery && answer?.text === t('photoCount', { count: view.images.length })
+  const pictures = !refused && view.images.length ? (
+    <PictureGrid
+      items={view.images}
+      entry={message.id + '-pictures'}
+      sessionId={sessionId}
+      heading={galleryHeading}
+      interrupted={!agentMode && directGallery && message.status === 'error'}
+    />
+  ) : null
+  const renderedAnswer = answer && !galleryHeading ? (
     <ExpandableContent
       text={answer.markdown}
       matchedText={matchedText}
@@ -203,6 +262,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <Markdown
           className="ds-assistant-message-main-content"
           expanded={expanded}
+          exactLayout={!!matchedText}
           content={content}
           loading={streaming}
           cacheKey={message.id}
@@ -235,6 +295,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               activityPaused={!!compressing}
             >
               {renderedAnswer}
+              {pictures}
               {task && (
                 <AgentOutputs
                   task={task}
@@ -267,6 +328,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               }
             />
             {renderedAnswer}
+            {pictures}
           </>
         ))}
       {outputExhausted && (
@@ -319,6 +381,19 @@ export const AssistantMessage = memo(function AssistantMessage({
                 </button>
               </>
             ) : null}
+            {notice.action === 'searchKey' && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className={styles.noticeAction}
+                  onClick={() => openSettings(useSettings.getState().thirdPartySearch.keySource === 'official'
+                    ? 'account' : 'providerSearch')}
+                >
+                  {t('changeApiKey')}
+                </button>
+              </>
+            )}
             {notice.action === 'openCodeConsole' && (
               <>
                 {' '}
@@ -414,6 +489,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           </div>
         </div>
       ) : null}
+      {!streaming && !message.error && message.contextWarnings?.length ? <AttachmentNotice message={message} /> : null}
       <div ref={footerFrame} className={styles.footerFrame} data-reveal-pending={holdFooter || undefined}>
         {!streaming && layoutPending && (
           <span className={styles.layoutProgress} role="status">{t('replyLayoutPending')}</span>
@@ -429,7 +505,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               leading={
                 <>
                   <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
-                  {!refused && view.searchResults.length > 0 ? (
+                  {!refused && showPages ? (
                     <button
                       type="button"
                       className={clsx(styles.chip, panelEntry === summaryEntry && styles.chipActive)}

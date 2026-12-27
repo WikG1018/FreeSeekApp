@@ -357,5 +357,8 @@ export const clearHistory = (): Promise<void> =>
   enqueueBackup('clear', async () => {
     const previousSessionCount = useChatStore.getState().sessions.length
     await replaceHistory(async () => {})
+    await import('../api/pictureMedia.js')
+      .then((m) => m.pictureCacheBytes(true, true))
+      .catch(() => {})
     logEvent('backup', 'history.cleared', { previousSessionCount })
   })

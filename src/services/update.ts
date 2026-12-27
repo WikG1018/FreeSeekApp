@@ -172,7 +172,7 @@ export const publicReleaseNotes = (body: unknown): string =>
         .trim()
     : ''
 
-type Cache = { at: number; release: ReleaseInfo | null }
+type Cache = { at: number; release: ReleaseInfo | null; withdrawnThrough?: string }
 
 const readCache = (): Cache => {
   try {
@@ -216,7 +216,9 @@ const readCache = (): Cache => {
             : []
         ),
       })
-      return { at: parsed.at, release }
+      const withdrawnThrough = 'withdrawnThrough' in parsed && typeof parsed.withdrawnThrough === 'string' &&
+        RELEASE_TAG.test('v' + parsed.withdrawnThrough) ? parsed.withdrawnThrough : undefined
+      return { at: parsed.at, release, withdrawnThrough }
     }
   } catch {
     // 忽略缓存损坏
@@ -224,9 +226,9 @@ const readCache = (): Cache => {
   return { at: 0, release: null }
 }
 
-const writeCache = (release: ReleaseInfo | null) => {
+const writeCache = (release: ReleaseInfo | null, withdrawnThrough?: string) => {
   try {
-    localStorage.setItem(cacheKey(), JSON.stringify({ at: Date.now(), release }))
+    localStorage.setItem(cacheKey(), JSON.stringify({ at: Date.now(), release, withdrawnThrough }))
   } catch {
     // 存储不可用时只在内存生效
   }
@@ -539,6 +541,7 @@ const fetchRelease = async () => {
   const results = await Promise.all(METADATA_SOURCES.slice(1).map(readReleaseSource))
   let latest: Awaited<ReturnType<typeof readReleaseSource>> = null
   for (const candidate of results) {
+    if (candidate?.mirror === new URL(RELEASE_MANIFEST).host) {return candidate}
     if (candidate && (!latest || isNewer(candidate.release.version, latest.release.version))) {
       latest = candidate
     }
@@ -597,16 +600,52 @@ const showRelease = async (
   return newer
 }
 
+// ServiceWorkerRegistration methods do not accept an AbortSignal. A late result
+// must not complete the next update attempt.
+const withinUpdate = <T>(operation: Promise<T>, signal: AbortSignal) =>
+  new Promise<T>((resolve, reject) => {
+    const abort = () => reject(abortReason(signal))
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) {abort()}
+    operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+
+const verifyWebShell = async (release: ReleaseInfo, signal: AbortSignal) => {
+  const worker = navigator.serviceWorker?.controller
+  if (!worker) {return}
+  if (typeof worker.postMessage !== 'function') {throw new Error('Missing shell responder')}
+  const { port1, port2 } = new MessageChannel()
+  let timer: number | undefined
+  try {
+    await withinUpdate(new Promise<void>((resolve, reject) => {
+      const fail = () => reject(new Error('The offline page is not ready for this build'))
+      timer = window.setTimeout(fail, 3000)
+      port1.onmessage = ({ data }) => {
+        if (worker === navigator.serviceWorker.controller && data?.version === release.version &&
+            Array.isArray(data.files) && release.webFiles?.every(file => data.files.includes(file))) {
+          resolve()
+        } else {
+          fail()
+        }
+      }
+      worker.postMessage('freeseek-shell-info', [port2])
+    }), signal)
+  } finally {
+    clearTimeout(timer)
+    port1.close()
+  }
+}
+
 const activateWebShell = async (signal: AbortSignal) => {
   if (!navigator.serviceWorker?.controller) {
     return
   }
-  const registration = await navigator.serviceWorker.getRegistration()
+  const registration = await withinUpdate(navigator.serviceWorker.getRegistration(), signal)
   if (!registration) {
     return
   }
   if (!registration.installing && !registration.waiting) {
-    await registration.update()
+    await withinUpdate(registration.update(), signal)
   }
   const worker = registration.installing ?? registration.waiting
   if (!worker) {
@@ -663,6 +702,8 @@ const prepareWebUpdate = async (release: ReleaseInfo, files: string[], trigger: 
       useUpdate.setState({ percent: Math.min(99, Math.round(((index + 1) / files.length) * 100)) })
     }
     await activateWebShell(controller.signal)
+    await verifyWebShell(release, controller.signal)
+    controller.signal.throwIfAborted()
     preparedWebVersion = release.version
     useUpdate.setState({ status: 'ready', percent: 100 })
     finish('completed', { files: files.length })
@@ -715,11 +756,25 @@ export const checkForUpdate = async ({ force = false } = {}): Promise<boolean> =
     if (!found) {
       return await offline()
     }
-    const release =
-      !found.release.webFiles && known && isNewer(known.version, found.release.version)
-        ? known
-        : found.release
-    writeCache(release)
+    const official = found.mirror === new URL(RELEASE_API).host || found.mirror === new URL(RELEASE_MANIFEST).host
+    let withdrawnThrough = cache.withdrawnThrough
+    if (official && withdrawnThrough && !isNewer(withdrawnThrough, found.release.version)) {
+      withdrawnThrough = undefined
+    }
+    // Do not resurrect a withdrawn installer if the next check only reaches a stale mirror.
+    const keepKnown = !official && !found.release.webFiles && known &&
+      (isNewer(known.version, found.release.version) ||
+        (withdrawnThrough && !isNewer(found.release.version, withdrawnThrough)))
+    const release = keepKnown && known ? known : found.release
+    if (official && known && isNewer(known.version, release.version)) {
+      if (!withdrawnThrough || isNewer(known.version, withdrawnThrough)) {withdrawnThrough = known.version}
+      clearTimeout(retryTimer)
+      retryTimer = undefined
+      retryAt = retryCount = 0
+      retryVersion = ''
+      preparedWebVersion = ''
+    }
+    writeCache(release, withdrawnThrough)
     const newer = await showRelease(release, Date.now())
     logEvent('update', 'check.completed', { version: release.version, newer, source: found.mirror })
     return newer
@@ -989,22 +1044,18 @@ export const downloadUpdate = async (
 
 const waitForSavedHistory = async () => {
   const { saveChatsBeforeRestart, useChatStore } = await import('./chat/store.js')
-  const drafts = browserUpdate() || isWindowsDesktop() ? await import('./chat/drafts.js') : null
-  const busy = () =>
-    Boolean(
-      drafts &&
-      (Object.keys(useChatStore.getState().streaming).length > 0 ||
-        Array.from(drafts.useDrafts.getState().drafts.values()).some(
-          (draft) => draft.attachments.length > 0
-        ))
-    )
-  if (busy()) {
-    return 'active-chat'
+  const drafts = await import('./chat/drafts.js')
+  const busy = () => {
+    const risk = drafts.draftExitRisk()
+    if (risk === 'draft-unsaved') {return risk}
+    if (risk === 'draft-attachments' || ((browserUpdate() || isWindowsDesktop()) &&
+        Object.keys(useChatStore.getState().streaming).length > 0)) {return 'active-chat'}
+    return undefined
   }
-  if (!(await saveChatsBeforeRestart())) {
-    return 'history-unsaved'
-  }
-  return busy() ? 'active-chat' : undefined
+  const reason = busy()
+  if (reason) {return reason}
+  if (!(await saveChatsBeforeRestart())) {return 'history-unsaved'}
+  return busy()
 }
 
 /** 安装已下载的包或刷新网页。 */
@@ -1030,7 +1081,7 @@ export const installUpdate = async (): Promise<{ installed: boolean; reason?: st
       return { installed: false, reason: 'install-failed' }
     }
   }
-  if (!filePath) {
+  if (!filePath || status !== 'ready') {
     return { installed: false, reason: 'no-file' }
   }
   try {

@@ -255,7 +255,18 @@ export const UsageContent = ({
 
           <span className={styles.heroDot} />
           <span>
-            {t('usageWebSearches')} {formatTokens(stats.total.webSearches)}
+            {stats.total.imageSearches ? (
+              <>
+                {t('photoPages', {
+                  count: Math.max(0, stats.total.webSearches - stats.total.imageSearches),
+                })}{' '}
+                · {t('photoUsage', { count: stats.total.imageSearches })}
+              </>
+            ) : (
+              <>
+                {t('usageWebSearches')} {formatTokens(stats.total.webSearches)}
+              </>
+            )}
           </span>
         </div>
         {stats.total.memoryRequests > 0 && (

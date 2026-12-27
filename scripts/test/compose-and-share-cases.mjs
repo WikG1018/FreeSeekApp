@@ -473,7 +473,7 @@ export const runComposeAndShareCases = async (run) => {
         })
         const answer =
           '把集合点改到书店，大家到了就能先进去逛。雨大时整段行程留在室内。\n\n' +
-          '- 上午十点在书店门口碰面。\n- 先逛书店，再到同层找家店吃午饭。\n- 晚到就在群里说一声，记得带伞。\n\n' +
+          '- [x] 提交初稿\n  - [ ] 核对数据\n- 记得带伞。\n\n1. 先逛书店。\n2. 吃午饭。\n\n' +
           Array.from(
             { length: 32 },
             (_, index) =>
@@ -548,6 +548,7 @@ export const runComposeAndShareCases = async (run) => {
       const share = page.getByTestId('conversation-share')
       await share.getByText('周末散步计划', { exact: true }).waitFor()
       await share.locator('[data-share-entry="rain-answer"]').getByText('版本 2/2').waitFor()
+      assert.match(await share.locator('[data-share-entry="rain-answer"]').innerText(), /☑ 提交初稿[\s\S]*□ 核对数据/)
       await share.getByText('已选 2 条').waitFor()
       const selected = share.locator('[data-share-entry] [aria-checked="true"]')
       assert.deepEqual(
@@ -571,6 +572,7 @@ export const runComposeAndShareCases = async (run) => {
       await share.getByRole('button', { name: '分享文字', exact: true }).click()
       const text = await page.evaluate(() => window.__conversationShares[0]?.text)
       assert.match(text, /我\n如果下雨[\s\S]+助手\n把集合点改到书店/)
+      assert.match(text, /☑ 提交初稿[\s\S]*□ 核对数据[\s\S]*• 记得带伞。[\s\S]*1\. 先逛书店。[\s\S]*2\. 吃午饭。/)
       assert.doesNotMatch(text, /未选择的回复|本次思考|周六想和朋友|保留这条/)
       await share.getByRole('button', { name: '生成长图', exact: true }).click()
       const preview = page.getByRole('dialog', { name: '图片预览' })
@@ -616,6 +618,7 @@ export const runComposeAndShareCases = async (run) => {
       )
       const draws = await page.evaluate(() => window.__conversationShareDraws)
       const drawn = draws.join('\n')
+      assert.match(drawn, /☑ 提交初稿[\s\S]*□ 核对数据/)
       assert.equal(draws[0], 'FreeSeek')
       assert.doesNotMatch(drawn, /对话分享/)
       assert.deepEqual(draws.slice(-4), [
@@ -741,6 +744,35 @@ export const runComposeAndShareCases = async (run) => {
       assert.equal(await page.evaluate(() => window.__sharedClipboard), text)
     }
   )
+
+  await run('conversation sharing keeps checked and pending tasks across image pages', async page => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const list = Array.from({ length: 124 }, (_, index) =>
+        '- [' + (index % 2 ? ' ' : 'x') + '] 清单第' + index + '项').join('\n')
+      await a.seed([f.session({ messages: [f.user('checklist-q', '清单'), f.assistant('checklist-a', list)] })])
+      const fillText = CanvasRenderingContext2D.prototype.fillText
+      window.checklistPages = []
+      CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+        if (text === 'FreeSeek') window.checklistPages.push([])
+        if (text.includes('清单第')) window.checklistPages.at(-1).push(text)
+        return fillText.call(this, text, ...args)
+      }
+    })
+    await page.locator('[data-message-id="checklist-a"]').getByRole('button', { name: '消息选项' }).focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('button', { name: '分享对话', exact: true }).click()
+    await page.getByRole('button', { name: '生成长图', exact: true }).click()
+    const preview = page.getByRole('dialog', { name: '图片预览' })
+    await preview.getByRole('button', { name: '下一张' }).click()
+    await preview.getByRole('img', { name: '分享图片 2 / 2' }).waitFor()
+    const pages = await page.evaluate(() => window.checklistPages)
+    assert.equal(pages.length, 2)
+    assert.ok(pages.every(part => part.length > 1))
+    assert.deepEqual(pages.flat(), Array.from({ length: 124 }, (_, index) =>
+      (index % 2 ? '□' : '☑') + ' 清单第' + index + '项'))
+  })
 
   await run(
     'data management reports the current browser storage estimate and can refresh it',

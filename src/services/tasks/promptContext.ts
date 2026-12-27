@@ -107,6 +107,7 @@ export const taskHandoff = (task: TaskProgress, policy: AgentToolPolicy) => {
       cause: excerpt(step.detail ?? step.failure, 240),
       output: excerpt(step.output, step.status === 'failed' ? 768 : 160),
       checks: step.assertions,
+      testCounts: step.testCounts,
       page: step.htmlCheck,
       evidence: step.evidence
         ?.slice(-3)

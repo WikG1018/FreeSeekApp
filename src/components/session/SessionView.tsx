@@ -205,6 +205,10 @@ export const SessionView = ({
         bottom = dock.offsetHeight,
         dockHeight = Math.min(bottom, height),
         compact = height < 260
+      const asking = !!dock.querySelector('[data-testid=agent-task-question]')
+      view.toggleAttribute('data-question-compact', asking && top + bottom + 8 > height)
+      view.toggleAttribute('data-question-tight', asking && top + bottom + 146 > height)
+      if (asking) { view.style.setProperty('--question-height', height + 'px') }
       view.style.setProperty('--composer-height', `${dockHeight}px`)
       view.style.setProperty('--composer-inset', `${bottom + (compact ? 8 : 40)}px`)
       view.style.setProperty('--message-list-top-inset', `${top ? top + 16 : 8}px`)

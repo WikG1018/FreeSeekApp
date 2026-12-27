@@ -7,8 +7,20 @@ const { pathToFileURL } = require('node:url')
 const channel = 'freeseek:file:copy-task-output'
 const validName = (name) =>
   typeof name === 'string' &&
-  /^[^\p{Cc}<>:"/\\|?*]{1,81}\.(xlsx|docx|pdf|pptx|md|csv|json|txt|html|zip|glb|stl|patch)$/iu.test(name) &&
+  name.length <= 4096 &&
+  /^[^\p{Cc}\u202a-\u202e\u2066-\u2069<>:"/\\|?*]+\.(xlsx?|docx?|pdf|pptx?|md|csv|tsv|json|txt|html|zip|glb|stl|webm|wav|patch)$/iu.test(name) &&
   !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name)
+
+// Keep the complete suffix and avoid splitting surrogate pairs on Windows.
+const transferName = (directory, name) => {
+  const suffix = path.extname(name)
+  const max = Math.min(255, 259 - directory.length - 1) - suffix.length
+  if (max < 1) throw new Error('Output directory path too long')
+  const stem = name.slice(0, -suffix.length).slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
+  const result = stem + suffix
+  if (!validName(result)) throw new Error('Invalid output file')
+  return result
+}
 
 const clearExpired = async (root) => {
   const now = Date.now()
@@ -41,8 +53,8 @@ const registerOutputShare = (isTrusted) => {
     // Refresh the clipboard immediately even if an older exported file is still open.
     void clearExpired(root).catch(() => {})
     const directory = path.join(root, randomUUID())
+    const file = path.join(directory, transferName(directory, name))
     await mkdir(directory)
-    const file = path.join(directory, name)
     try {
       await writeFile(file, bytes, { flag: 'wx' })
       if (action === 'open') {

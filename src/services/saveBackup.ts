@@ -10,6 +10,7 @@ type BackupNative = {
     fileName: string
     size: number
     archiveEntries?: number
+    original?: boolean
   }) => Promise<{ id?: string; cancelled?: boolean }>
   beginArchiveEntry: (options: { id: string; name: string; size: number; key?: string }) => Promise<void>
   write: (options: { id: string; data: string }) => Promise<void>
@@ -52,7 +53,8 @@ const saveNativeFile = async (
   size: number,
   scope: SaveScope,
   write: (id: string, onWrite: (bytes: number) => void) => Promise<void>,
-  archiveEntries?: number
+  archiveEntries?: number,
+  original = false
 ): Promise<boolean> => {
   const finish = beginDiagnosticOperation(scope, 'file.save', {
     bytes: size,
@@ -63,7 +65,7 @@ const saveNativeFile = async (
   let id: string | undefined
   let writtenBytes = 0
   try {
-    const result = await Native.create({ fileName, size, archiveEntries })
+    const result = await Native.create({ fileName, size, archiveEntries, ...(original && { original }) })
     if (result.cancelled) {
       finish('cancelled', { stage })
       return false
@@ -131,10 +133,11 @@ export const saveHistoryArchive = async (
 export const saveBackup = async (
   fileName: string,
   blob: Blob,
-  scope: SaveScope = 'backup'
+  scope: SaveScope = 'backup',
+  original = false
 ): Promise<boolean> => {
   if (Capacitor.getPlatform() === 'android') {
-    return saveNativeFile(fileName, blob.size, scope, (id, onWrite) => sendBlob(id, blob, onWrite))
+    return saveNativeFile(fileName, blob.size, scope, (id, onWrite) => sendBlob(id, blob, onWrite), undefined, original)
   }
   const finish = beginDiagnosticOperation(scope, 'file.save', { bytes: blob.size, native: false })
   let url: string | undefined

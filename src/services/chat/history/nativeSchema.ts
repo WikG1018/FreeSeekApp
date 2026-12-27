@@ -76,6 +76,9 @@ const usage = (value: unknown): MessageUsage => {
       }),
     output_tokens: number(item.output_tokens),
     standalone_search_requests: optional(item.standalone_search_requests, number),
+    ...(item.standalone_image_requests !== undefined && {
+      standalone_image_requests: number(item.standalone_image_requests),
+    }),
     ...(tools
       ? {
           server_tool_use: {
@@ -215,7 +218,7 @@ const readAgentRun = (value: unknown): AgentTaskRun => {
     elapsedMs: number(raw.elapsedMs),
     elapsedBeforeResume: optional(raw.elapsedBeforeResume, number),
     retryAt: optional(raw.retryAt, number),
-    requestInFlight: optional(raw.requestInFlight, boolean),
+    requestInFlight: status === 'stopped' ? false : optional(raw.requestInFlight, boolean),
     background: false,
   }
 }
@@ -473,7 +476,7 @@ const taskProgress = (value: unknown): TaskProgress => {
     return invalid()
   }
   const run = optional(raw.run, readAgentRun)
-  if (run && raw.pendingRuntime) {
+  if (run && run.status !== 'stopped' && raw.pendingRuntime) {
     run.status='blocked'
     run.reason='checkpoint-missing'
     run.background=false
@@ -635,14 +638,14 @@ const message = (value: unknown): Message => {
         memory,
       }
     }),
-    memoryUse: optional(item.memoryUse, (value) => {
+    memoryUse: optional(item.memoryUse ?? item.memoryUseV2, (value) => {
       const use = record(value)
       const tokens = number(use.tokens)
       if (
-        tokens > 800 ||
+        !Number.isFinite(tokens) || tokens > 8192 || tokens < 0 ||
         !Array.isArray(use.references) ||
         !use.references.length ||
-        use.references.length > 6
+        use.references.length > Math.max(6, tokens)
       ) {
         return invalid()
       }
@@ -699,6 +702,7 @@ const message = (value: unknown): Message => {
       list(value, (raw) => {
         const entry = record(raw)
         return {
+          ...(entry.requestId !== undefined && { requestId: id(entry.requestId) }),
           createdAt: number(entry.createdAt),
           usage: usage(entry.usage),
           model: optional(entry.model, (value) => (validModel(value) ? value : invalid())),
@@ -720,6 +724,7 @@ const message = (value: unknown): Message => {
             message: string(error.message),
             status: optional(error.status, number),
             retryable: optional(error.retryable, boolean),
+            ...(error.offline === true && { offline: true }),
             localMessage,
           },
         }
@@ -957,6 +962,7 @@ export const readNativeSession = (value: unknown): Session => {
     ...(item.pinned === undefined ? {} : { pinned: boolean(item.pinned) }),
     createdAt: number(item.createdAt),
     updatedAt: number(item.updatedAt),
+    usageOriginId: optional(item.usageOriginId, id),
     branchFrom: optional(item.branchFrom, (value) => {
       const source = record(value)
       return { sessionId: id(source.sessionId), messageId: id(source.messageId) }

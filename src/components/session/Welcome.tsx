@@ -25,6 +25,28 @@ export const Welcome = ({ motionActive }: { motionActive: boolean }) => {
   const showIsle = useSettings((state) => state.fsTheme !== 'classic' && state.showWelcomeIsle)
   const custom = useProviders((state) => state.selection.providerId !== 'deepseek')
   const inputArea = useRef<HTMLDivElement>(null)
+  const boundary = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const room = boundary.current
+    const input = inputArea.current
+    if (!room || !input) { return }
+    // The app scaler and Windows caption already consume part of the viewport.
+    // Measure the remaining space without the brand so it cannot oscillate.
+    const fit = () => {
+      const space = room.clientHeight - input.offsetHeight
+      const brand = !apiKey && !custom ? 64 : 0
+      const inherited = inherit ? 62 : 0
+      const compact = space < 267 + brand + inherited
+      const minimal = compact && (isMobile || space < 101 + brand + inherited || room.clientWidth < 335)
+      room.toggleAttribute('data-short', compact)
+      room.toggleAttribute('data-minimal', minimal)
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(room)
+    observer.observe(input)
+    return () => observer.disconnect()
+  }, [isMobile, apiKey, custom, inherit])
   useLayoutEffect(() => {
     const composer = inputArea.current
     return () => {
@@ -37,42 +59,44 @@ export const Welcome = ({ motionActive }: { motionActive: boolean }) => {
     }
   }, [isMobile])
   return (
-    <div className={styles.container} data-composer-boundary="">
+    <div ref={boundary} className={styles.container} data-composer-boundary="">
       {/* 浮岛只做欢迎页背景：对话页正文密度高，插画会干扰阅读 */}
       {showIsle ? <FloatingIsle active={motionActive} /> : null}
       {isMobile ? <MobileHeader /> : null}
       <div className={styles.welcome}>
-        <div className={styles.brand}>
-          <WelcomeWhales active={motionActive} />
-          {apiKey || custom ? null : (
-            <button
-              type="button"
-              className={styles.apiKeyCta}
-              onClick={() => openSettings('account')}
-            >
-              {t('welcomeSetApiKey')}
-            </button>
-          )}
-        </div>
-        <PersonaPicker />
-        {inherit ? (
-          <div className={styles.inheritCard}>
-            <span className={styles.inheritText}>
-              {t('inheritContextChip', {
-                title: inherit.fromTitle || t('untitledChat'),
-                rounds: inheritRounds,
-              })}
-            </span>
-            <button
-              type="button"
-              className={styles.inheritRemove}
-              aria-label={t('inheritContextRemove')}
-              onClick={cancelInherit}
-            >
-              <IconCloseFill14 />
-            </button>
+        <div className={styles.intro}>
+          <div className={styles.brand}>
+            <WelcomeWhales active={motionActive} />
+            {apiKey || custom ? null : (
+              <button
+                type="button"
+                className={styles.apiKeyCta}
+                onClick={() => openSettings('account')}
+              >
+                {t('welcomeSetApiKey')}
+              </button>
+            )}
           </div>
-        ) : null}
+          <PersonaPicker />
+          {inherit ? (
+            <div className={styles.inheritCard}>
+              <span className={styles.inheritText}>
+                {t('inheritContextChip', {
+                  title: inherit.fromTitle || t('untitledChat'),
+                  rounds: inheritRounds,
+                })}
+              </span>
+              <button
+                type="button"
+                className={styles.inheritRemove}
+                aria-label={t('inheritContextRemove')}
+                onClick={cancelInherit}
+              >
+                <IconCloseFill14 />
+              </button>
+            </div>
+          ) : null}
+        </div>
         <div className={styles.inputArea} ref={inputArea}>
           <ChatInput sessionId={null} />
         </div>

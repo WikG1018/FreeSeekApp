@@ -39,6 +39,27 @@ const openMemory = async page => {
 }
 
 export const runOverlayKeyboardCases = async run => {
+  await run('unsaved pricing and tool edits survive returning to the editor without committing changes', async page => {
+    await page.setViewportSize({ width: 360, height: 740 })
+    const button = name => page.getByRole('button', { name, exact: true })
+    for (const [id, label, value] of [
+      ['usagePricing', '缓存命中 空闲时段', '23.567'],
+      ['agentExtensions', 'HTTPS 服务地址', 'https://example.invalid/agent/temporary'],
+    ]) {
+      await page.evaluate(key => window.__audit.settingsDialog.openSettings(key), id)
+      const field = page.getByLabel(label, { exact: true })
+      const start = await field.inputValue()
+      await field.fill(value)
+      await button('返回').first().click()
+      await button('继续编辑').click()
+      assert.equal(await field.inputValue(), value)
+      await field.fill(start)
+      await page.keyboard.press('Escape')
+      await field.waitFor({ state: 'detached' })
+      assert.equal(await button('放弃修改').count(), 0)
+    }
+  })
+
   await run('overlay keyboard keeps a sheet above the visual viewport without moving settings or chat', async page => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -98,6 +119,11 @@ export const runOverlayKeyboardCases = async run => {
     assert.equal(await scope.evaluate(el => el === document.activeElement), true)
     assert.equal(await dialog.locator('textarea').inputValue(), '周六去图书馆')
     await page.mouse.click(14, 115)
+    const guard = page.getByRole('dialog', { name: '放弃未保存的修改？' })
+    await guard.getByRole('button', { name: '继续编辑' }).click()
+    assert.equal(await dialog.locator('textarea').inputValue(), '周六去图书馆')
+    await page.keyboard.press('Escape')
+    await guard.getByRole('button', { name: '放弃修改' }).click()
     await dialog.waitFor({ state: 'detached' })
     await page.getByRole('button', { name: '添加记忆', exact: true }).waitFor()
   })

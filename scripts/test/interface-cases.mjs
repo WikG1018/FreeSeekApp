@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { runPersonaCases } from './persona-cases.mjs'
+import { runReplyAvailabilityCases } from './reply-availability-cases.mjs'
 
 const dialog = (page) => page.getByRole('dialog').last()
 const back = (page) => dialog(page).getByRole('button', { name: '返回', exact: true }).click()
@@ -45,7 +46,422 @@ const mockMilestoneForeground = (context) =>
   })
 
 export const runInterfaceCases = async ({ run }) => {
+  await run('continuing preserves only temporarily interrupted questions, answer text and the latest prompt', async page => {
+    const outcomes = await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      a.settings.setApiKey('test-fixture')
+      a.settings.setSearch(false)
+      const results = []
+      const old = window.fetch
+      for (const [n, status] of [408,429,500,504,401,400,'stream','refusal'].entries()) {
+        const id = 'followup-' + n
+        await a.seed([f.session({id, title:'接着聊', messages:[f.user(id+'q','说说周末'), f.assistant(id+'a','周末可以看展览。')]})])
+        const calls = []
+        window.fetch = async (url, init) => {
+          if (!String(url).endsWith('/anthropic/v1/messages')) { return old(url, init) }
+          calls.push(JSON.parse(init.body).messages)
+          if (calls.length > 1) { return a.response('收到') }
+          if (status === 'refusal') { return a.response('REJECT',undefined,'refusal') }
+          if (status !== 'stream') { return new Response('gateway',{status}) }
+          const events = [
+            {type:'content_block_start', index:0, content_block:{type:'text', text:'金沙专题摄影展'}},
+            {type:'error',error:{type:'overloaded_error',message:'overloaded'}},
+          ]
+          return new Response(events.map(o => 'data: '+JSON.stringify(o)+'\n\n').join(''),{headers:{'Content-Type':'text/event-stream'}})
+        }
+        for (const text of ['只推荐成都的摄影展。','继续']) {
+          a.drafts.setDraftText(id,text)
+          await a.store.sendMessage(id)
+          await a.waitIdle()
+        }
+        const sent = JSON.stringify(calls.at(-1))
+        results.push([calls.length, sent.includes('只推荐成都'), sent.includes('金沙专题'), sent.includes('继续')])
+      }
+      return results
+    })
+    assert.deepEqual(outcomes, [true,true,true,true,false,false,true,false].map((accepted,i) => [2,accepted,i === 6,true]))
+  })
+  await run(
+    'custom peak pricing uses each request time across midnight, weekends, holidays and providers',
+    async (page) => {
+      const results = await page.evaluate(async () => {
+        const a = window.__audit,
+          u = a.usage,
+          f = a.fixtures
+        const price = {
+          offPeakHit: 1,
+          offPeakMiss: 2,
+          offPeakOut: 3,
+          peakHit: 4,
+          peakMiss: 5,
+          peakOut: 6,
+          searchPer1k: 0,
+          peakSchedule: {
+            days: 'weekdays',
+            periods: [
+              { start: 1320, end: 120 },
+              { start: 600, end: 660 },
+            ],
+          },
+        }
+        const usage = {
+          input_tokens: 900000,
+          cache_creation_input_tokens: 100000,
+          cache_read_input_tokens: 1000000,
+          output_tokens: 1000000,
+        }
+        const model = 'example-model'
+        const key = u.modelPriceKey('first', model)
+        const at = (day, hour, min = 0) => Date.UTC(2026, 10, day, hour - 8, min)
+        const moments = [
+          at(20, 9, 59),
+          at(20, 10),
+          at(20, 11),
+          at(20, 22),
+          at(21, 1, 59),
+          at(21, 2),
+          at(21, 22),
+          at(23, 1),
+        ]
+        const cost = (stamp, rate = price) => u.computeMessageUsage(usage, stamp, rate).costCny
+        const holiday = Date.UTC(2026, 9, 1, 2)
+        const flat = { ...price, peakHit: 1, peakMiss: 2, peakOut: 3, peakSchedule: undefined }
+        u.savePrice(key, price)
+        u.savePrice(u.modelPriceKey('second', model), flat)
+        const reply = f.assistant('m', '计价结果', {
+          model,
+          connection: { providerId: 'first' },
+          createdAt: at(20, 21),
+          usage,
+          usageHistory: [
+            { createdAt: at(20, 21), usage },
+            { createdAt: at(20, 22), usage },
+          ],
+        })
+        const other = f.assistant('other', '另一连接', {
+          model,
+          connection: { providerId: 'second' },
+          createdAt: at(20, 22),
+          usage,
+        })
+        const session = f.session({
+          id: 'rates',
+          title: '不同计费时段',
+          messages: [f.user('u', '问题'), reply, f.user('v', '继续'), other],
+        })
+        await a.seed([session])
+        const stats = await u.collectUsage()
+        const byModel = await u.collectModelUsage()
+        const invalid = {
+          ...price,
+          peakSchedule: {
+            days: 'daily',
+            periods: [
+              { start: 1320, end: 120 },
+              { start: 60, end: 180 },
+            ],
+          },
+        }
+        return {
+          costs: moments.map((v) => cost(v)),
+          holiday: cost(holiday),
+          weekends: [at(20, 10), at(21, 10), at(23, 1)].map((stamp) =>
+            cost(stamp, {
+              ...price,
+              peakSchedule: { ...price.peakSchedule, days: 'weekends' },
+            })
+          ),
+          officialHoliday: cost(holiday, u.DEFAULT_PRICING),
+          officialNormal: cost(at(20, 10), u.DEFAULT_PRICING),
+          reply: u.computeReplyUsage(reply).costCny,
+          other: u.computeReplyUsage(other).costCny,
+          session: u.summarizeSessionUsage(session).costCny,
+          total: stats.total.costCny,
+          models: byModel
+            .map((group) => group.days.reduce((sum, day) => sum + day.costCny, 0))
+            .sort((a, b) => a - b),
+          rejected: u.savePrice(key, invalid),
+          officialRejected: [u.savePrice('flash', price), u.savePrice(u.proPriceKey, price)],
+          badRead: u.readModelPrices({ [key]: invalid }),
+          schedulePreserved: u.readModelPrices({
+            [key]: { ...flat, peakSchedule: price.peakSchedule },
+          })[key].peakSchedule.days,
+        }
+      })
+      assert.deepEqual(results, {
+        costs: [6, 15, 6, 15, 15, 6, 6, 6],
+        holiday: 15,
+        weekends: [6, 15, 15],
+        officialHoliday: 5.02,
+        officialNormal: 10.04,
+        reply: 21,
+        other: 6,
+        session: 27,
+        total: 27,
+        models: [6, 21],
+        rejected: false,
+        officialRejected: [false, false],
+        badRead: {},
+        schedulePreserved: 'weekdays',
+      })
+    }
+  )
+
+  await run(
+    'custom peak pricing edits, validates, confirms and restores a per-model schedule',
+    async (page) => {
+      const evidence = process.env.FREESEEK_UX_EVIDENCE
+      const capture = async (name) => {
+        if (evidence) {
+          await page.waitForTimeout(280)
+          await page.screenshot({ path: resolve(evidence, 'peak-' + name + '.png') })
+        }
+      }
+      const key = await page.evaluate(async () => {
+        const a = window.__audit
+        const provider = a.providers.saveProvider({
+          ...a.providers.emptyProfile(),
+          name: '自定义服务',
+          url: 'https://example.invalid/v1',
+          model: 'example-model',
+          models: ['second-model'],
+        })
+        const key = a.usage.modelPriceKey(provider.id, 'example-model')
+        a.usage.savePrice(key, {
+          offPeakHit: 0.2,
+          offPeakMiss: 1,
+          offPeakOut: 3,
+          peakHit: 0.2,
+          peakMiss: 1,
+          peakOut: 3,
+          searchPer1k: 0,
+        })
+        await a.seed([
+          a.fixtures.session({
+            id: 'test',
+            title: '测试',
+            messages: [a.fixtures.user('q', '你好'), a.fixtures.assistant('a', '你好')],
+          }),
+        ])
+        a.settingsDialog.openSettings('usagePricing')
+        return key
+      })
+      const button = (name) => page.getByRole('button', { name, exact: true })
+      const choose = async (name) => {
+        await button('计价模型').click()
+        await page.getByRole('option', { name: new RegExp(name) }).click()
+      }
+      const read = () =>
+        page.evaluate((k) => JSON.parse(localStorage.getItem('freeseek:model-prices'))?.[k], key)
+      const save = button('保存估算单价')
+      const toggle = page.getByRole('switch', { name: '分时计价' })
+      const rate = (name) => page.getByRole('spinbutton', { name, exact: true })
+      const times = button('高峰时段（北京时间）')
+      const start = page.getByLabel('第 1 段开始时间', { exact: true })
+      const end = page.getByLabel('第 1 段结束时间', { exact: true })
+      await choose('example-model')
+      assert.equal(await toggle.isChecked(), false)
+      await toggle.click()
+      await rate('缓存未命中 高峰时段').fill('2')
+      await rate('输出 高峰时段').fill('6')
+      await rate('缓存命中 高峰时段').fill('0.4')
+      await capture('prices')
+      await times.click()
+      await start.waitFor()
+      await capture('hours')
+      await end.fill('15:00')
+      assert.ok(await save.isDisabled())
+      await page.getByText('高峰时段有重叠，请调整时间。').last().waitFor()
+      await button('删除第 2 个时段').click()
+      await start.fill('22:00')
+      await end.fill('22:00')
+      assert.ok(await save.isDisabled())
+      await end.fill('02:00')
+      await button('重复日期').click()
+      await page.getByRole('option', { name: '每天', exact: true }).click()
+      await button('添加时段').click()
+      assert.ok(await save.isDisabled())
+      await button('删除第 2 个时段').click()
+      await choose('second-model')
+      assert.equal(await toggle.isChecked(), false)
+      await choose('example-model')
+      assert.equal(await toggle.isChecked(), true)
+      assert.equal(await rate('输出 高峰时段').inputValue(), '6')
+      await page.clock.install()
+      const confirm = async (action) => {
+        const dialog = page.getByRole('dialog', {
+          name: action === 'clear' ? '确认清除估算单价' : '确认保存估算单价',
+          exact: true,
+        })
+        const submit = dialog.getByRole('button', {
+          name: action === 'clear' ? /^确认清除/ : /^确认保存/,
+        })
+        assert.ok(await submit.isDisabled())
+        await page.clock.fastForward(5100)
+        await submit.click()
+        await dialog.waitFor({ state: 'detached' })
+      }
+      await save.click()
+      const changes = page.getByTestId('pricing-changes')
+      assert.match(await changes.innerText(), /每天.*22:00.*次日 02:00/)
+      assert.equal((await read()).peakMiss, 1)
+      await capture('confirm')
+      await confirm('save')
+      assert.deepEqual((await read()).peakSchedule, {
+        days: 'daily',
+        periods: [{ start: 1320, end: 120 }],
+      })
+      await page.evaluate(async () => {
+        const a = window.__audit
+        const pack = await a.backup.exportHistory()
+        a.usage.saveModelPrices({})
+        await a.backup.clearHistory()
+        await a.backup.importHistory(new File([pack.blob], 'model-price.zip'))
+      })
+      await page.reload()
+      await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+      await page.evaluate(() => window.__audit.settingsDialog.openSettings('usagePricing'))
+      await choose('example-model')
+      await times.click()
+      assert.equal(await start.inputValue(), '22:00')
+      assert.equal(await end.inputValue(), '02:00')
+      await start.fill('21:00')
+      await save.click()
+      assert.match(await changes.innerText(), /21:00/)
+      await confirm('save')
+      assert.equal((await read()).peakSchedule.periods[0].start, 1260)
+      await toggle.click()
+      await save.click()
+      assert.match(await changes.innerText(), /全天同价/)
+      await confirm('save')
+      assert.equal((await read()).peakSchedule, undefined)
+      assert.equal((await read()).peakMiss, 1)
+      await button('清除单价').click()
+      await confirm('clear')
+      assert.equal(await read(), undefined)
+    }
+  )
+  await run(
+    'custom peak pricing fits small dark phones and English desktop with distinct drafts',
+    async (page) => {
+      const evidence = process.env.FREESEEK_UX_EVIDENCE
+      await page.setViewportSize({ width: 320, height: 700 })
+      await page.evaluate(() => {
+        const a = window.__audit
+        a.providers.saveProvider({
+          ...a.providers.emptyProfile(),
+          name: '自定义服务',
+          model: 'example-model',
+          url: 'https://example.invalid/v1',
+        })
+        a.settings.setFsTheme('dusk')
+        a.settings.setFontScale(1.2)
+        a.settingsDialog.openSettings('usagePricing')
+      })
+      const button = (name) => page.getByRole('button', { name, exact: true })
+      await button('计价模型').click()
+      await page.getByRole('option', { name: /example-model/ }).click()
+      await page.getByRole('switch', { name: '分时计价' }).click()
+      await button('高峰时段（北京时间）').click()
+      const field = page.locator('input[type="time"]').first()
+      const check = async (name) => {
+        await page.waitForTimeout(240)
+        await field.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+        await page.waitForTimeout(180)
+        const layout = await page
+          .locator('input[type=time],form input[type=number],form table')
+          .evaluateAll((nodes) =>
+            nodes.every((node) => {
+              const box = node.getBoundingClientRect()
+              return box.left >= 0 && box.right <= innerWidth + 1 && box.width >= 50
+            })
+          )
+        assert.equal(layout, true, name)
+        const box = await field.boundingBox()
+        assert.ok(box.y > 0 && box.y + box.height <= page.viewportSize().height)
+        if (evidence) await page.screenshot({ path: resolve(evidence, 'peak-' + name + '.png') })
+      }
+      await check('small')
+      await page.evaluate(() => window.__audit.settings.setLocale('en-US'))
+      await button('Peak hours (Beijing time)').waitFor()
+      await check('small-en')
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await check('desktop')
+      assert.equal(
+        await page.getByLabel('Start of time slot 1', { exact: true }).inputValue(),
+        '09:00'
+      )
+    }
+  )
+  await run('model prices survive reload beyond 400 entries, including replacement and removal', async page => {
+    await page.evaluate(() => {
+      const u = window.__audit.usage
+      const key = n => u.modelPriceKey('test', 'demo-' + n)
+      const base = u.DEFAULT_PRICING
+      const prices = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [key(i), base]))
+      if (!u.saveModelPrices(prices) || !u.savePrice(key(400), base) ||
+        !u.savePrice(key(0), { ...base, peakOut: 99 }) || !u.savePrice(key(1)) ||
+        !u.savePrice(key(401), base)) throw new Error('Failed to save prices')
+    })
+    await page.reload()
+    await page.waitForFunction(() => !!window.__audit?.usage)
+    assert.deepEqual(await page.evaluate(() => {
+      const u = window.__audit.usage
+      const prices = u.usePricing.getState().modelPrices
+      const price = n => prices[u.modelPriceKey('test', 'demo-' + n)]
+      return [Object.keys(prices).length, price(0).peakOut, !!price(1), !!price(400), !!price(401)]
+    }), [401, 99, false, true, true])
+  })
+
+  await run('preference write failures keep the old setting and allow retry after storage recovers', async page => {
+    await page.evaluate(() => {
+      const a = window.__audit
+      a.settings.setLocale('zh-CN')
+      a.settings.setFontScale(1)
+      a.settings.setShowUsage(true)
+      a.settings.setAutoCompress(true)
+      window.restorePreferenceStorage = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key, value) {
+        if (/^freeseek:(locale|font-scale|show-usage|auto-compress)$/.test(key)) {
+          throw new DOMException('full', 'QuotaExceededError')
+        }
+        return window.restorePreferenceStorage.call(this, key, value)
+      }
+      a.settingsDialog.openSettings('appearance')
+    })
+    const radio = name => page.getByRole('radio', { name, exact: true })
+    const toggle = name => page.getByRole('switch', { name, exact: true })
+    const size = radio('特大')
+    const english = radio('English')
+    await size.click()
+    await english.click()
+    assert.equal(await size.isChecked(), false)
+    assert.equal(await english.isChecked(), false)
+    assert.equal(await page.getByText(/设置未保存，已保留原值/).count(), 2)
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('chat'))
+    const switches = [toggle('显示用量与费用'), toggle('自动生成聊天摘要')]
+    for (const item of switches) {
+      await item.click()
+      assert.equal(await item.getAttribute('aria-checked'), 'true')
+    }
+    await page.evaluate(() => { Storage.prototype.setItem = window.restorePreferenceStorage })
+    for (const item of switches) {
+      await item.click()
+      assert.equal(await item.getAttribute('aria-checked'), 'false')
+    }
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('appearance'))
+    await size.click()
+    await english.click()
+    await page.reload()
+    await page.waitForFunction(() => !!window.__audit?.settings)
+    assert.deepEqual(await page.evaluate(() => {
+      const s = window.__audit.settings.useSettings.getState()
+      return [s.showUsage, s.autoCompress, s.fontScale, s.locale]
+    }), [false, false, 1.2, 'en-US'])
+  })
+
   await runPersonaCases(run)
+  await runReplyAvailabilityCases(run)
   for (const protocol of ['deepseek', 'openai']) {
     await run('follow-up sends the original question after a timeout (' + protocol + ')', async (page) => {
       await page.evaluate(async (protocol) => {

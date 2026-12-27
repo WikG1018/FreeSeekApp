@@ -105,6 +105,28 @@ export const describeKnownApiError = (
   if (/The image is too large to process/i.test(message)) {
     return { key: 'apiImageTooLarge' }
   }
+  return describeServiceFailure(code, message)
+}
+
+// Explicit remote errors may arrive inside an HTTP 200 stream, even without a message.
+// A local timeout or a generic fetch rejection does not establish a service outage.
+export const describeServiceFailure = (code: unknown, message = ''): TranslationMessage | undefined => {
+  const value = typeof code === 'string' ? code : ''
+  if (
+    /^(?:gateway_timeout|upstream_timeout|server_timeout|model_timeout(?:_error)?)$/i.test(value) ||
+    /^(?:gateway time-?out|upstream (?:request )?timed out|model response timed out)[.!]?$/i.test(message.trim())
+  ) {
+    return { key: 'replyServiceTimeout' }
+  }
+  if (
+    /^(?:overloaded(?:_error)?|server_busy|server_overloaded|engine_overloaded|model_overloaded)$/i.test(value) ||
+    /^(?:(?:the )?(?:server|service|model|engine) (?:is )?(?:currently )?overloaded|overloaded)[.!]?$/i.test(message.trim())
+  ) {
+    return { key: 'completionServerBusyToast' }
+  }
+  if (/^(?:service_unavailable|server_error|internal_server_error|service_unavailable_error)$/i.test(value)) {
+    return { key: 'replyServiceUnavailable' }
+  }
   return undefined
 }
 

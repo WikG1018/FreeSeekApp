@@ -60,11 +60,43 @@
   }
 }
 
+.remembered {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  & button {
+    appearance: none;
+    background: none;
+    border: 0;
+    border-radius: 8px;
+    padding: 0 2px;
+    min-height: 32px;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    transition: opacity var(--fs-duration-base) var(--fs-ease-out);
+  }
+  & button:active {
+    opacity: 0.65;
+  }
+  & button:last-of-type {
+    color: var(--dsw-alias-brand-primary, currentColor);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    animation: bubbleIn var(--fs-duration-base) var(--fs-ease-out) both;
+  }
+}
 .bottom {
+  max-width: 100%;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 28px;
+  gap: 4px 8px;
+  min-height: 32px;
   margin-top: 6px;
 }
 

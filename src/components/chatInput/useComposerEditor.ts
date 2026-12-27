@@ -127,7 +127,9 @@ export const useComposerEditor = (
   const longDraft = text.length > MIRROR_SAMPLE_LENGTH
   const truncated = longDraft && !measureFullText
   const mirrorText = truncated ? text.slice(0, MIRROR_SAMPLE_LENGTH) : text
+  const scrollbarFrame = useRef<number>()
   const updateScrollbar = useCallback(() => {
+    scrollbarFrame.current = undefined
     const editor = input.current
     const track = scrollbarRef.current
     if (!editor || !track) {
@@ -146,6 +148,11 @@ export const useComposerEditor = (
       Math.max(0, (editor.scrollTop / Math.max(1, remaining)) * (height - thumb)) + 'px'
     )
   }, [input])
+  const requestScrollbar = useCallback(() => {
+    if (scrollbarFrame.current === undefined) {
+      scrollbarFrame.current = requestAnimationFrame(updateScrollbar)
+    }
+  }, [updateScrollbar])
   const measure = useCallback(() => {
     const mirror = mirrorRef.current
     const wrapper = textareaWrapperRef.current
@@ -359,16 +366,20 @@ export const useComposerEditor = (
       if (entries.some(({ target }) => target === boundary)) {
         measureRoom(slot, boundary)
       }
-      updateScrollbar()
+      requestScrollbar()
     })
     observer.observe(boundary)
     if (editor) {
       observer.observe(editor)
-      editor.addEventListener('scroll', updateScrollbar, { passive: true })
+      editor.addEventListener('scroll', requestScrollbar, { passive: true })
     }
     return () => {
       observer.disconnect()
-      editor?.removeEventListener('scroll', updateScrollbar)
+      editor?.removeEventListener('scroll', requestScrollbar)
+      if (scrollbarFrame.current !== undefined) {
+        cancelAnimationFrame(scrollbarFrame.current)
+        scrollbarFrame.current = undefined
+      }
       stopMotion.current?.()
       stopMotion.current = undefined
       surface.style.removeProperty('height')
@@ -380,8 +391,10 @@ export const useComposerEditor = (
       slot.style.removeProperty('--editor-fold')
       delete slot.dataset.editorInline
     }
-  }, [input, open, updateScrollbar])
-  useLayoutEffect(updateScrollbar, [open, text, updateScrollbar])
+  }, [input, open, requestScrollbar])
+  useLayoutEffect(() => {
+    if (open) { requestScrollbar() }
+  }, [open, text, requestScrollbar])
   useLayoutEffect(() => {
     // Invalidate the offset even if a replacement leaves the caret at the same index.
     if (compactScroll.current) {

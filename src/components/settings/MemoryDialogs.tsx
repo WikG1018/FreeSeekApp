@@ -1,5 +1,6 @@
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import { create } from 'zustand'
+import { useSettingsLeave } from './useSettingsLeave.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
   AssistantLibraryError,
@@ -59,6 +60,9 @@ const MemoryEditor = ({ draft, old }: { draft: Draft; old?: MemoryNote }) => {
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [previous, setPrevious] = useState(old)
+  const changed = text !== draft.text.slice(0, MEMORY_TEXT_LIMIT) ||
+    pinned !== draft.pinned || scope !== (draft.agentId ?? '')
+  const leave = useSettingsLeave(changed, { local: true })
   const source = draft.source ?? previous?.source
   const sourceChat = useChatStore((state) =>
     state.sessions.find((session) => session.id === source?.sessionId)
@@ -130,6 +134,7 @@ const MemoryEditor = ({ draft, old }: { draft: Draft; old?: MemoryNote }) => {
     <Modal
       title={t(previous ? 'assistantEditMemory' : 'assistantAddMemory')}
       onClose={closeEditor}
+      onRequestDismiss={changed ? () => leave.request(closeEditor) : undefined}
       dismissible={!busy}
       footer={
         <div className={styles.actions}>
@@ -154,6 +159,7 @@ const MemoryEditor = ({ draft, old }: { draft: Draft; old?: MemoryNote }) => {
         </div>
       }
     >
+      {leave.dialog}
       {suggestions.length > 0 && (
         <SettingsDisclosure
           title={t('assistantMemorySuggestions')}

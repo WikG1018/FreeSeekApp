@@ -56,6 +56,35 @@ final class PhoneAccess {
         }
     }
 
+    // Existing approvals cover navigation, not sending article excerpts. Bind the
+    // extra grant to the conversation, exact installed app and selected service.
+    private String readingKey(String chat, String owner, String provider) {
+        String id = key(chat), destination = key(owner + "\n" + provider);
+        return id == null || destination == null || provider.isEmpty() ? null : id + ".read." + destination;
+    }
+
+    boolean mayRead(String chat, String owner, String provider) {
+        String id = readingKey(chat, owner, provider);
+        return id != null && consent() && prefs.getBoolean(id, false);
+    }
+
+    void allowRead(String chat, String owner, String provider) {
+        String id = readingKey(chat, owner, provider);
+        if (id != null && consent()) prefs.edit().putBoolean(id, true).apply();
+    }
+
+    // When one route mixes reading and searching, approval of the search-only app
+    // must neither unlock all apps nor silently allow reading that app later.
+    boolean maySearch(String chat, String owner) {
+        String key = readingKey(chat, owner, "search-only");
+        return key != null && consent() && prefs.getBoolean(key, false);
+    }
+
+    void allowSearch(String chat, String owner) {
+        String key = readingKey(chat, owner, "search-only");
+        if (key != null && consent()) prefs.edit().putBoolean(key, true).apply();
+    }
+
     void forget(String chat) {
         if (chat == null) {
             var edit = prefs.edit();
@@ -63,7 +92,10 @@ final class PhoneAccess {
             edit.apply();
         } else {
             String id = key(chat);
-            if (id != null) prefs.edit().remove(id).apply();
+            if (id == null) return;
+            var edit = prefs.edit().remove(id);
+            for (String k : prefs.getAll().keySet()) if (k.startsWith(id + ".read.")) edit.remove(k);
+            edit.apply();
         }
     }
 

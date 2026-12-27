@@ -1,4 +1,6 @@
 .viewer {
+  --viewer-top: 0px;
+  --viewer-bottom: 0px;
   position: fixed;
   inset: 0;
   z-index: 1000;
@@ -6,6 +8,29 @@
   overscroll-behavior: contain;
   isolation: isolate;
   user-select: none;
+}
+.viewer[data-gallery] {
+  --viewer-top: 60px;
+  --viewer-bottom: 126px;
+}
+.viewer[data-draft] {
+  --viewer-top: 60px;
+  --viewer-bottom: 76px;
+}
+
+.viewer[data-cropping] > :not(:global(.fs-crop)) {
+  visibility: hidden;
+}
+
+@media (max-height: 500px) {
+  .viewer[data-gallery] {
+    --viewer-top: 46px;
+    --viewer-bottom: 58px;
+  }
+  .viewer[data-draft] {
+    --viewer-top: 46px;
+    --viewer-bottom: 52px;
+  }
 }
 
 .shade {
@@ -16,11 +41,11 @@
 
 .stage {
   position: absolute;
-  top: var(--fs-safe-top);
+  top: calc(var(--fs-safe-top) + var(--viewer-top));
   left: var(--fs-safe-left);
   /* Older WebViews do not stretch an absolutely positioned button between its sides. */
   width: calc(100% - var(--fs-safe-left) - var(--fs-safe-right));
-  height: calc(100% - var(--fs-safe-top) - var(--fs-safe-bottom));
+  height: calc(100% - var(--fs-safe-top) - var(--fs-safe-bottom) - var(--viewer-top) - var(--viewer-bottom));
   display: block;
   overflow: hidden;
   padding: 0;
@@ -53,13 +78,13 @@
 
 .close {
   position: absolute;
-  top: calc(var(--fs-safe-top) + 8px);
+  top: calc(var(--fs-safe-top) + (var(--viewer-top) - 44px) / 2);
   right: calc(var(--fs-safe-right) + 10px);
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -74,6 +99,24 @@
     width: 21px;
     height: 21px;
   }
+}
+.viewer:not([data-gallery]):not([data-draft]) .close {
+  top: calc(var(--fs-safe-top) + 8px);
+}
+.heading {
+  position: absolute;
+  top: var(--fs-safe-top);
+  left: calc(var(--fs-safe-left) + 54px);
+  right: calc(var(--fs-safe-right) + 54px);
+  color: #f1f3f7;
+  line-height: var(--viewer-top);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .close:active {
@@ -102,4 +145,82 @@
   padding: 20px;
   color: #fff;
   pointer-events: none;
+}
+
+.track,
+.slide,
+.frame {
+  display: block;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.frame {
+  transform-origin: center;
+  clip-path: inset(0 round 0);
+}
+.frame img {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+.preview:not(:last-child) {
+  visibility: hidden;
+}
+.loading {
+  position: absolute;
+  top: calc(var(--fs-safe-top) + 82px);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 22px;
+  background: #14161dee;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 7px 14px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.viewer[data-exiting] > * {
+  pointer-events: none;
+}
+.viewer[data-exiting] :global(.fs-photo-actions),
+.viewer[data-exiting] :global(.fs-photo-index),
+.viewer[data-exiting] :global(.fs-photo-load-error),
+.viewer[data-exiting] .loading {
+  opacity: 0;
+  transition: opacity 105ms ease-out;
+}
+.viewer[data-exiting] .slide[aria-hidden='true'] {
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .loading {
+    /* Fast loads finish during the slide. Avoid flashing a status for them. */
+    animation: reveal 140ms ease-out 365ms backwards;
+  }
+  .original {
+    animation: reveal 130ms ease-out;
+  }
+  .preview:not(:last-child) {
+    animation: retire 130ms linear;
+  }
+  @keyframes reveal {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes retire {
+    from,
+    to {
+      visibility: visible;
+    }
+  }
 }

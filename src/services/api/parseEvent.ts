@@ -105,6 +105,9 @@ const readBlock = (value: unknown): OutputBlockStart | null => {
             item.type === 'web_search_result' &&
             isString(item.url) &&
             isString(item.title) &&
+            isNullableString(item.picture_id) &&
+            isNullableString(item.image_alt) &&
+            isNullableString(item.image_url) &&
             isNullableString(item.snippet) &&
             isNullableString(item.site_name) &&
             isNullableString(item.site_icon) &&

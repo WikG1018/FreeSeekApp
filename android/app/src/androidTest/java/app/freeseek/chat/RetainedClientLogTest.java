@@ -30,6 +30,27 @@ public class RetainedClientLogTest {
     }
 
     @Test
+    public void retainsAttachmentLimitsWithoutAttachmentDetails() throws Exception {
+        JSONObject skipped = retained("chat", "provider.history-attachments-skipped", new JSONObject()
+            .put("currentFiles", 0).put("historyFiles", 50).put("inlineBytes", 25165824)
+            .put("skippedForSize", 2).put("files", "private.pdf").put("content", "private-body"));
+        assertEquals(0, skipped.getInt("currentFiles"));
+        assertEquals(50, skipped.getInt("historyFiles"));
+        assertEquals(25165824, skipped.getInt("inlineBytes"));
+        assertEquals(2, skipped.getInt("skippedForSize"));
+        assertEquals(4, skipped.length());
+        JSONObject failed = retained("chat", "reply.attempt.failed", new JSONObject()
+            .put("phase", "provider-attachments").put("reason", "attachment-limit")
+            .put("localKey", "providerFileTooLarge"));
+        assertEquals("provider-attachments", failed.getString("phase"));
+        assertEquals("attachment-limit", failed.getString("reason"));
+        assertEquals("providerFileTooLarge", failed.getString("localKey"));
+        JSONObject unknown = retained("chat", "reply.attempt.failed", new JSONObject()
+            .put("phase", "private").put("currentBytes", "private"));
+        assertEquals(0, unknown.length());
+    }
+
+    @Test
     public void retainsUpgradeDecisionWithoutSourceContent() throws Exception {
         JSONObject details = retained("storage", "history.sqlite-migration-failed", new JSONObject()
             .put("stage", "verify-activation").put("lowSpace", true).put("fallback", false)

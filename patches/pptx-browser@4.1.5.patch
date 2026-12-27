@@ -62,3 +62,12 @@ index 8d0e215b7823cb7fa8ae1c0b6f2d5d6e8dd6bdac..5cec1e8b566806c195818dc2d71297aa
 +
      // Default font size: lstStyle (lowest) → pPr defRPr (higher) → run rPr (highest)
      let paraDefSz = defaultFontSz;
+@@ -872,2 +873,2 @@
+         const c = run.color;
+-        ctx.fillStyle = c ? colorToCss(c) : '#000000';
++        ctx.fillStyle = typeof c === 'string' ? c : c ? colorToCss(c) : '#000000';
+@@ -1269,3 +1270,3 @@
+ export function applyOutline(ctx, lnEl, themeColors, scale) {
+-  if (!lnEl) return;
++  if (!lnEl || (!lnEl.children.length && !lnEl.attributes.length)) return;
+   const noFill = g1(lnEl, 'noFill');

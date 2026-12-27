@@ -1,7 +1,7 @@
 import { useChatStore } from '../chat/store.js'
 import { readCloudConfig, supportsNativeSync, syncCloud, syncErrorCode } from './index.js'
 import { startNearby } from './nearby.js'
-import { automatic, bindAutoStop, bindSyncEdits, getStatus, manualActive, noteSync, showStatus } from './signals.js'
+import { automatic, bindAutoStop, bindSyncEdits, getStatus, manualActive, noteSync, showStatus, watchCloudPause } from './signals.js'
 import type { SyncErrorCode } from './types.js'
 
 const delayAfterSave = 6000
@@ -89,11 +89,22 @@ export const startAutomatic = () => {
   if (automatic('syncLan')) {
     nearby = startNearby({ available, received: () => schedule(delayAfterSave) })
   }
+  const unwatch = watchCloudPause((paused) => {
+    if (paused) {
+      clearTimeout(timer)
+      controller?.abort()
+      runAgain = false
+      if (getStatus('syncCloud').phase) { showStatus('syncCloud', {}) }
+    } else {
+      schedule(1300)
+    }
+  })
   bindSyncEdits(changed)
   schedule(1300)
   return async () => {
     active = false
     clearTimeout(timer)
+    unwatch()
     bindSyncEdits()
     controller?.abort()
     await Promise.all([flight, nearby?.stop()])

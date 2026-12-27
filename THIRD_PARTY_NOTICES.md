@@ -1,5 +1,13 @@
 # 第三方组件与许可
 
+## 图文演示稿
+
+图文 PPT 使用 [PptxGenJS](https://github.com/gitbrent/PptxGenJS) 4.0.1 生成，MIT 许可随应用提供。
+
+## 中文记忆检索
+
+随包提供的本地词义索引使用 [jieba 词表](https://github.com/fxsjy/jieba) 和 [BGE 中文模型](https://huggingface.co/BAAI/bge-small-zh-v1.5) 离线生成。索引生成过程中不使用聊天数据。两者的 MIT 声明见[许可文件](src/services/assistants/NOTICE.txt)。
+
 ## 代码
 
 - **chat-demo** — DeepSeek 官方开源聊天前端（MIT License）。本项目 fork 并二次开发，保留其版权与许可声明。见 [LICENSE](LICENSE)。

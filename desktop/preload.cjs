@@ -15,7 +15,8 @@ contextBridge.exposeInMainWorld('freeseekBeforeClose', (save) => {
   const listener = async (_event, id) => {
     let saved = false
     try {
-      saved = (await save()) === true
+      const result = await save()
+      saved = result === 'draft-unsaved' || result === 'draft-attachments' ? result : result === true
     } catch {
       // The main window offers a way back if the renderer cannot commit its data.
     }

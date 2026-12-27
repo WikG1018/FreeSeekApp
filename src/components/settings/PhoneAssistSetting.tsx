@@ -182,12 +182,12 @@ export const PhoneAssistSetting = () => {
           </div>
         </div>
       )}
-      {((permission?.hasChats && !permission.automatic) ||
+      {(permission?.hasChats ||
         (on && permission.notices === false)) && (
         <div className={styles.assistDisclosure}>
           {on && permission.notices === false && <p>{t('agentPhoneNoNotices')}</p>}
           <div className={styles.actions}>
-            {permission.hasChats && !permission.automatic && (
+            {permission.hasChats && (
               <Button
                 type="button"
                 size="m"

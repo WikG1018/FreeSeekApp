@@ -37,6 +37,11 @@ public class PhoneScreenAssistTest {
     // not an arbitrary delay or whichever foreground window happens to appear first.
     @SuppressWarnings("deprecation")
     private PhoneScreen awaitPage(java.util.function.Predicate<PhoneScreen> ready) throws Exception {
+        return awaitPage(searchFlow(), false, ready);
+    }
+
+    @SuppressWarnings("deprecation")
+    private PhoneScreen awaitPage(PhoneFlow flow, boolean verifying, java.util.function.Predicate<PhoneScreen> ready) throws Exception {
         String owner = inst.getContext().getPackageName();
         long deadline = android.os.SystemClock.uptimeMillis() + 6000;
         while (android.os.SystemClock.uptimeMillis() < deadline) {
@@ -44,7 +49,7 @@ public class PhoneScreenAssistTest {
             if (root != null) {
                 if (owner.equals(String.valueOf(root.getPackageName()))
                         && !root.findAccessibilityNodeInfosByText(fixtureId).isEmpty()) {
-                    PhoneScreen page = new PhoneScreen(root, owner, searchFlow());
+                    PhoneScreen page = new PhoneScreen(root, owner, flow, false, verifying);
                     if (ready.test(page)) return page;
                     page.close();
                 } else root.recycle();
@@ -66,6 +71,125 @@ public class PhoneScreenAssistTest {
     private PhoneFlow searchFlow() throws Exception {
         return PhoneFlow.parse(new JSONObject().put("action", "search")
             .put("app", "示例书店").put("query", "科幻"));
+    }
+
+    @Test public void readingRequiresBoundedSearchAndAnExplicitScope() throws Exception {
+        var input = new JSONObject().put("action", "search").put("app", "示例书店").put("query", "科幻");
+        assertEquals(0, PhoneFlow.parse(input).readCount);
+        assertEquals(3, PhoneFlow.parse(input.put("read_count", 3)).readCount);
+        for (Object count : new Object[]{0, -1, 13, 1.5, "2", true}) {
+            try {
+                PhoneFlow.parse(input.put("read_count", count));
+                org.junit.Assert.fail("Invalid read count accepted");
+            } catch (IllegalArgumentException expected) { /* rejected */ }
+        }
+        try {
+            PhoneFlow.parse(input.put("read_count", 3).put("open_detail", true).put("target", "指定标题"));
+            org.junit.Assert.fail("Named scope broadened");
+        } catch (IllegalArgumentException expected) { /* rejected */ }
+    }
+
+    @Test public void openingDetailsCannotTurnIntoASideEffect() throws Exception {
+        for (String label : new String[]{"发送消息","删除记录","立即下载","支付","Confirm order","Follow","分享","同意并继续"}) {
+            try {
+                PhoneFlow.parse(new JSONObject().put("action","find").put("app","示例书店")
+                    .put("target",label).put("open_detail",true));
+                org.junit.Assert.fail("Unsafe target accepted: " + label);
+            } catch (IllegalArgumentException expected) { /* no launch */ }
+        }
+        assertFalse(PhoneTargets.readable("广告"));
+        assertFalse(PhoneTargets.readable("Skip ad"));
+        assertTrue(PhoneTargets.readable("第 15 册"));
+    }
+
+    private PhoneFlow namedItem() throws Exception {
+        return PhoneFlow.parse(new JSONObject().put("action","find").put("app","示例书店")
+            .put("target","第 15 册").put("open_detail",true));
+    }
+
+    @Test public void plainCardIsClickableButSelectionButtonsAndRecycledRowsAreNot() throws Exception {
+        var automation = inst.getUiAutomation();
+        var old = automation.getServiceInfo();
+        var options = automation.getServiceInfo();
+        options.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        automation.setServiceInfo(options);
+        try {
+            for (String scenario : new String[]{"rowPlain","rowWithAction","rowSelection","rowReused"}) {
+                start(scenario);
+                try (var p = awaitPage(namedItem(),false, page -> page.targets.exactText)) {
+                    boolean allowed = scenario.equals("rowPlain") || scenario.equals("rowReused");
+                    assertEquals(scenario, allowed ? 1 : 0, p.targets.count(PhoneTargets.Kind.DETAIL));
+                    if (scenario.equals("rowReused")) Thread.sleep(1150);
+                    assertEquals(scenario,scenario.equals("rowPlain"),p.targets.click(PhoneTargets.Kind.DETAIL,0));
+                }
+            }
+        } finally { automation.setServiceInfo(old); }
+    }
+
+    @Test public void toolbarPinIsNotAPasscodeAndOnlyTheNamedNoteCanComplete() throws Exception {
+        var automation = inst.getUiAutomation();
+        var old = automation.getServiceInfo();
+        var info = automation.getServiceInfo();
+        info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        automation.setServiceInfo(info);
+        try {
+            start("noteEditor");
+            try (var page = awaitPage(namedItem(),true,p -> p.sensitive || p.targets.openedNote())) {
+                assertFalse(page.sensitive);
+                assertTrue(page.targets.openedTitle());
+                assertFalse(page.imageAllowed());
+                assertFalse(page.hasField());
+            }
+            try (var page = awaitPage(namedItem(),false,p -> true)) { assertTrue(page.sensitive); }
+            start("pinInput");
+            try (var page = awaitPage(namedItem(),true,p -> true)) {
+                assertTrue(page.sensitive);
+                assertFalse(page.imageAllowed());
+            }
+        } finally { automation.setServiceInfo(old); }
+    }
+
+    @Test public void searchIconInPassiveLabelCanOpenTheSearchField() throws Exception {
+        start("searchIcon");
+        try (var p = awaitPage(page -> page.targets.count(PhoneTargets.Kind.SEARCH) == 1)) {
+            assertTrue(p.targets.click(PhoneTargets.Kind.SEARCH,0));
+        }
+        try (var field = awaitPage(PhoneScreen::hasField)) { assertFalse(field.occupied); }
+    }
+
+    @Test public void liveListWithNoHeadingOrSubmitButtonFinishesSearch() throws Exception {
+        var automation = inst.getUiAutomation();
+        var old = automation.getServiceInfo();
+        var info = automation.getServiceInfo();
+        info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        automation.setServiceInfo(info);
+        try {
+            var attempt = new PhoneAssistService.SearchAttempt();
+            try (var p = filled("liveList", attempt)) {
+                assertTrue(p.entered);
+                assertFalse(p.evidence().heading());
+                assertEquals(Step.RESULTS,attempt.next(p,false,1200));
+            }
+        } finally { automation.setServiceInfo(old); }
+    }
+
+    @Test public void waitingForAnAutomaticFilterDoesNotRequestEnter() throws Exception {
+        var attempt = new PhoneAssistService.SearchAttempt();
+        // The entered text and the filter status are separate accessibility
+        // updates. Neither intermediate state may dispatch a second search.
+        try (var first = filled("delayedFilter", attempt)) {
+            assertEquals(Step.WAIT, attempt.next(first, false, 0));
+        }
+        try (var p = awaitPage(page -> page.entered && page.loading)) {
+            assertTrue(p.loading);
+            assertEquals(Step.WAIT,attempt.next(p,false,5100));
+            assertEquals(Step.WAIT,attempt.next(p,false,11200));
+            assertEquals(Step.UNVERIFIED,attempt.next(p,false,15000));
+        }
+        var before = new PhoneScreen.Evidence(false,false,false,0,3,45);
+        assertFalse(before.filteredSince(before));
+        assertFalse(new PhoneScreen.Evidence(false,false,false,0,1,0).filteredSince(before));
+        assertTrue(new PhoneScreen.Evidence(false,false,false,0,1,45).filteredSince(before));
     }
 
     @Test public void clickableLoginButtonDoesNotEndAssistance() throws Exception {
@@ -111,9 +235,25 @@ public class PhoneScreenAssistTest {
             assertFalse("Old disclosure did not cover screenshots", a.consent());
             a.consent(true);
             assertFalse(a.automatic());
+            a.allowRead("only-read", "app.one", "model-1");
+            assertTrue(a.mayRead("only-read", "app.one", "model-1"));
+            assertFalse("Reading cannot implicitly authorize other apps", a.granted("only-read", true));
+            a.allowSearch("only-read", "app.two");
+            assertTrue(a.maySearch("only-read", "app.two"));
+            assertFalse(a.mayRead("only-read", "app.two", "text:model-1"));
+            assertFalse(a.mayRead("only-read", "app.one", "with-images:model-1"));
+            a.forget("only-read");
+            assertFalse(a.maySearch("only-read", "app.two"));
             a.grant("first-chat", true);
             assertTrue(new PhoneAccess(prefs).granted("first-chat", true));
             assertFalse(a.granted("another-chat", true));
+            assertFalse(a.mayRead("first-chat", "app.one", "model-1"));
+            a.allowRead("first-chat", "app.one", "model-1");
+            assertTrue(new PhoneAccess(prefs).mayRead("first-chat", "app.one", "model-1"));
+            assertFalse(a.mayRead("first-chat", "app.one", "model-2"));
+            assertFalse(a.mayRead("first-chat", "app.two", "model-1"));
+            assertFalse(a.mayRead("another-chat", "app.one", "model-1"));
+            assertFalse(prefs.getAll().toString().contains("app.one"));
             assertFalse(prefs.getAll().toString().contains("first-chat"));
             a.forget("first-chat");
             assertFalse(a.hasChats());
@@ -121,6 +261,11 @@ public class PhoneScreenAssistTest {
             assertFalse(a.granted("open", true));
             a.automatic(true);
             assertTrue(a.granted("fresh", true));
+            assertFalse(a.mayRead("fresh", "app.one", "model-1"));
+            a.allowRead("fresh", "app.one", "model-1");
+            assertTrue(a.mayRead("fresh", "app.one", "model-1"));
+            a.forget("fresh");
+            assertFalse(a.mayRead("fresh", "app.one", "model-1"));
             assertFalse(a.granted("", true));
             a.automatic(false);
             assertFalse(a.granted("fresh", true));
@@ -157,9 +302,10 @@ public class PhoneScreenAssistTest {
                 assertEquals(waiting, attempt.next(page, false, 1000));
                 assertFalse(page.imeSearch(searchFlow()));
                 assertEquals(waiting, attempt.next(page, false, 1500));
-                assertEquals(Step.PROMPT, attempt.next(page, false, 2450));
+                assertEquals(Step.WAIT, attempt.next(page, false, 2450));
+                assertEquals(Step.PROMPT, attempt.next(page, false, 4250));
                 assertEquals(Step.WAIT, attempt.next(page, false, 5300));
-                assertEquals(Step.HANDOFF, attempt.next(page, false, 21000));
+                assertEquals(Step.HANDOFF, attempt.next(page, false, 23000));
             }
         }
     }
@@ -300,7 +446,8 @@ public class PhoneScreenAssistTest {
             assertFalse(page.hasButton());
             assertFalse(page.results);
             assertFalse(page.submitButton(searchFlow()));
-            assertEquals(Step.PROMPT, other.next(page, false, 2500));
+            assertEquals(Step.WAIT, other.next(page, false, 2500));
+            assertEquals(Step.PROMPT, other.next(page, false, 4500));
         }
     }
 
@@ -308,7 +455,7 @@ public class PhoneScreenAssistTest {
         var attempt = new PhoneAssistService.SearchAttempt();
         try (PhoneScreen page = filled("unlabelled", attempt)) {
             assertFalse(page.hasButton());
-            assertEquals(Step.PROMPT, attempt.next(page, false, 2500));
+            assertEquals(Step.PROMPT, attempt.next(page, false, 4500));
         }
         try (PhoneScreen page = filled("lateButton", new PhoneAssistService.SearchAttempt())) {
             assertTrue(page.entered);

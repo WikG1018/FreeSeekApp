@@ -23,7 +23,7 @@ const copyVisibleHistory = (history: Message[], copiedIds: Map<string, string>):
       selectedChildId: ids[index + 1],
     }
     if (message.role === 'user') {
-      return { ...message, ...links }
+      return { ...message, ...links, memoryPermit: undefined }
     }
     const { task } = message
     return {

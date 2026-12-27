@@ -6,6 +6,8 @@ FreeSeek is an open-source chat client for Android, Windows, and the web. Connec
 
 [![Latest release](https://img.shields.io/github/v/release/WikG1018/FreeSeekApp.svg)](https://github.com/WikG1018/FreeSeekApp/releases/latest) [![MIT license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+> This page covers the main branch. The web app follows that branch. See the [latest release notes](https://github.com/WikG1018/FreeSeekApp/releases/latest) for features in the Android and Windows installers.
+
 ## Get FreeSeek
 
 | Platform | How to open |
@@ -31,16 +33,17 @@ Your model provider handles top-ups and billing. FreeSeek shows estimates. The d
 
 | What you can do | Where to find it |
 | --- | --- |
-| **Change models, thinking, and search** | Configure DeepSeek or a custom provider in API service. Enable model and thinking controls in Chat preferences. With Smart search enabled, compatible models can search when needed and cite sources. |
+| **Choose a model and reasoning effort** | Save multiple connections in API service. Enable model and reasoning controls in Chat preferences to switch above the message box. |
+| **Search the web and find images** | Turn on Search and describe what you want, attach a photo, or crop a detail to find similar images. Open a result to check its source, save it, share it, or ask about it. [Examples](docs/guides/user-guide.en.md#find-images-by-text-or-photo) |
 | **Search and organize chats** | Search titles and messages in the sidebar, expand multiple matches in a conversation, and jump to each one. Pin chats, sort by date or type, edit prompts, and switch reply versions. |
 | **Select and share messages** | Press and hold a message to select text. Drag the handles across paragraphs and keep your selection while scrolling. Choose messages to share as text or a long image. |
 | **Work with long conversations** | The ring beside the composer shows estimated context use. Compress older turns from a conversation's menu, or enable automatic compression in Chat preferences. |
 | **Read attachments and results** | Use the composer’s plus button to attach files or photos. Supported inputs depend on the model. Zoom into images and preview supported PDF, Word, Excel, PowerPoint, and 3D results. |
 | **Listen to replies** | Transcribe microphone input. Choose DeepSeek or Google Gemini for single-voice reading, or assign separate voices to characters and narration with Xiaomi MiMo or Gemini. |
-| **Use personas and memory** | Apply a persona to one chat or set a default for new chats. Automatic memory starts off. Review and undo saved preferences at any time. |
+| **Use personas and memory** | Set a persona for one conversation or all new chats. Memory starts off. Once enabled, you can save a message as a preference and review, correct, or remove it. |
 | **Work with Agent** | On Android and mobile browsers, review a plan before execution and preview files by turn. Android also offers an optional Python and Node.js environment and separately authorized assistance in other apps. |
 | **Continue on another device** | Android and Windows support automatic cloud sync and local pairing. The web app supports manual sync with a WebDAV service that allows cross-origin requests. Sync starts off. |
-| **Review usage and time** | Usage & cost shows tokens, cache hit rates, and estimated charges by chat and model. Screen time shows activity and conversation rankings. |
+| **Review usage and cost** | Review timing, token counts, cache hits, and cost estimates by reply, chat, or model. Set peak and off-peak rates for a custom model. |
 | **Change the theme, font, and icon** | Choose Classic Blue, Morning Clay, Dusk Terracotta, or Firefly Moss in Appearance & language. Switch from the system font to MiSans or from the two whales to the classic icon. |
 | **Move chats and report issues** | Back up or merge chat history in Data management. Choose which copy to keep when a conversation is duplicated. Save or share diagnostics from About FreeSeek. |
 
@@ -48,23 +51,25 @@ On Android, choose **Share installer** in About FreeSeek to send the installed s
 
 ## Screenshots
 
-Screenshots show the FreeSeek 3.3.1 Android and Windows release builds in English with sample conversations. Open an image for the full-resolution view.
+Captured from the main branch in an Android emulator and the Windows desktop app. Chats and search results use sample data. Select an image to see it at full size.
 
-| Android chat | Message search | Character voices |
+| Planning a riverside walk | Image search | Sources and cropping |
 | :---: | :---: | :---: |
-| <a href="docs/screenshots/current/en-US/android-chat.png"><img src="docs/screenshots/current/en-US/android-chat.png" alt="Android chat with a table in the reply" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-history-search.png"><img src="docs/screenshots/current/en-US/android-history-search.png" alt="Multiple search results grouped by conversation" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-role-voices.png"><img src="docs/screenshots/current/en-US/android-role-voices.png" alt="Character list and voice settings" width="240" /></a> |
+| <a href="docs/screenshots/current/en-US/android-chat.png"><img src="docs/screenshots/current/en-US/android-chat.png" alt="Planning a riverside walk" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-image-search.png"><img src="docs/screenshots/current/en-US/android-image-search.png" alt="Image search" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-image-viewer.png"><img src="docs/screenshots/current/en-US/android-image-viewer.png" alt="Sources and cropping" width="240" /></a> |
 
-| API service | Agent results | Merge import |
+| Searching past chats | Sharing selected messages | Character voices |
 | :---: | :---: | :---: |
-| <a href="docs/screenshots/current/en-US/android-api-service.png"><img src="docs/screenshots/current/en-US/android-api-service.png" alt="DeepSeek API key and model settings" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-agent-results.png"><img src="docs/screenshots/current/en-US/android-agent-results.png" alt="Agent artifact preview with round and save controls" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-backup-duplicates.png"><img src="docs/screenshots/current/en-US/android-backup-duplicates.png" alt="Choosing a version of a duplicate chat during import" width="240" /></a> |
+| <a href="docs/screenshots/current/en-US/android-history-search.png"><img src="docs/screenshots/current/en-US/android-history-search.png" alt="Searching past chats" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-share-conversation.png"><img src="docs/screenshots/current/en-US/android-share-conversation.png" alt="Sharing selected messages" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-role-voices.png"><img src="docs/screenshots/current/en-US/android-role-voices.png" alt="Character voices" width="240" /></a> |
 
-| Theme styles | Share conversation |
-| :---: | :---: |
-| <a href="docs/screenshots/current/en-US/android-appearance.png"><img src="docs/screenshots/current/en-US/android-appearance.png" alt="The four theme choices" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-share-conversation.png"><img src="docs/screenshots/current/en-US/android-share-conversation.png" alt="Selecting messages to share as text or a long image" width="240" /></a> |
+| Managing memories | Files made by Agent | Device sync |
+| :---: | :---: | :---: |
+| <a href="docs/screenshots/current/en-US/android-memory.png"><img src="docs/screenshots/current/en-US/android-memory.png" alt="Managing memories" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-agent-results.png"><img src="docs/screenshots/current/en-US/android-agent-results.png" alt="Files made by Agent" width="240" /></a> | <a href="docs/screenshots/current/en-US/android-sync.png"><img src="docs/screenshots/current/en-US/android-sync.png" alt="Device sync" width="240" /></a> |
 
-<a href="docs/screenshots/current/en-US/windows-chat.png"><img src="docs/screenshots/current/en-US/windows-chat.png" alt="FreeSeek for Windows with the conversation sidebar open" width="840" /></a>
+[API service](docs/screenshots/current/en-US/android-api-service.png) · [Themes](docs/screenshots/current/en-US/android-appearance.png) · [Duplicate chats](docs/screenshots/current/en-US/android-backup-duplicates.png) · [Artwork credits](docs/README.md#截图素材)
 
-*Conversation and sidebar on Windows*
+### Windows chat and sidebar
+
+<a href="docs/screenshots/current/en-US/windows-chat.png"><img src="docs/screenshots/current/en-US/windows-chat.png" alt="Windows chat and sidebar" width="880" /></a>
 
 ## Documentation and feedback
 

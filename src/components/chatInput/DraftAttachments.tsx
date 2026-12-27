@@ -10,7 +10,7 @@ import { useAttachmentImage } from '../files/useAttachmentImage.js'
 import { showImageViewer } from '../messages/imageViewerState.js'
 import styles from './ChatInput.module.css'
 import { openSettings } from '../settings/settingsDialogState.js'
-import { openExternal } from '../../utils/openExternal.js'
+import { openWebsite } from '../base/openWebsite.js'
 import { logEvent } from '../../services/diagnostics/log.js'
 
 const UPLOADING: UploadTask = { status: 'uploading' }
@@ -79,7 +79,9 @@ const AttachmentItem = ({
         aria-label={t('messageImageOpen', { name: item.file.name })}
         aria-haspopup="dialog"
         disabled={!url || loaded !== url || failed}
-        onClick={(event) => url && showImageViewer(url, item.file.name, event.currentTarget)}
+        onClick={(event) =>
+          url && showImageViewer(url, item.file.name, event.currentTarget, { draft: item })
+        }
       >
         {url && (
           <img src={url} alt={item.file.name} onLoad={() => setLoaded(url)} onError={() => setBroken(url)} />
@@ -166,7 +168,7 @@ const UploadRecovery = ({
       {keys.includes('uploadInsufficientBalance') ? (
         <button
           type="button"
-          onClick={() => void openExternal('https://platform.deepseek.com/top_up')}
+          onClick={() => void openWebsite('https://platform.deepseek.com/top_up')}
         >
           {t('topUp')}
         </button>

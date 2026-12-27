@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-const pdfRetryFixture = (kind) => {
+export const pdfRetryFixture = (kind) => {
   const text = 'BT /F1 12 Tf 15 66 Td (Expected PDF text 830152) Tj ET'
   const content =
     kind === 'scan'

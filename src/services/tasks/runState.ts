@@ -81,7 +81,7 @@ export type AgentGoalDraft = {
 }
 
 export type TaskQuestion = { id: string; question: string; choices: string[]; multiple?: true }
-export type TaskAnswer = { id: string; question: string; answer: string }
+export type TaskAnswer = { id: string; question: string; answer: string; typed?: true }
 export const TASK_ANSWER_LIMIT = 2000
 export const MAX_AGENT_PLAN_STEPS = 32
 
@@ -113,7 +113,8 @@ export const taskQuestion = (
 export const recordTaskAnswer = (
   run: AgentTaskRun,
   id: string,
-  value: string
+  value: string,
+  typed = false
 ): TaskAnswer[] | undefined => {
   const pending = run.pendingQuestion
   const answer = value.trim()
@@ -127,7 +128,7 @@ export const recordTaskAnswer = (
   ) {
     return undefined
   }
-  return [...(run.answers ?? []).slice(-31), { id, question: pending.question, answer }]
+  return [...(run.answers ?? []).slice(-31), { id, question: pending.question, answer, ...(typed && { typed: true as const }) }]
 }
 
 export type AgentTaskRun = {
@@ -212,6 +213,7 @@ export const fileOutputRequired = (run: AgentTaskRun | undefined, outputEnabled:
 export const needsConfirmedRetry = (run: AgentTaskRun) => Boolean(run.requestInFlight ||
   run.reason === 'request-unconfirmed' || run.reason === 'tool-unconfirmed' || run.reason === 'runtime-interrupted')
 export const resumesInForeground = (reason: AgentStopReason | undefined) =>
+  reason === 'context-limit' ||
   reason === 'waiting-browser' ||
   reason === 'waiting-foreground' ||
   reason === 'waiting-runtime' ||

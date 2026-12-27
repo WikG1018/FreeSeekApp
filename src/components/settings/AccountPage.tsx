@@ -4,7 +4,7 @@ import { modelLabel, OFFICIAL_MODELS, selectModel, useProviders } from '../../se
 import { closeMobileSider } from '../sider/mobileSiderState.js'
 import { closeSettings } from './settingsDialogState.js'
 import { setApiKey, useSettings } from '../../services/settings.js'
-import { openExternal } from '../../utils/openExternal.js'
+import { openWebsite } from '../base/openWebsite.js'
 import { Button } from '../base/Button.js'
 import {
   IconBookOutline16,
@@ -57,7 +57,7 @@ const ApiTutorial = ({ open, toggle }: { open: boolean; toggle: () => void }) =>
             className={styles.tutorialButton}
             type="button"
             aria-label={t(label)}
-            onClick={() => void openExternal(url)}
+            onClick={() => void openWebsite(url)}
           >
             {t(short)}
             <IconRightUpOutline14 />

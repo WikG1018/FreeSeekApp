@@ -4,11 +4,11 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } f
 import { useIsMobile } from '../../app/viewport.js'
 import { IconBookOutline16, IconEditOutline16, IconEllipsisOutline16 } from '../base/icons.js'
 import { editMessage, retryUpload, useChatStore } from '../../services/chat/store.js'
-import { useAssistantLibrary } from '../../services/assistants/library.js'
+import { useAssistantLibrary, undoAutomaticMemory } from '../../services/assistants/library.js'
 import type { UserMessage as UserMessageType } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
-import { ensureApiKey } from '../settings/settingsDialogState.js'
+import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { openMemoryEditor } from '../settings/MemoryDialogs.js'
 import { useSessionAgent } from '../session/SessionAssistant.js'
 import {
@@ -47,6 +47,21 @@ export const UserMessage = memo(function UserMessage({
 }) {
   const t = useTranslate()
   const memoryEnabled = useAssistantLibrary((state) => state.data.enabled)
+  const changes = useAssistantLibrary(({ data }) =>
+    data.enabled && message.memoryPermit
+      ? data.activity
+          .filter(
+            (e) =>
+              !e.undone &&
+              e.current.source?.messageId === message.id &&
+              e.current.source.sessionId === sessionId &&
+              data.memories.some((n) => n.id === e.current.id && n.revision === e.current.revision)
+          )
+          .map((e) => e.id)
+          .join(',')
+      : ''
+  )
+  const [undoError, setUndoError] = useState(false)
   const agent = useSessionAgent(sessionId)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(message.content)
@@ -160,12 +175,37 @@ export const UserMessage = memo(function UserMessage({
       ) : (
         <>
           {message.content ? (
-            <ExpandableContent className={styles.bubble} text={message.content} matchedText={matchedText} messageBody />
+            <ExpandableContent
+              className={styles.bubble}
+              text={message.content}
+              matchedText={matchedText}
+              messageBody
+            />
           ) : null}
           <div className={styles.bottom}>
+            {changes && (
+              <span className={styles.remembered} role="status">
+                <button
+                  type="button"
+                  onClick={() => openSettings('memorySuggestions', { backToConversation: true })}
+                >
+                  {t('memoryRemembered', { count: changes.split(',').length })}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUndoError(false)
+                    void undoAutomaticMemory(changes.split(',')).catch(() => setUndoError(true))
+                  }}
+                >
+                  {t('memoryUndo')}
+                </button>
+                {undoError && <span role="alert">{t('memoryUnchanged')}</span>}
+              </span>
+            )}
             <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
               {message.content ? <CopyButton text={message.content} /> : null}
-              {memoryEnabled && message.content.trim() && (
+              {memoryEnabled && !changes && message.content.trim() && (
                 <IconButton
                   hitArea="layout"
                   icon={<IconBookOutline16 />}

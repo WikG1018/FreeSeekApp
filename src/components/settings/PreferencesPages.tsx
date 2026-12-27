@@ -111,6 +111,8 @@ export const AppearancePage = () => {
   const { themePreference, fsTheme, fontScale, locale, useSystemFont, showWelcomeIsle } =
     useSettings()
   const [fontSaveFailed, setFontSaveFailed] = useState(false)
+  const [sizeSaveFailed, setSizeSaveFailed] = useState(false)
+  const [localeSaveFailed, setLocaleSaveFailed] = useState(false)
   const name = useId()
   const [themeSaveFailed, setThemeSaveFailed] = useState(false)
   const darkModeLocked = usesDarkPalette(fsTheme)
@@ -197,12 +199,13 @@ export const AppearancePage = () => {
                 type="radio"
                 name={name + '-font'}
                 checked={Math.abs(fontScale - option.value) < 0.001}
-                onChange={() => setFontScale(option.value)}
+                onChange={() => setSizeSaveFailed(!setFontScale(option.value))}
               />
               {t(option.label)}
             </label>
           ))}
         </div>
+        {sizeSaveFailed && <PreferenceSaveError />}
       </Section>
       <Section title={t('settingsLocalePreference')}>
         <div role="radiogroup" aria-label={t('settingsLocalePreference')}>
@@ -210,15 +213,16 @@ export const AppearancePage = () => {
             label={t('settingsLocaleZhCN')}
             name={name + '-lang'}
             checked={locale === 'zh-CN'}
-            change={() => setLocale('zh-CN')}
+            change={() => setLocaleSaveFailed(!setLocale('zh-CN'))}
           />
           <Choice
             label={t('settingsLocaleEnUS')}
             name={name + '-lang'}
             checked={locale === 'en-US'}
-            change={() => setLocale('en-US')}
+            change={() => setLocaleSaveFailed(!setLocale('en-US'))}
           />
         </div>
+        {localeSaveFailed && <PreferenceSaveError />}
       </Section>
     </>
   )
@@ -331,6 +335,25 @@ const BackgroundNotifications = () => {
   )
 }
 
+const PreferenceSaveError = () => {
+  const t = useTranslate()
+  return <p className={styles.errorNote} role="alert">{t('settingsPreferenceSaveFailed')}</p>
+}
+
+const PreferenceSwitch = ({ label, checked, change }: {
+  label: string
+  checked: boolean
+  change: (enabled: boolean) => boolean
+}) => {
+  const [failed, setFailed] = useState(false)
+  return (
+    <>
+      <SwitchRow label={label} checked={checked} change={(value) => setFailed(!change(value))} />
+      {failed && <PreferenceSaveError />}
+    </>
+  )
+}
+
 type SpeechNavigation = { openSpeech: () => void; openPlain: () => void }
 export const ChatPreferencesPage = ({ openSpeech, openPlain }: SpeechNavigation) => {
   const t = useTranslate()
@@ -381,23 +404,23 @@ export const ChatPreferencesPage = ({ openSpeech, openPlain }: SpeechNavigation)
         )}
       </Section>
       <Section title={t('settingsChatDisplay')}>
-        <SwitchRow
+        <PreferenceSwitch
           label={t('providerShowSwitcher')}
           checked={showModelSwitcher}
           change={setShowModelSwitcher}
         />
         {showModelSwitcher && (
-          <SwitchRow
+          <PreferenceSwitch
             label={t('showReasoningPicker')}
             checked={showReasoningPicker}
             change={setShowReasoningPicker}
           />
         )}
-        <SwitchRow label={t('settingsShowUsage')} checked={showUsage} change={setShowUsage} />
+        <PreferenceSwitch label={t('settingsShowUsage')} checked={showUsage} change={setShowUsage} />
       </Section>
       <ReadAloudPreferences openSpeech={openSpeech} openPlain={openPlain} />
       <Section title={t('longChats')}>
-        <SwitchRow label={t('autoCompress')} checked={autoCompress} change={setAutoCompress} />
+        <PreferenceSwitch label={t('autoCompress')} checked={autoCompress} change={setAutoCompress} />
         <div className={styles.rowNote}>{t('autoCompressHint')}</div>
       </Section>
       {hasAndroidBackgroundWork() && <BackgroundNotifications />}

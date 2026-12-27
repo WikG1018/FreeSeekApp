@@ -4,6 +4,7 @@ import type { AgentGoalDraft } from '../tasks/runState.js'
 import type { FileAttachment } from './types.js'
 
 export type PendingSend = {
+  memoryPermit?: string
   id: string
   text: string
   files: FileAttachment[]

@@ -68,11 +68,18 @@ public class AgentDeliveryTest {
         }
     }
 
-    @Test public void assistanceIsBoundedAndCannotIssueArbitraryCommands() throws Exception {
+    @Test public void assistancePageRangeAndDefaultsMatchTheTool() throws Exception {
         JSONObject input = new JSONObject().put("action","search").put("app","示例书店").put("query","历史");
         PhoneFlow flow = PhoneFlow.parse(input);
-        assertEquals(6, flow.pages);
+        assertEquals(12, flow.pages);
+        assertEquals(1, PhoneFlow.parse(new JSONObject().put("action","scroll").put("app","示例书店")).pages);
+        assertEquals(16, PhoneFlow.parse(new JSONObject(input.toString()).put("read_count",3)).pages);
+        assertEquals(40, PhoneFlow.parse(new JSONObject(input.toString()).put("pages",40)).pages);
         assertTrue(flow.preview(true).contains("历史"));
+    }
+
+    @Test public void assistanceIsBoundedAndCannotIssueArbitraryCommands() throws Exception {
+        JSONObject input = new JSONObject().put("action","search").put("app","示例书店").put("query","历史");
         for (String bad : new String[]{"tap","password","scroll","shell","submit","type","login"}) {
             try {
                 PhoneFlow.parse(new JSONObject(input.toString()).put("action",bad));
@@ -81,7 +88,8 @@ public class AgentDeliveryTest {
         }
         for (var invalid : new JSONObject[]{
             new JSONObject(input.toString()).put("query","支付密码"),
-            new JSONObject(input.toString()).put("pages",7),
+            new JSONObject(input.toString()).put("pages",0),
+            new JSONObject(input.toString()).put("pages",41),
             new JSONObject(input.toString()).put("pages",2.5),
             new JSONObject(input.toString()).put("package","com.example"),
             new JSONObject(input.toString()).put("action","tap"),

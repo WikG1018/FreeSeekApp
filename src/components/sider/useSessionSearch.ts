@@ -4,6 +4,7 @@ import { loadSession, readSearchBatch, reportStorageError } from '../../services
 import { useChatStore } from '../../services/chat/store.js'
 import { beginDiagnosticOperation } from '../../services/diagnostics/log.js'
 import { stripRoleMarkers } from '../../services/speech/roleMarkers.js'
+import { searchText } from './searchText.js'
 import type { Message, Session, SessionSummary } from '../../services/chat/types.js'
 
 export const SEARCH_PREVIEW_SIZE = 2
@@ -22,7 +23,7 @@ export type MessageMatch = {
   after: string
 }
 
-export type SessionMatches = { total: number; items: MessageMatch[]; pageStarts: number[] }
+export type SessionMatches = { partial: boolean; total: number; items: MessageMatch[]; pageStarts: number[] }
 export type ReadMatchPage = (id: string, start: number, signal: AbortSignal) => Promise<MessageMatch[]>
 
 type Scan = {
@@ -33,7 +34,7 @@ type Scan = {
   complete: boolean
   failed: boolean
 }
-type SearchRow = Pick<Message, 'id' | 'role' | 'createdAt'> & { paragraphs: string[] }
+type SearchRow = Pick<Message, 'id' | 'role' | 'createdAt'> & { paragraphs: Paragraph[] }
 type SearchCacheEntry = { updatedAt: number; branchRevision: number; rows: SearchRow[]; chars: number }
 
 // Most Chinese queries need no case folding. Literal lookup also avoids
@@ -63,19 +64,106 @@ type Matcher = ReturnType<typeof makeMatcher>
 
 const yieldToInput = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
+// One sequential consumer owns this decoder. Never recycle it across searches:
+// cancellation must also prevent a delayed result from satisfying a new query.
+const searchDecoder = (query: string, signal: AbortSignal) => {
+  let worker: Worker | undefined
+  let disabled = typeof Worker !== 'function'
+  let pending: ((text: string | undefined) => void) | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const counters = { parserStarts: 0, parsedCount: 0, cacheHits: 0, fallbackCount: 0 }
+  const finish = (text?: string) => {
+    clearTimeout(timer)
+    const resolve = pending
+    pending = undefined
+    resolve?.(text)
+  }
+  const stop = () => {
+    worker?.terminate()
+    worker = undefined
+    finish()
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  const dispose = () => {
+    signal.removeEventListener('abort', stop)
+    stop()
+  }
+  const parse = async (content: string) => {
+    signal.throwIfAborted()
+    counters.parsedCount++
+    if (!disabled) {
+      try {
+        if (!worker) {
+          const parser = new Worker(new URL('./searchText.worker.ts', import.meta.url))
+          counters.parserStarts++
+          worker = parser
+          parser.onmessage = (event: MessageEvent<string | null>) => {
+            if (worker === parser) { finish(event.data ?? undefined) }
+          }
+          parser.onerror = parser.onmessageerror = () => {
+            if (worker === parser) { stop() }
+          }
+        }
+        const current = worker
+        const result = await new Promise<string | undefined>((resolve) => {
+          pending = resolve
+          timer = setTimeout(stop, 8000)
+          current.postMessage(content)
+        })
+        signal.throwIfAborted()
+        if (result !== undefined) { return result }
+      } catch {
+        stop()
+        signal.throwIfAborted()
+      }
+      // Rebuild once after a worker failure, then yield between local parses.
+      if (!worker && (counters.parserStarts === 0 || counters.parserStarts >= 2)) { disabled = true }
+    }
+    counters.fallbackCount++
+    await yieldToInput()
+    signal.throwIfAborted()
+    try { return searchText(content) } catch { return content }
+  }
+  // Formatting can join words across tags, but cannot create an absent Han
+  // character unless an HTML entity supplies it. Always check such entities.
+  const required = [...new Set(query.match(/[\u3400-\u9fff]/g)?.slice(0, 12))]
+  const excluded = (text: string) => !text.includes('&') && required.some(c => !text.includes(c))
+  return { parse, excluded, dispose, counters }
+}
+
+type Decoder = ReturnType<typeof searchDecoder>
+type Paragraph = string | { source: string }
+const prepare = (raw: string): Paragraph => {
+  const text = stripRoleMarkers(raw)
+  return /[*_\x60\\&]|\]\(|\[citation:|^ {0,3}(?:#{1,6} |~~~)/m.test(text) ? { source: text } : text
+}
+
 const searchableRows = async (session: Session, signal: AbortSignal) => {
   const rows: SearchRow[] = []
   let chars = 0
   let yieldAfter = performance.now() + SEARCH_SLICE_MS
   for (const message of getVisibleMessages(session)) {
     const { role, id, createdAt } = message
-    const paragraphs = role === 'user' ? [message.content] : message.stopReason === 'refusal'
-      ? []
-      : message.blocks.flatMap((block) => block.type === 'text' && !block.isTemplate
-        ? [stripRoleMarkers(block.text)] : [])
+    const paragraphs: Paragraph[] = []
+    if (role === 'user') {
+      paragraphs.push(message.content)
+    } else if (message.stopReason !== 'refusal') {
+      let content = ''
+      for (const block of message.blocks) {
+        if (block.type === 'text' && !block.isTemplate) {
+          content += block.text
+        } else if (content) {
+          paragraphs.push(prepare(content))
+          content = ''
+        }
+      }
+      if (content) {
+        paragraphs.push(prepare(content))
+      }
+    }
     if (paragraphs.length) {
       rows.push({ id, role, createdAt, paragraphs })
-      chars += 50 + paragraphs.reduce((sum, text) => sum + text.length, 0)
+      chars += 50 + paragraphs.reduce((sum, text) => sum + (typeof text === 'string' ? text : text.source).length, 0)
     }
     if (performance.now() > yieldAfter) {
       await yieldToInput()
@@ -86,14 +174,25 @@ const searchableRows = async (session: Session, signal: AbortSignal) => {
   return { rows, chars }
 }
 
-const findText = (message: SearchRow, matcher: Matcher) => {
-  for (const content of message.paragraphs) {
-    const match = matcher(content)
-    if (match) {
-      return { content, match }
+const findText = async (message: SearchRow, matcher: Matcher, decoder: Decoder, quick: boolean) => {
+  let deferred = false
+  for (const [index, part] of message.paragraphs.entries()) {
+    let content: string
+    if (typeof part === 'string') {
+      content = part
+    } else {
+      if (decoder.excluded(part.source)) { continue }
+      if (quick && !matcher(part.source)) {
+        deferred = true
+        continue
+      }
+      content = await decoder.parse(part.source)
+      message.paragraphs[index] = content
     }
+    const match = matcher(content)
+    if (match) { return { content, match } }
   }
-  return null
+  return deferred ? 'deferred' : null
 }
 
 const matchExcerpt = (message: SearchRow, content: string, match: { index: number; text: string }): MessageMatch => {
@@ -105,7 +204,7 @@ const matchExcerpt = (message: SearchRow, content: string, match: { index: numbe
   const matchEnd = match.index + match.text.length
   const end = Math.min(content.length, matchEnd + 56)
   // Avoid carrying the next heading or list marker into the preview. Search
-  // and navigation still use the original text, including literal symbols.
+  // and navigation still use the same text, including literal code symbols.
   const tail = content.slice(matchEnd, end)
   const following = message.role === 'assistant'
     ? tail.replace(/\n[ \t]{0,3}(?:#{1,6}|[-+*>])[ \t]+/g, '\n')
@@ -127,23 +226,32 @@ const findMatches = async (
   rows: SearchRow[],
   matcher: Matcher,
   signal: AbortSignal,
-  pageStart?: number
+  decoder: Decoder,
+  quick: boolean,
+  pageStart?: number,
+  preview?: (items: MessageMatch[]) => void
 ): Promise<SessionMatches> => {
   const items: MessageMatch[] = []
   const pageStarts: number[] = []
   const limit = pageStart === undefined ? SEARCH_PREVIEW_SIZE : SEARCH_PAGE_SIZE
+  let partial = false
   let total = 0
   let yieldAfter = performance.now() + SEARCH_SLICE_MS
   for (let index = Math.min(pageStart ?? rows.length, rows.length - 1); index >= 0 && !signal.aborted; index--) {
     const message = rows[index]
-    const result = findText(message, matcher)
-    if (result) {
+    const result = await findText(message, matcher, decoder, quick)
+    if (result === 'deferred') {
+      partial = true
+    } else if (result) {
       // One row number per page lets older hits open without rescanning newer pages.
       if (total % SEARCH_PAGE_SIZE === 0) {
         pageStarts.push(index)
       }
       if (items.length < limit) {
         items.push(matchExcerpt(message, result.content, result.match))
+        // A single conversation can take longer to scan than the rest of the
+        // library. Its newest verified hits can be opened before totals settle.
+        if (index > 0 && !signal.aborted) { preview?.(items) }
       }
       total++
       if (pageStart !== undefined && items.length === limit) {
@@ -155,7 +263,7 @@ const findMatches = async (
       yieldAfter = performance.now() + SEARCH_SLICE_MS
     }
   }
-  return { total, items, pageStarts }
+  return { total, items, pageStarts, partial }
 }
 
 export const useSessionSearch = (sessions: SessionSummary[], query: string, active: boolean) => {
@@ -182,7 +290,8 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string, acti
   const readRows = useCallback(async (
     id: string,
     signal: AbortSignal,
-    read: (id: string) => Promise<Session | undefined> = loadSession
+    read: (id: string) => Promise<Session | undefined> = loadSession,
+    decoder?: Decoder
   ) => {
     const entries = cache.current
     const updatedAt = searches.get(id)
@@ -190,6 +299,9 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string, acti
     const { sessionCache, streaming } = useChatStore.getState()
     const active = Boolean(streaming[id])
     if (saved && saved.updatedAt === updatedAt && saved.branchRevision === branchRevision && !active) {
+      entries.delete(id)
+      entries.set(id, saved)
+      if (decoder) { decoder.counters.cacheHits++ }
       return saved.rows
     }
     entries.delete(id)
@@ -200,13 +312,15 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string, acti
     }
     const { rows, chars } = await searchableRows(session, signal)
     signal.throwIfAborted()
-    // A sequential scan must not evict the very next rows it needs to read.
-    if (updatedAt !== undefined && !active && !useChatStore.getState().streaming[id] &&
-      entries.size < MAX_CACHED_SESSIONS && chars <= MAX_CACHED_CHARS) {
-      const used = [...entries.values()].reduce((sum, entry) => sum + entry.chars, 0)
-      if (used + chars <= MAX_CACHED_CHARS) {
-        entries.set(id, { updatedAt, branchRevision, rows, chars })
+    if (updatedAt !== undefined && !active && !useChatStore.getState().streaming[id] && chars <= MAX_CACHED_CHARS) {
+      let used = 0
+      for (const entry of entries.values()) { used += entry.chars }
+      for (const [oldest, entry] of entries) {
+        if (used + chars <= MAX_CACHED_CHARS && entries.size < MAX_CACHED_SESSIONS) { break }
+        entries.delete(oldest)
+        used -= entry.chars
       }
+      entries.set(id, { updatedAt, branchRevision, rows, chars })
     }
     return rows
   }, [branchRevision, searches])
@@ -243,7 +357,6 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string, acti
     const { signal } = controller
     let failed = false
     let changed = false
-    let matchedMessages = 0
     const matches = new Map<string, SessionMatches>()
     const candidates =
       previous && previous.sourceKey === sourceKey && previous.branchRevision === branchRevision &&
@@ -265,50 +378,79 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string, acti
       const finish = beginDiagnosticOperation('search', 'history', { sessionCount: candidates.length })
       // Keep a bounded lookahead, and unpack just the current record. If a batch
       // is unavailable, retry individually (including loadSession's cursor fallback).
-      let index = 0
-      let records = new Map<string, () => Promise<Session>>()
-      const read = async (id: string) => {
-        if (!records.has(id)) {
-          const { sessionCache } = useChatStore.getState()
-          const ids = candidates.slice(index, index + 4).filter((key) =>
-            !cache.current.has(key) && !Object.hasOwn(sessionCache, key))
-          records = await readSearchBatch(ids, signal).catch(() => new Map())
+      const decoder = searchDecoder(query, signal)
+      const deferred: string[] = []
+      const started = performance.now()
+      let firstHitMs: number | undefined
+      let lastPaint = started
+      let yieldAfter = lastPaint + SEARCH_SLICE_MS
+      const visit = async (ids: string[], quick: boolean) => {
+        // Read hits from cache before admitting new records to avoid LRU churn.
+        const order = ids.filter(id => cache.current.has(id)).concat(ids.filter(id => !cache.current.has(id)))
+        let records = new Map<string, () => Promise<Session>>()
+        const read = async (id: string) => {
+          if (!records.has(id)) {
+            const { sessionCache } = useChatStore.getState()
+            const batch = order.slice(index, index + 4).filter((key) =>
+              !cache.current.has(key) && !Object.hasOwn(sessionCache, key))
+            records = await readSearchBatch(batch, signal).catch(() => new Map())
+          }
+          signal.throwIfAborted()
+          const unpack = records.get(id)
+          records.delete(id)
+          return unpack ? unpack() : loadSession(id)
         }
-        signal.throwIfAborted()
-        const unpack = records.get(id)
-        records.delete(id)
-        return unpack ? unpack() : loadSession(id)
+        let index = 0
+        for (const id of order) {
+          if (signal.aborted) { return }
+          try {
+            const rows = await readRows(id, signal, read, decoder)
+            const group = await findMatches(rows, matcher, signal, decoder, quick, undefined, items => {
+              const now = performance.now()
+              firstHitMs ??= Math.round(now - started)
+              if (matches.size && now - lastPaint < 70) { return }
+              const old = matches.get(id)
+              if (old && old.items.length >= items.length) { return }
+              matches.set(id, { items: items.slice(), partial: true, total: items.length, pageStarts: [] })
+              publish(false)
+              lastPaint = now
+            })
+            if (signal.aborted) { return }
+            if (group.partial) { deferred.push(id) }
+            if (group.total) {
+              firstHitMs ??= Math.round(performance.now() - started)
+              matches.set(id, group)
+              changed = true
+            }
+          } catch (error) {
+            if (signal.aborted) { return }
+            if (!failed) { report(error) }
+            failed = true
+          }
+          if (changed && (matches.size === 1 || performance.now() - lastPaint >= 70)) {
+            publish(false)
+            lastPaint = performance.now()
+          }
+          if (performance.now() >= yieldAfter && !signal.aborted) {
+            await yieldToInput()
+            yieldAfter = performance.now() + SEARCH_SLICE_MS
+          }
+          index++
+        }
       }
-      let yieldAfter = performance.now() + SEARCH_SLICE_MS
-      for (const id of candidates) {
-        if (signal.aborted) {
-          break
-        }
-        try {
-          const rows = await readRows(id, signal, read)
-          const group = await findMatches(rows, matcher, signal)
-          if (group.total && !signal.aborted) {
-            matches.set(id, group)
-            matchedMessages += group.total
-            changed = true
-          }
-        } catch (error) {
-          if (!failed && !signal.aborted) {
-            report(error)
-          }
-          failed = true
-        }
-        if (changed && (index === 0 || index % 24 === 23)) {
-          publish(false)
-        }
-        if (performance.now() >= yieldAfter && !signal.aborted) {
-          await yieldToInput()
-          yieldAfter = performance.now() + SEARCH_SLICE_MS
-        }
-        index++
+      try {
+        await visit(candidates, true)
+        if (changed) { publish(false) }
+        if (!signal.aborted && deferred.length) { await visit(deferred, false) }
+      } finally {
+        decoder.dispose()
       }
       publish(true)
+      let matchedMessages = 0
+      for (const group of matches.values()) { matchedMessages += group.total }
       finish(signal.aborted ? 'cancelled' : failed ? 'failed' : 'completed', {
+        ...decoder.counters,
+        firstHitMs,
         matchedSessionCount: matches.size,
         matchedMessageCount: matchedMessages,
       })
@@ -325,8 +467,13 @@ export const useSessionSearch = (sessions: SessionSummary[], query: string, acti
       return []
     }
     const rows = await readRows(id, signal)
-    return (await findMatches(rows, matcher, signal, start)).items
-  }, [matcher, replacing, readRows])
+    const decoder = searchDecoder(query, signal)
+    try {
+      return (await findMatches(rows, matcher, signal, decoder, false, start)).items
+    } finally {
+      decoder.dispose()
+    }
+  }, [matcher, query, replacing, readRows])
 
   const current = scan?.query === query && scan.sourceKey === sourceKey &&
     scan.branchRevision === branchRevision && !replacing ? scan : null

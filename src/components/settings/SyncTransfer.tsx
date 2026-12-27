@@ -48,16 +48,17 @@ const errors: Record<SyncErrorCode, TranslationKey> = {
   SYNC_RATE_LIMIT: 'syncRateLimit',
 }
 
-export const LastSync = ({ method }: { method: Method }) => {
+export const LastSync = ({ method, previous }: { method: Method; previous?: boolean }) => {
   const locale = useSettings(state => state.locale)
   const t = useTranslate()
   const status = useSyncExternalStore(watchSync, () => getStatus(method))
   return (
     <div className={styles.notes} role="status">
-      <p>{status.last ? t('syncLast', { time: new Date(status.last).toLocaleString(locale) }) : t('syncNever')}</p>
+      <p>{status.last ? t(previous ? 'syncPrevious' : 'syncLast', { time: new Date(status.last).toLocaleString(locale) }) : t('syncNever')}</p>
       {status.phase && <p>{t(status.phase === 'running' ? 'syncAutoRunning' :
         status.phase === 'offline' ? 'syncOffline' : method === 'syncLan' ? 'syncNearbyWaiting' : 'syncAutoWaiting')}</p>}
       {status.error && <p className={styles.error}>{t(errors[status.error])}</p>}
+      {status.memoryFailed && <p className={styles.error}>{t('memorySyncFailed')}</p>}
       {!!status.skipped && <p>{t('syncSkipped', { count: status.skipped })}</p>}
       {!!status.copies && <p>{t('syncConflicts', { count: status.copies })}</p>}
     </div>

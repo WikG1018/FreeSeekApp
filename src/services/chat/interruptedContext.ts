@@ -5,6 +5,24 @@ import { buildReplyView } from './view.js'
 
 export type InterruptedTurn = [UserMessage, AssistantMessage]
 
+const resumable = (reply: AssistantMessage) => {
+  const error = reply.error
+  if (!error || reply.task || reply.stopReason === 'tool_use') { return false }
+  if (error.kind === 'network' || error.kind === 'interrupted') { return true }
+  // Keep temporary service interruptions. Never retry a rejected or invalid prompt
+  // merely because it is adjacent to the next message.
+  if (error.kind === 'http') {
+    const status = error.status ?? 0
+    return status === 408 || status === 429 || (status >= 500 && status < 600)
+  }
+  if (error.kind !== 'stream') { return false }
+  const key = error.localMessage?.key
+  return key === 'replyServiceTimeout' || key === 'replyRequestTimeout' ||
+    key === 'replyServiceUnavailable' || key === 'completionServerBusyToast' ||
+    key === 'replyRateLimited' ||
+    (key === 'providerRemoteError' && !!getReplyText(reply).trim())
+}
+
 /** Only the interrupted tail of the selected branch belongs to the next request. */
 export const interruptedTurns = (history: Message[]): InterruptedTurn[] => {
   const turns: InterruptedTurn[] = []
@@ -14,7 +32,7 @@ export const interruptedTurns = (history: Message[]): InterruptedTurn[] => {
     if (
       user.role !== 'user' || reply.role !== 'assistant' || reply.status !== 'error' ||
       reply.stopReason === 'refusal' ||
-      (reply.error?.kind !== 'network' && reply.error?.kind !== 'interrupted') ||
+      !resumable(reply) ||
       reply.blocks.some((block) => block.type === 'text' && block.isTemplate)
     ) {
       break

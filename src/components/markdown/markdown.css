@@ -442,3 +442,20 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 14px;
 }
+
+/* Group only the distant part of dense replies. Keep the first page and the
+   changing tail in ordinary flow. Browser selection and find can still reveal
+   offscreen descendants. */
+.ds-markdown-group {
+  display: flow-root;
+}
+.ds-markdown-group:not(:last-child) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 1280px;
+}
+.ds-markdown-group > :last-child {
+  margin-bottom: 0;
+}
+.ds-markdown-group > .ds-markdown-paragraph:first-child {
+  margin-top: 16px !important;
+}

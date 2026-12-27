@@ -105,12 +105,15 @@ export const createConfig = ({
         type: 'javascript/auto',
       },
       { resourceQuery: /agent-guest/, type: 'asset/source' },
+      { test: /\.memory\.bin$/, type: 'asset/inline' },
       { test: /\.wasm$/, type: 'asset/resource' },
       { test: /\.(woff2?|ttf)$/, type: 'asset/resource' },
       { test: /\.(png|jpe?g|svg|webp)$/, type: 'asset/resource' },
     ],
   },
   plugins: [
+    // PptxGenJS loads these branches only in Node. All presentation media is supplied as bytes.
+    new rspack.IgnorePlugin({ resourceRegExp: /^node:(fs|https)$/, contextRegExp: /pptxgenjs/ }),
     // 经典 defer 脚本支持 file:// 页面的资源加载
     new rspack.HtmlRspackPlugin({
       minify: false,
@@ -206,6 +209,7 @@ export const createConfig = ({
       patterns: [
         { from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' },
         ...browserLicensePatterns(),
+        { from: path.resolve(root,'src/services/assistants/NOTICE.txt'), to: 'static/third-party/memory-search.txt', toType: 'file' },
         ...[
           'cmaps',
           'iccs',

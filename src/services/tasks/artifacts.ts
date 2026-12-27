@@ -70,9 +70,12 @@ const text = (value: unknown, limit: number, required = true): string =>
     ? value
     : invalid()
 
-export const taskFileName = (value: unknown, kind: TaskFileKind | 'zip' | 'glb' | 'stl' | 'html' | 'webm') => {
+export const taskFileName = (
+  value: unknown,
+  kind: TaskFileKind | 'pptx' | 'zip' | 'glb' | 'stl' | 'html' | 'webm'
+) => {
   const base = text(value, 100)
-    .replace(/\.(xlsx|docx|md|csv|json|txt|zip|glb|stl|webm|html?)$/i, '')
+    .replace(/\.(xlsx|docx|pptx|md|csv|json|txt|zip|glb|stl|webm|html?)$/i, '')
     // oxlint-disable-next-line no-control-regex -- Remove filename control characters on every runtime.
     .replace(/[\u0000-\u001F\u007F-\u009F<>:"/\\|?*]/g, '_')
     .trim()
@@ -373,12 +376,9 @@ const dataFileText = (kind: 'csv' | 'json' | 'txt' | 'md', input: Record<string,
   }
   const content = text(input.content, 80_000).replaceAll('\0', '').trimEnd()
   if (kind === 'json') {
-    const json: unknown = JSON.parse(content)
-    const formatted = JSON.stringify(json, null, 2)
-    if (formatted.length > 160_000) {
-      return invalid()
-    }
-    return formatted
+    // Parsing validates syntax. Reserializing JS numbers would round long IDs and decimals.
+    JSON.parse(content)
+    return content
   }
   return content
 }

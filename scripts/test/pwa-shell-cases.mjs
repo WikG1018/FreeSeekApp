@@ -82,6 +82,22 @@ try {
   // Localhost is a secure context. Register explicitly since the production page expects HTTPS.
   await page.evaluate(() => navigator.serviceWorker.register('./sw.js').then(() => true))
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+  const shell = await page.evaluate(async () => {
+    const version = await (await fetch('./web-version.json', { cache: 'no-store' })).json()
+    const info = await new Promise((resolve, reject) => {
+      const channel = new MessageChannel()
+      const timer = setTimeout(() => reject(new Error('Missing worker version')), 3000)
+      channel.port1.onmessage = e => {
+        clearTimeout(timer)
+        channel.port1.close()
+        resolve(e.data)
+      }
+      navigator.serviceWorker.controller.postMessage('freeseek-shell-info', [channel.port2])
+    })
+    return { version, info }
+  })
+  assert.equal(shell.info.version, shell.version.version)
+  assert.deepEqual(shell.info.files, shell.version.files)
   const online = await page.evaluate(async (siblingCache) => {
     const response = await fetch('./static/session.json', {
       headers: { Authorization: 'Bearer test-session' },

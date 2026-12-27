@@ -42,7 +42,7 @@ export const runProject = {
       dependencies: { type:'array', maxItems:24, description:'Exact npm or Python wheel releases required by this task. List the pinned transitive dependencies too. The app fetches only public registries and reuses integrity-checked cached packages offline.', items:recordSchema({
         name:string, version:string, integrity:string
       },['name','version']) },
-      outputs: { type: 'array', maxItems: 8, items: string, description: 'Relative paths of files the program will produce for the user. The app saves only the files you name.' },
+      outputs: { type: 'array', maxItems: 8, items: string, description: 'Relative paths of files the program will produce for the user. Use distinct filenames up to 90 characters. The name result.json is reserved in every directory. The app saves only the files you name.' },
     },
     []
   ),

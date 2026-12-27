@@ -11,7 +11,8 @@ export const prepareHtmlArtifact = async (
   input: Record<string, unknown>,
   files: SourceProject,
   signal: AbortSignal,
-  inspectMotion = false
+  inspectMotion = false,
+  embeddedPhotos = false
 ) => {
   if (input.path !== undefined && input.content !== undefined) {
     throw new Error('Choose either path or content.')
@@ -29,7 +30,7 @@ export const prepareHtmlArtifact = async (
     throw new Error('Supply a complete HTML document or choose an existing .html project entry.')
   }
   const blob = new Blob([source], { type: taskFileMime.html })
-  if (blob.size > 256 * 1024) {
+  if (blob.size > (embeddedPhotos ? 4 * 1024 * 1024 : 256 * 1024)) {
     throw new Error(
       'The standalone HTML exceeds 256 KiB. Reduce embedded assets or deliver a project ZIP.'
     )

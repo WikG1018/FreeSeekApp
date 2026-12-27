@@ -1,6 +1,58 @@
-import type { FileAttachment, Message, Session } from './types.js'
+import type { AssistantMessage, FileAttachment, Message, Session } from './types.js'
+import { settleReply } from './reply.js'
 import type { VoiceRole } from '../speech/roleMarkers.js'
 import type { OfficeReceipt } from '../tasks/officeReceipt.js'
+
+/** Retain the completed trace but never leave an executable job on a stopped task. */
+export const clearStoppedJob = (reply: AssistantMessage): AssistantMessage => {
+  const task = reply.task
+  const run = task?.run
+  if (!task || run?.status !== 'stopped' || !(task.pendingMcp || task.pendingRuntime ||
+    run.requestInFlight || run.pendingQuestion || run.retryAt || run.background || run.foregroundTool)) {
+    return reply
+  }
+  return {
+    ...reply,
+    task: {
+      ...task, pendingRuntime: undefined, pendingMcp: undefined,
+      run: { ...run, requestInFlight: false, pendingQuestion: undefined, retryAt: undefined,
+        foregroundTool: undefined, background: false },
+    },
+  }
+}
+
+/** Inherited replies are frozen history. Never poll, resume or publish a live job from a snapshot. */
+export const freezeInheritedMessage = (message: Message, at: number): Message => {
+  if (message.role === 'user') { return message }
+  const partial = message.status === 'pending' || message.status === 'streaming'
+  const reply = partial ? settleReply(message, 'stopped', at) : message
+  const task = reply.task
+  const run = task?.run
+  if (!task || !(run || task.pendingMcp || task.pendingRuntime || task.artifactSyncPending)) {
+    return reply
+  }
+  return {
+    ...reply, nativeActivity: undefined,
+    task: {
+      ...task, pendingRuntime: undefined, pendingMcp: undefined, artifactSyncPending: undefined,
+      run: run && {
+        ...run, status: run.status === 'completed' ? 'completed' : 'stopped',
+        requestInFlight: false, pendingQuestion: undefined, retryAt: undefined, foregroundTool: undefined, background: false,
+      },
+    },
+  }
+}
+
+export const settleStoredHistory = (session: Session): Session => {
+  const inherited = session.inherited
+  const messages = session.messages.map(m => m.role === 'assistant' ? clearStoppedJob(m) : m)
+  return {
+    ...session, messages,
+    ...(inherited && { inherited: {
+      ...inherited, messages: inherited.messages.map(m => freezeInheritedMessage(m, session.createdAt)),
+    } }),
+  }
+}
 
 export const messageFiles = (message: Message): FileAttachment[] =>
   message.role === 'user' ? message.files : (message.task?.artifacts ?? [])

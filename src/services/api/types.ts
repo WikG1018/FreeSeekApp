@@ -6,6 +6,8 @@
 
 export type ChatModel = string
 export const MAX_OFFICIAL_REQUEST_BYTES = 48 * 1024 * 1024
+/** Also enforced in Android's CustomHttpPlugin before writing the request. */
+export const MAX_PROVIDER_REQUEST_BYTES = 32 * 1024 * 1024
 
 /** The Messages API's chat tools, generated titles and metadata markers are Flash extensions. */
 export const supportsOfficialChatExtensions = (model: ChatModel) =>
@@ -65,8 +67,10 @@ export type WebSearchResult = {
   type: 'web_search_result'
   title: string
   url: string
-  /** 图搜召回的原站图片地址，可能缺省；仅保存，当前不展示图片。 */
+  /** 图搜原站地址，允许缺省。临时图片地址只保留在本机。 */
   image_url?: string
+  picture_id?: string
+  image_alt?: string
   /** 可直接展示的网页摘要 */
   snippet: string
   /** 站点图标 URL；无法取得注册域名时为 null */
@@ -215,6 +219,7 @@ export type MessageUsage = {
   /** message_start 中为 0，message_delta 中为全轮累计值 */
   output_tokens: number
   standalone_search_requests?: number
+  standalone_image_requests?: number
   /** 仅当 message_delta 中有对外输出的搜索结果块时出现 */
   server_tool_use?: {
     web_search_requests: number

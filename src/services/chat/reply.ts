@@ -8,29 +8,12 @@ import type {
 } from '../api/types.js'
 import type {
   AssistantMessage,
-  FileAttachment,
   Message,
   ReplyBlock,
   ReplyStatus,
   ThinkingPart,
   UserMessage,
 } from './types.js'
-
-/**
- * 文件按 Files API 的 file_id（附件的 serverId）引用：图片用 image 块，其余用 document 块。
- * 发送前 streamReply 会先补齐 serverId；仍为 null 的是本地没有原件的附件，不进入请求。
- */
-const toFileBlocks = (files: FileAttachment[]): FileBlockParam[] =>
-  files.flatMap(({ serverId, isImage }) =>
-    serverId
-      ? [
-          {
-            type: isImage ? 'image' : 'document',
-            source: { type: 'file', file_id: serverId },
-          },
-        ]
-      : []
-  )
 
 const toReplyBlock = (block: OutputBlockStart, now: number): ReplyBlock | null => {
   switch (block.type) {
@@ -234,8 +217,29 @@ const isUsableReply = (message: Message): message is AssistantMessage =>
   getReplyText(message) !== ''
 
 /** 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用 */
-const toUserParam = ({ content, files }: UserMessage): MessageParam => {
-  const blocks = toFileBlocks(files)
+const toUserParam = (
+  { content, files }: UserMessage,
+  remaining: Map<string, number>,
+  labels?: ReadonlyMap<string, string>
+): MessageParam => {
+  const blocks: (FileBlockParam | TextBlockParam)[] = []
+  for (const { id, name, serverId, isImage } of files) {
+    if (!serverId) {
+      continue
+    }
+    // Keep the actual file reference on the latest occurrence, including the new turn.
+    const count = remaining.get(id) ?? 1
+    if (count > 1) {
+      remaining.set(id, count - 1)
+      blocks.push({ type: 'text', text: '[Same attachment supplied again later: ' + JSON.stringify(name) + ']' })
+      continue
+    }
+    const label = labels?.get(id)
+    if (label) {
+      blocks.push({ type: 'text', text: label })
+    }
+    blocks.push({ type: isImage ? 'image' : 'document', source: { type: 'file', file_id: serverId } })
+  }
   return blocks.length === 0
     ? { role: 'user', content }
     : {
@@ -343,7 +347,8 @@ export const toRequestMessages = (
   thinking = prefix?.thinking ?? false,
   latestReminder?: string,
   inheritedMessages?: Message[],
-  includeChatExtensions = true
+  includeChatExtensions = true,
+  fileLabels?: ReadonlyMap<string, string>
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -359,16 +364,24 @@ export const toRequestMessages = (
     ...(inheritedMessages ? getContextRounds(inheritedMessages) : []),
     ...getContextRounds(history),
   ]
+  const remaining = new Map<string, number>()
+  for (const user of [...rounds.map(([user]) => user), question]) {
+    for (const file of user.files) {
+      if (file.serverId) {
+        remaining.set(file.id, (remaining.get(file.id) ?? 0) + 1)
+      }
+    }
+  }
   for (const [user, reply] of rounds) {
     // 历史提问没有文字、附件也都没有 serverId 时，提问为空，连同回答一起省略。
-    if (!user.content && toFileBlocks(user.files).length === 0) {
+    if (!user.content && !user.files.some(file => file.serverId)) {
       continue
     }
     appendReminder(reply.latestReminder)
-    messages.push(toUserParam(user), toAssistantParam(reply, false, false, includeChatExtensions))
+    messages.push(toUserParam(user, remaining, fileLabels), toAssistantParam(reply, false, false, includeChatExtensions))
   }
   appendReminder(latestReminder)
-  messages.push(toUserParam(question))
+  messages.push(toUserParam(question, remaining, fileLabels))
   if (prefix?.prefix) {
     const assistant = toAssistantParam(prefix, true, thinking, includeChatExtensions)
     // 没有非空白正文或有效思考时直接重发原问题，避免服务端拒绝空 Prefill。

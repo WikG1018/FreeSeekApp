@@ -51,6 +51,33 @@ const setup = (page, characters) => page.evaluate(({ apiKey, characters }) => {
 }, { apiKey: key, characters })
 
 export const runGeminiSpeechCases = async (run, { seedReply, named, chatRoute }) => {
+  await run('Gemini TTS keeps the lead voice when shared extras arrive and after reload', async (page) => {
+    const requests = await listen(page)
+    const lead = named('lead', '阿莫', { preset: '苏打', voiceGender: 'male' })
+    const line = '「说话人：阿莫」\n他来了。'
+    await seedReply(page, line, [lead])
+    await setup(page, true)
+    const play = async () => {
+      await button(page.locator('[data-message-id="a1"]'), '朗读').click()
+      await idle(page)
+    }
+    await play()
+    const extra = { importance: 'extra', preset: '苏打', voiceGender: 'male' }
+    await seedReply(page, line + '\n「说话人：店员」\n欢迎。\n「说话人：邻居」\n你好。', [
+      lead, named('extra1', '店员', extra), named('extra2', '邻居', extra),
+    ])
+    await play()
+    assert.equal(requests.length, 4)
+    assert.equal(voice(requests[1]), voice(requests[0]))
+    assert.notEqual(voice(requests[2]), voice(requests[1]))
+    assert.equal(voice(requests[2]), voice(requests[3]))
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    await page.evaluate(() => window.__audit.store.selectSession('rv-read'))
+    await play()
+    assert.deepEqual(requests.slice(4).map(voice), requests.slice(1, 4).map(voice))
+  })
+
   await run('Gemini TTS setup previews and reads with a separate key without a DeepSeek key', async (page) => {
     await page.setViewportSize({ width: 360, height: 780 })
     const requests = await listen(page, () => audio(wave(), raw))

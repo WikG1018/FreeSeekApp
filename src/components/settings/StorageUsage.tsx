@@ -1,5 +1,6 @@
+import { pictureCacheBytes } from '../../services/api/pictureMedia.js'
 import { Capacitor } from '@capacitor/core'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { formatSize } from '../../services/attachments.js'
 import { NativeDiagnostics } from '../../services/diagnostics/native.js'
@@ -35,10 +36,43 @@ const readUsage = async (): Promise<Usage | null> => {
 export const StorageUsage = () => {
   const t = useTranslate()
   const [usage, setUsage] = useState<Usage | null>()
+  const [photoSize, setPhotoSize] = useState(0)
+  const [cacheStatus, setCacheStatus] = useState<'idle' | 'clearing' | 'readFailed' | 'clearFailed'>('idle')
+  const cacheRequest = useRef(0)
   const [revision, setRevision] = useState(0)
   const space = useStorageHeadroom(state => state.sample)
+  const clearPreviews = async () => {
+    const request = ++cacheRequest.current
+    setCacheStatus('clearing')
+    try {
+      await pictureCacheBytes(true)
+      if (request !== cacheRequest.current) {
+        return
+      }
+      setPhotoSize(0)
+      setCacheStatus('idle')
+      setRevision((value) => value + 1)
+    } catch {
+      if (request === cacheRequest.current) {
+        setCacheStatus('clearFailed')
+      }
+    }
+  }
   useEffect(() => {
     let active = true
+    const request = ++cacheRequest.current
+    void pictureCacheBytes()
+      .then((bytes) => {
+        if (active && request === cacheRequest.current) {
+          setPhotoSize(bytes)
+          setCacheStatus('idle')
+        }
+      })
+      .catch(() => {
+        if (active && request === cacheRequest.current) {
+          setCacheStatus('readFailed')
+        }
+      })
     void refreshStorageHeadroom()
     void readUsage()
       .catch(() => null)
@@ -90,12 +124,30 @@ export const StorageUsage = () => {
           ) : (
             usage && <p>{t('settingsStorageEstimateScope')}</p>
           )}
+          {photoSize > 0 && (
+            <p>
+              {t('photoCache')} · {formatSize(photoSize)}{' '}
+              <Button
+                size="s"
+                variant="outlined"
+                disabled={cacheStatus === 'clearing'}
+                onClick={() => void clearPreviews()}
+              >
+                {t(cacheStatus === 'clearing' ? 'photoClearing' : 'photoClear')}
+              </Button>
+            </p>
+          )}
+          {(cacheStatus === 'clearFailed' || cacheStatus === 'readFailed') && (
+            <p role="alert" className={styles.error}>
+              {t(cacheStatus === 'clearFailed' ? 'photoClearFailed' : 'photoCacheReadFailed')}
+            </p>
+          )}
           {space && <p>{t('settingsStorageAvailable', { size: formatSize(space.storageFreeBytes) })}</p>}
           {space && space.storageFreeBytes < space.reserveBytes && <p>{t('historyLowStorage')}</p>}
           <Button
             size="s"
             variant="outlined"
-            disabled={usage === undefined}
+            disabled={usage === undefined || cacheStatus === 'clearing'}
             onClick={() => {
               setUsage(undefined)
               setRevision((previous) => previous + 1)

@@ -152,7 +152,7 @@ const browserDav = async (params: DavParams, signal: AbortSignal): Promise<DavRe
 export const webDav = (id: string, config: CloudConfig, signal: AbortSignal, automatic = false) => {
   const baseUrl = checkConfig(config)
   const { username, password } = config
-  const call = async (method: DavParams['method'], name?: string, data?: string, condition?: string) => {
+  const call = async (method: DavParams['method'], name?: string, data?: string, condition?: string, optional=false) => {
     check(signal)
     if (name) {
       requireSync(/^(?:[a-f0-9]{32}|data\/[a-f0-9]{64})\.fs$/.test(name))
@@ -163,6 +163,7 @@ export const webDav = (id: string, config: CloudConfig, signal: AbortSignal, aut
     const result = transport ? await transport.dav(request) : await browserDav(request, signal)
     check(signal)
     const { status } = result
+    if(optional&&status===404){return result}
     if (status === 401 || status === 403) { return fail('SYNC_AUTH') }
     if (status === 412 || status === 409 || status === 423) { return fail('SYNC_CHANGED') }
     if (status === 429) { return fail('SYNC_RATE_LIMIT') }
@@ -174,6 +175,7 @@ export const webDav = (id: string, config: CloudConfig, signal: AbortSignal, aut
   return {
     prepare: () => call('MKCOL'),
     list: async () => (await call('PROPFIND')).data ?? '',
+    optional: (name:string)=>call('GET',name,undefined,undefined,true),
     getIndex: (name: string) => call('GET', name),
     get: async (name: string) => (await call('GET', name)).data ?? '',
     put: (name: string, data: string, condition?: string) => call('PUT', name, data, condition),

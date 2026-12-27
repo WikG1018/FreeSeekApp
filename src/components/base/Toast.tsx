@@ -32,6 +32,11 @@ export const Toast = () => {
       {typeof message === 'string' ? message : (
         <span className={styles.content}>
           {t(message.key, message.params)}
+          {message.action && (
+            <button type="button" className={styles.link} onClick={message.action.onClick}>
+              {t(message.action.key)}
+            </button>
+          )}
           {message.link && (
             <a className={styles.link} href={message.link.href} target="_blank" rel="noreferrer">
               {t(message.link.key)}

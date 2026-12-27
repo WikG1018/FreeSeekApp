@@ -1435,3 +1435,33 @@ button.row:active:not(:disabled),
   padding-block: 8px;
   white-space: normal;
 }
+
+.discardDialog[role='dialog'] {
+  --modal-header-gap: 8px;
+  --modal-footer-gap: 16px;
+  max-width: 340px;
+}
+.discardDialog .discardTitle {
+  width: 100%;
+  text-align: center;
+  font-weight: 600;
+  font-size: 17px;
+  text-wrap: balance;
+}
+.discardDetail {
+  font-size: 14px;
+  text-align: center;
+  margin: 0;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.discardActions {
+  display: flex;
+  width: 100%;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.discardActions > button {
+  min-height: 44px;
+  flex: 1 0 auto;
+}

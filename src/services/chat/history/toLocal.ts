@@ -128,6 +128,36 @@ const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
             ...(item.elapsed_secs === null ? {} : { elapsedSeconds: item.elapsed_secs }),
           },
         ]
+      case 'TOOL_IMAGE_SEARCH': {
+        const kind = searchKind === 'deep_search' ? 'deep_image_search' : 'image_search'
+        return toolBlocks(
+          id,
+          { action: 'search', queries: [] },
+          kind,
+          item.status === 'WIP'
+            ? undefined
+            : {
+                type: 'web_search_tool_result',
+                tool_use_id: id,
+                kind,
+                content:
+                  item.status === 'FAILED'
+                    ? [{ type: 'web_search_tool_result_error', error_code: 'unavailable' }]
+                    : item.results
+                        .filter((r) => httpLink(r.source_page_url))
+                        .map((r) => ({
+                          type: 'web_search_result',
+                          url: r.source_page_url,
+                          title: r.title,
+                          site_name: r.site_name,
+                          site_icon: null,
+                          snippet: r.snippet,
+                          page_age: r.published_at,
+                          encrypted_content: '',
+                        })),
+              }
+        )
+      }
       case 'TOOL_SEARCH':
         return toolBlocks(
           id,

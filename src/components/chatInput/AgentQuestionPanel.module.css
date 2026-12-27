@@ -1,7 +1,12 @@
 .panel {
-  display: grid;
+  --room: calc(var(--question-height, var(--app-viewport-height, var(--fs-viewport-height))) - var(--fs-safe-top) - var(--fs-safe-bottom) - 26px);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
   min-width: 0;
-  margin-block: 6px;
+  max-height: var(--room);
+  overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--fs-line);
   border-radius: 18px;
   background: var(--fs-settings-canvas);
@@ -18,8 +23,8 @@
 
 .scroll {
   min-width: 0;
-  max-height: 182px;
-  max-height: min(182px, calc(var(--app-viewport-height, var(--fs-viewport-height)) * 0.28));
+  max-height: min(266px, calc(var(--room) * 0.37));
+  min-height: 44px;
   overflow: auto;
   overscroll-behavior: contain;
   padding: 2px 12px 6px;
@@ -28,6 +33,7 @@
 
 .heading {
   display: flex;
+  flex: none;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
@@ -36,7 +42,7 @@
 
 .heading p {
   min-width: 0;
-  max-height: 68px;
+  max-height: clamp(28px, calc(var(--room) * 0.28), 86px);
   margin: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -150,6 +156,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex: none;
   flex-wrap: wrap;
   gap: 4px 8px;
   min-width: 0;
@@ -184,7 +191,7 @@
 }
 
 .submit {
-  min-height: 36px;
+  min-height: 42px;
   margin-inline-start: auto;
   color: var(--fs-on-accent, white);
   background: var(--fs-accent-fill);
@@ -194,24 +201,109 @@
   background: var(--fs-accent-fill);
 }
 
-.panel[data-writing] {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 4px;
-}
-
 .panel[data-writing] .heading {
-  padding-block: 8px;
+  align-items: center;
+  padding: 3px 12px;
+  border-bottom: 1px solid var(--fs-line);
 }
 
 .panel[data-writing] .heading p {
-  max-height: 56px;
-  font-size: 14px;
-  font-weight: 500;
+  line-height: 21px;
+  max-height: 63px;
 }
 
+:global([data-ime-compact]) .panel[data-writing] .heading p {
+  max-height: 42px;
+}
+
+/* Compact mode already removes the dock's top padding. Don't subtract the
+   regular 26px twice when the status bar and a large keyboard share a screen. */
+:global([data-ime-compact]) .panel {
+  --room: calc(var(--question-height, var(--app-viewport-height, var(--fs-viewport-height))) - var(--fs-safe-top) - var(--fs-safe-bottom) - 8px);
+}
+
+:global([data-ime-compact]) .panel[data-writing] .heading {
+  padding-block: 0;
+}
+
+:global([data-ime-compact]) .panel[data-writing] .answer {
+  margin-block: 3px;
+}
+
+.heading .link {
+  flex: none;
+  max-width: 42%;
+  color: var(--fs-accent-text);
+}
+
+.answer {
+  flex: 1 1 auto;
+  min-height: 22px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 13px;
+  margin: 7px 0 3px;
+  font: inherit;
+  line-height: 22px;
+  font-size: 16px;
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  overscroll-behavior: contain;
+  caret-color: var(--fs-accent-text);
+}
+
+.panel[data-writing]:focus-within {
+  border-color: var(--fs-accent-line);
+}
+@supports (height: round(down, 10px, 1px)) {
+  .panel:not([data-expanded]) .answer {
+    flex: 0 1 auto;
+    height: clamp(22px, round(down, calc(var(--room) - 128px), 22px), 66px);
+  }
+}
+.panel[data-expanded] {
+  height: var(--room);
+}
 .panel[data-writing] .actions {
-  padding: 0 8px 0 0;
+  flex-wrap: nowrap;
+  padding: 0 5px 3px;
+}
+.panel[data-writing] .actions button {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+.panel[data-writing] .error {
+  min-width: 0;
+  max-height: 44px;
+  padding: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  line-height: 18px;
+  text-align: center;
+}
+.expand {
+  display: grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  color: var(--fs-secondary-text);
+  border-radius: 50%;
+}
+.expand svg {
+  width: 17px;
+  height: 17px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .answer, .scroll {
+    animation: enter var(--fs-duration-fast) var(--fs-ease-out) both;
+  }
+  .choiceBody .check svg {
+    transition: opacity var(--fs-duration-fast) var(--fs-ease-out);
+  }
 }
 
 .error {

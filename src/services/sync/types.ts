@@ -6,6 +6,7 @@ export type CloudConfig = {
 }
 
 export type SyncReport = {
+  memoryFailed?:'yes'
   sent: number
   received: number
   copies: number

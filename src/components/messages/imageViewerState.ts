@@ -1,7 +1,17 @@
+import type { DraftAttachment } from '../../services/chat/drafts.js'
+import type { PictureHit } from '../../services/chat/pictures.js'
 import { create } from 'zustand'
 import { logEvent } from '../../services/diagnostics/log.js'
 
-export type PreviewImage = {
+export type PictureOptions = {
+  draft?: DraftAttachment
+  pictures?: PictureHit[]
+  previewFile?: Blob
+  index?: number
+  sessionId?: string
+  fileId?: string
+}
+export type PreviewImage = PictureOptions & {
   src: string
   name: string
   width: number
@@ -14,13 +24,18 @@ export const useImageViewer = create<{ image: PreviewImage | null; ownsUrl: bool
   ownsUrl: false,
 }))
 
-export const showImageViewer = (src: string, name: string, thumbnail: HTMLButtonElement) => {
+export const showImageViewer = (
+  src: string,
+  name: string,
+  thumbnail: HTMLButtonElement,
+  options?: PictureOptions
+) => {
   const img = thumbnail.querySelector('img')
   if (!img?.naturalWidth || useImageViewer.getState().image) {
     return
   }
   useImageViewer.setState({
-    image: { src, name, thumbnail, width: img.naturalWidth, height: img.naturalHeight },
+    image: { ...options, src, name, thumbnail, width: img.naturalWidth, height: img.naturalHeight },
   })
   logEvent('ui', 'image-viewer.opened', { width: img.naturalWidth, height: img.naturalHeight })
 }

@@ -49,10 +49,8 @@ public class BackupPlugin extends Plugin {
         DiagnosticsLog.record(getContext(), "backup", "save.started", meta);
         String name = call.getString("fileName", "freeseek-backup.zip");
         int entries = call.getInt("archiveEntries", 0);
-        boolean validName = name != null && (
-            name.matches("[A-Za-z0-9_.-]+\\.(zip|json)") ||
-            ShareFiles.isDocumentName(name)
-        );
+        boolean original = entries == 0 && Boolean.TRUE.equals(call.getBoolean("original", false));
+        boolean validName = ShareFiles.canSave(name, original);
         if (!validName || expected < 0 || entries < 0 || entries >= 0xffff
                 || (entries > 0 && !name.endsWith(".zip"))) {
             String reason = !validName ? "BACKUP_INVALID_NAME" : expected < 0
@@ -66,7 +64,7 @@ public class BackupPlugin extends Plugin {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(ShareFiles.typeOf(name));
-        intent.putExtra(Intent.EXTRA_TITLE, name);
+        intent.putExtra(Intent.EXTRA_TITLE, ShareFiles.boundedName(name));
         try { startActivityForResult(call, intent, "created"); }
         catch (Exception error) {
             choosing.set(false);

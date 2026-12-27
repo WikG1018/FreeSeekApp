@@ -77,7 +77,8 @@ const MAX_RESPONSE_CHARS = 2 * 1024 * 1024
 const MAX_SEGMENT_IDLE_MS = 180_000
 const TRANSPORT_RETRY_DELAYS_MS = [2000, 6000] as const
 const MAX_AUTOMATIC_RETRY_WAIT_MS = 30_000
-const MAX_FAILED_GROUPS_WITHOUT_PROGRESS = 4
+// Older checkpoints stopped after four retained groups, even when later material was untouched.
+const LEGACY_RETAINED_GROUP_STOP = 4
 const MAX_MERGE_FAILURES = 6
 const MAX_SPLITS_PER_SOURCE = 2
 const MAX_CONTEXT_SPLITS = 4
@@ -1420,7 +1421,6 @@ export async function generateContextSummary(
   let leafWork: CompressionLeafWork | undefined
   let mergeWork: CompressionMergeWork = { cursor: 0, failures: 0 }
   let priorMergeAttempted = false
-  let failedGroups = 0
   let retryRetained = false
   let learnedContextLimit = positive(plan.learnedContextLimit) ?? fallbackWindow
   let inferredContextLimit: number | undefined
@@ -1430,6 +1430,7 @@ export async function generateContextSummary(
   let workingWindowTokens = limits.source === 'unknown' ? compressionStartingWindow(connection) : undefined
   let workingWindowSamples = 0
   let summaryTransport: CompressionCheckpoint['summaryTransport']
+  let readInterrupted = false
   let inputTokenScale = 1
   let omitReasoning = false
   let currentOutputTokens = 0
@@ -1530,10 +1531,13 @@ export async function generateContextSummary(
               : 1
           omitReasoning = saved.omitReasoning === true
           priorMergeAttempted = saved.priorMergeAttempted === true
-          failedGroups = positive(saved.failedGroups) ?? 0
           end = Math.max(end, target)
-          retryRetained = saved.retryRetained === true
-          if (!retryRetained && phase === 'merge' && end > target && offset === atRound(target)) {
+          // Legacy progress can be marked as merging or waiting for a retry while
+          // still pointing at untouched turns. Keep its approved notes and originals.
+          const unfinished = (positive(saved.failedGroups) ?? 0) >= LEGACY_RETAINED_GROUP_STOP &&
+            offset < atRound(end) && summaryTransport !== 'unavailable'
+          retryRetained = !unfinished && saved.retryRetained === true
+          if (unfinished || (!retryRetained && phase === 'merge' && end > target && offset === atRound(target))) {
             phase = 'leaf'
             mergeWork = { cursor: 0, failures: 0 }
           }
@@ -1553,7 +1557,6 @@ export async function generateContextSummary(
             leafWork = undefined
             mergeWork = { cursor: 0, failures: 0 }
             phase = 'leaf'
-            failedGroups = 0
             inferredContextLimit = undefined
             workingOutputLimit = undefined
             if (summaryTransport === 'unavailable') {
@@ -1570,7 +1573,6 @@ export async function generateContextSummary(
               offset = atRound(interrupted.start)
               retained = retained.slice(0, -1)
               leafWork = undefined
-              failedGroups = 0
             }
             summaryTransport = undefined
             if (offset < atRound(end)) {
@@ -1666,7 +1668,6 @@ export async function generateContextSummary(
     ...(leafWork && { leafWork }),
     ...(phase === 'merge' && { mergeWork }),
     ...(priorMergeAttempted && { priorMergeAttempted: true }),
-    ...(failedGroups > 0 && { failedGroups }),
     ...(inputTokenScale !== 1 && { inputTokenScale }),
     ...(omitReasoning && { omitReasoning: true }),
     ...(retryRetained && { retryRetained: true }),
@@ -2042,7 +2043,6 @@ export async function generateContextSummary(
     knownRefusals = knownRefusals.filter((item) => item.end > through)
     offset = atRound(through)
     leafWork = undefined
-    failedGroups++
     logEvent('chat', 'compression.segment.retained', {
       ...operation,
       retainedRounds: through - first,
@@ -2075,11 +2075,9 @@ export async function generateContextSummary(
 
   const processLeaves = async () => {
     report()
-    while (
-      summaryTransport !== 'unavailable' &&
-      offset < atRound(end) &&
-      failedGroups < MAX_FAILED_GROUPS_WITHOUT_PROGRESS
-    ) {
+    // Retaining a complete round advances the cursor just like a successful note.
+    // Stop for a broken transport, never for the number of originals retained.
+    while (summaryTransport !== 'unavailable' && offset < atRound(end)) {
       signal.throwIfAborted()
       const first = roundAt(offset)
       const refused = knownRefusals[0]
@@ -2089,6 +2087,14 @@ export async function generateContextSummary(
         report()
         continue
       }
+      // After exhausting local adjustments, try fresh material at the smaller
+      // batch size. One success restores normal grouping and the usual retries.
+      const last = retained.at(-1)
+      const previousFailure =
+        last?.end === first && offset === atRound(first) && !leafWork &&
+        (last.reason === 'output-limit' || last.reason === 'empty' || last.reason === 'response-limit')
+          ? last
+          : undefined
       const candidateEnd = atRound(Math.min(end, refused?.start ?? end))
       // Expand only a known window and keep larger leaves within half its effective limit.
       // The request budget separately enforces framing, input and output limits.
@@ -2105,11 +2111,14 @@ export async function generateContextSummary(
         Math.min(Math.floor(leafLimit / inputTokenScale), source.tokens(first, end) + 32),
         'leaf'
       )
+      const segmentTokens = Math.max(0, Math.floor(capacity.segmentTokens / inputTokenScale) - 32)
       const plannedEnd = transcriptCut(
         source,
         offset,
         candidateEnd,
-        Math.max(0, Math.floor(capacity.segmentTokens / inputTokenScale) - 32)
+        previousFailure
+          ? Math.min(segmentTokens, Math.max(source.tokens(previousFailure.start, first), source.tokens(first, first + 1)))
+          : segmentTokens
       )
       const cut = Math.min(leafWork?.end ?? plannedEnd, candidateEnd)
       if (cut <= offset) {
@@ -2138,9 +2147,6 @@ export async function generateContextSummary(
           nodes = [...nodes, { ...range, text: result.text }]
           offset = cut
           leafWork = undefined
-          if (cut === atRound(through)) {
-            failedGroups = 0
-          }
         }
         growUnknownWindow(result.measured ?? scaleTokens(material), result.budget)
         await job.record(result.charge, snapshot())
@@ -2149,17 +2155,23 @@ export async function generateContextSummary(
       }
 
       const failure = describeCompressionFailure(result.error)
-      if (failure.key === 'compressionFailedMissingTerminal') {
+      if (failure.key === 'compressionFailedMissingTerminal' ||
+          (result.charge && leafWork?.retriedRead && retryableRead(result.error))) {
+        // A lost connection after the read retry is not a defect in this excerpt.
+        // Do not keep issuing paid requests to the same unavailable transport.
+        readInterrupted = true
         retain(range, 'incomplete')
         await job.record(result.charge, snapshot())
         report()
         break
       }
-      const reason =
-        localFailure(failure.key) ??
-        (result.charge && leafWork?.retriedRead && retryableRead(result.error)
-          ? 'incomplete'
-          : undefined)
+      const reason = localFailure(failure.key)
+      if (previousFailure && reason === previousFailure.reason) {
+        retain(range, reason)
+        await job.record(result.charge, snapshot())
+        report()
+        continue
+      }
       const reductions = leafWork?.reductions ?? 0
       if ((retryableRead(result.error) || reason === 'incomplete') && !leafWork?.retriedRead) {
         leafWork = { ...leafWork, end: cut, reductions, retriedRead: true }
@@ -2280,7 +2292,7 @@ export async function generateContextSummary(
       nodes = [combinedNode([], priorText, true), ...nodes]
     }
     report()
-    while (summaryTransport !== 'unavailable' && mergeWork.failures < MAX_MERGE_FAILURES) {
+    while (!readInterrupted && summaryTransport !== 'unavailable' && mergeWork.failures < MAX_MERGE_FAILURES) {
       signal.throwIfAborted()
       const first = mergeWork.cursor
       if (first + 1 >= nodes.length) {
@@ -2437,7 +2449,7 @@ export async function generateContextSummary(
       if (node.end === 0 || atRound(boundary) !== node.end) {
         continue
       }
-      if (index === nodes.length - 1 && failedGroups < MAX_FAILED_GROUPS_WITHOUT_PROGRESS) {
+      if (index === nodes.length - 1) {
         boundary = roundAt(offset)
       }
       while (retainedIndex < retained.length && retained[retainedIndex].end <= boundary) {
@@ -2510,7 +2522,7 @@ export async function generateContextSummary(
       desiredSavings &&
       desiredSavings > actual &&
       end < olderEnd &&
-      failedGroups < MAX_FAILED_GROUPS_WITHOUT_PROGRESS &&
+      !readInterrupted &&
       summaryTransport !== 'unavailable'
     ) {
       let added = 0

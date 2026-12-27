@@ -14,6 +14,8 @@ import { modelLabel } from '../providers.js'
 import { saveBackup } from '../saveBackup.js'
 import type { Message } from './types.js'
 import { buildReplyView } from './view.js'
+import type { PictureHit } from './pictures.js'
+import { httpLink } from '../../utils/webUrl.js'
 
 export const shareReplyText = (message: Message) =>
   message.role === 'user'
@@ -29,6 +31,7 @@ export type ShareMessage = {
   turn: number
   text: string
   model?: string
+  pictures?: PictureHit[]
 }
 
 export const snapshotShareMessages = (messages: readonly Message[]): ShareMessage[] => {
@@ -38,14 +41,20 @@ export const snapshotShareMessages = (messages: readonly Message[]): ShareMessag
     if (message.role === 'user') {
       turn++
     }
-    const text = shareReplyText(message)
-    if (text.trim()) {
+    const view =
+      message.role === 'assistant' && message.stopReason !== 'refusal'
+        ? buildReplyView(message, message.status === 'streaming', Boolean(message.task))
+        : undefined
+    const text = message.role === 'user' ? message.content : (view?.answer?.text ?? '')
+    const pictures = view?.images
+    if (text.trim() || pictures?.length) {
       const model = message.role === 'assistant' ? message.responseModel || message.model : null
       entries.push({
         id: message.id,
         role: message.role,
         turn,
         text,
+        ...(pictures?.length && { pictures }),
         model: model ? modelLabel(model) : undefined,
       })
     }
@@ -85,7 +94,8 @@ const blockText = (node: RootContent): ShareBlock[] => {
       }))
     case 'list':
       return node.children.flatMap((item, index) => {
-        const prefix = node.ordered ? String((node.start ?? 1) + index) + '. ' : '• '
+        const checkbox = typeof item.checked === 'boolean' ? (item.checked ? '☑ ' : '□ ') : ''
+        const prefix = node.ordered ? String((node.start ?? 1) + index) + '. ' + checkbox : checkbox || '• '
         const blocks = item.children.flatMap(blockText)
         const first = blocks[0]
         return first ? [{ ...first, text: prefix + first.text }, ...blocks.slice(1)] : []
@@ -117,6 +127,26 @@ const shareDate = () => new Date().toISOString().replace(/[:.]/g, '-')
 const isCancelled = (error: unknown) =>
   (error as { name?: string } | undefined)?.name === 'AbortError'
 
+export const sharedSources = (message: ShareMessage) => {
+  const links = new Set<string>()
+  for (const hit of message.pictures ?? []) {
+    for (const value of hit.origins) {
+      const safe = httpLink(value)
+      if (!safe) {
+        continue
+      }
+      const url = new URL(safe)
+      url.hash = ''
+      for (const key of [...url.searchParams.keys()]) {
+        if (/auth|access|token|signature|pass|secret|key|credential|^sig$|^x-amz/i.test(key)) {
+          url.searchParams.delete(key)
+        }
+      }
+      links.add(url.href)
+    }
+  }
+  return links.size ? '\n\n' + translate('photoResults') + '\n' + [...links].join('\n') : ''
+}
 export const deliverConversationText = async (messages: readonly ShareMessage[]) => {
   const text = messages
     .map(
@@ -125,7 +155,8 @@ export const deliverConversationText = async (messages: readonly ShareMessage[])
         '\n' +
         shareMessageBlocks(message)
           .map((part) => part.text)
-          .join('\n\n')
+          .join('\n\n') +
+        sharedSources(message)
     )
     .join('\n\n')
   if (Capacitor.getPlatform() === 'android') {

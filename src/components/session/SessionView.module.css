@@ -189,3 +189,9 @@
   outline: 2px solid var(--fs-focus);
   outline-offset: 2px;
 }
+
+:global([data-question-compact]) .header {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+}

@@ -103,6 +103,35 @@ def install_locked_wheels(paths, target):
     return True
 
 
+def test_counts(runtime, output):
+    """A test discovered by the runner may have been skipped or expected to fail."""
+    if runtime == "python":
+        match = re.search(r"(?m)^Ran (\d+) tests? in [^\n]+\n\s*(?:OK|FAILED)(?: \(([^()\n]*)\))?\s*\Z", output)
+        if not match:
+            return None
+        total = int(match.group(1))
+        values = {}
+        for entry in match.group(2).split(", ") if match.group(2) else []:
+            field, _, count = entry.partition("=")
+            if field not in {"skipped", "expected failures", "unexpected successes", "failures", "errors"} or not count.isdigit():
+                return None
+            values[field] = int(count)
+        failed = sum(values.get(key, 0) for key in ("failures", "errors", "unexpected successes"))
+        skipped, expected = values.get("skipped", 0), values.get("expected failures", 0)
+        passed = total - failed - skipped - expected
+        not_run = 0
+    else:
+        values = dict(re.findall(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$", output))
+        if len(values) != 6:
+            return None
+        total, passed, failed, skipped = (int(values[k]) for k in ("tests", "pass", "fail", "skipped"))
+        expected = 0
+        not_run = int(values["cancelled"]) + int(values["todo"])
+    if passed < 0 or total != passed + failed + skipped + expected + not_run:
+        return None
+    return dict(passed=passed, failed=failed, skipped=skipped, expectedFailures=expected, notRun=not_run)
+
+
 def execute(root):
     req = json.loads((root / "request.json").read_text())
     files = root / "project"
@@ -142,11 +171,10 @@ def execute(root):
         if rc: return {"exitCode": rc, "output": msg}
     print("FREESEEK_PHASE " + ("testing" if req.get("tests") else "executing"), flush=True)
     code, output = run(args, files)
-    count = 0
-    if code == 0 and req.get("tests") is True:
-        match = re.search(r"(?m)^# pass (\d+)\s*$" if runtime == "node" else r"(?m)^Ran (\d+) tests? in ", output)
-        count = int(match.group(1)) if match else 0
-    result = {"exitCode": code, "output": output, "assertions": count}
+    counts = test_counts(runtime, output) if req.get("tests") is True else None
+    result = {"exitCode": code, "output": output, "assertions": counts["passed"] if counts and code == 0 else 0}
+    if counts:
+        result["testCounts"] = counts
     if code == 0 and req.get("outputs"):
         print("FREESEEK_PHASE writing", flush=True)
         paths = req["outputs"]
@@ -157,6 +185,8 @@ def execute(root):
         for rel in paths:
             if not isinstance(rel,str): raise ValueError("Invalid output path")
             file = (files / rel).resolve()
+            if file.name == "result.json":
+                raise ValueError("Rename result.json. This file name is reserved for the runtime receipt.")
             if not file.is_relative_to(files) or not file.is_file() or file.name in hashes or file.suffix.lower() not in {".md",".txt",".csv",".json",".docx",".xlsx",".pptx",".pdf",".stl",".glb",".zip"}:
                 raise ValueError("Requested output is missing or unsupported")
             limit = 32*1024**2 if file.suffix.lower() in {".docx",".xlsx",".pptx",".pdf"} else 2*1024**2

@@ -1,0 +1,37 @@
+// CI-only companion for the Android binding test. Same provider, permission and
+// process as the app, without the execution images or the office wheel bundle.
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'com.chaquo.python:gradle:17.2.0' }
+}
+apply plugin: 'com.android.application'
+apply plugin: 'com.chaquo.python'
+
+android {
+    namespace = 'app.freeseek.runtime'
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId 'app.freeseek.runtime'
+        minSdk 29
+        targetSdk rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName 'link-test'
+        ndk { abiFilters 'x86_64' }
+    }
+    sourceSets.main {
+        manifest.srcFile '../runtime/src/main/AndroidManifest.xml'
+        java.srcDir '../runtime/src/main/java'
+        res.srcDirs '../runtime/src/main/res', layout.buildDirectory.dir('test-res').get().asFile
+    }
+}
+androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) {
+    it.enable = false
+}
+chaquopy {
+    defaultConfig { version '3.13' }
+}
+tasks.register('copyTestIcon', Copy) {
+    from(rootProject.file('app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png'))
+    into(layout.buildDirectory.dir('test-res/mipmap-xxhdpi'))
+}
+tasks.named('preBuild').configure { dependsOn 'copyTestIcon' }

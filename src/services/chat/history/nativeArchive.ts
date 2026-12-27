@@ -1,5 +1,5 @@
 import * as db from '../db.js'
-import { mapSessionMessages, allSessionMessages, mapSessionFileIds, sessionOriginalIds } from '../sessionData.js'
+import { mapSessionMessages, allSessionMessages, mapSessionFileIds, sessionOriginalIds, settleStoredHistory } from '../sessionData.js'
 import { getVisibleMessages, normalizeSession } from '../branches.js'
 import { contextRounds, LEGACY_SUMMARY_CHARS, rebaseContextSummary } from '../contextCompression.js'
 import { contextSummaryForArchive } from '../retainedCompression.js'
@@ -278,21 +278,26 @@ const splitSessionEntries = (session: Session): ZipEntry[] => {
 }
 
 const archiveSnapshot = (original: Session) => {
-  const session = mapSessionMessages(normalizeSession(original), (message) => {
+  const session = mapSessionMessages(normalizeSession(settleStoredHistory(original)), (message) => {
     if (message.role !== 'assistant') {
-      return message
+      return message.memoryPermit ? {...message,memoryPermit:undefined}:message
     }
+    // An older reader rejects an entire archive if the optional receipt exceeds its schema.
+    // Carry expanded receipts in a separate field that older readers safely ignore.
+    const extended = message.memoryUse && (message.memoryUse.tokens > 800 || message.memoryUse.references.length > 6)
+      ? { memoryUseV2: message.memoryUse, memoryUse: undefined }
+      : undefined
     const settled = ['pending', 'streaming'].includes(message.status)
       ? settleReply(message, 'stopped', Date.now())
       : message
     const task = settled.task
     if (task && (task.pendingMcp || (task.run?.status === 'completed' && task.readCheckpoint))) {
-      return { ...settled, task: {
+      return { ...settled, ...extended, task: {
         ...task, pendingMcp: undefined,
         readCheckpoint: task.run?.status === 'completed' ? undefined : task.readCheckpoint,
       } }
     }
-    return settled
+    return extended ? { ...settled, ...extended } : settled
   })
   // Old clients ignore unknown fields. Keep the legacy summary field absent for a long
   // summary so an old client can restore the original chat without treating a clipped

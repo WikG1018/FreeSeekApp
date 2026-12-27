@@ -55,6 +55,17 @@ self.addEventListener('activate', (event) => {
 })
 
 self.addEventListener('message', (event) => {
+  if (event.data === 'freeseek-shell-info' && event.ports[0]) {
+    // Report the staged HTML, not the version advertised by the network.
+    event.waitUntil((async () => {
+      const response = await lookup(shell)
+      const html = response ? await response.text() : ''
+      const meta = html.match(/<meta\b[^>]*\bname=["']?application-version["']?[^>]*>/i)
+      const content = meta && meta[0].match(/\bcontent=["']?([\d.]+)/i)
+      const version = content && content[1]
+      event.ports[0].postMessage({ version, files: STARTUP_FILES })
+    })())
+  }
   if (event.data === 'skip-waiting') {
     event.waitUntil(self.skipWaiting())
   }

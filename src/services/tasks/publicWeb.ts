@@ -78,6 +78,7 @@ type Reader = {
     raw: boolean
     timeoutMs: number
     sameOrigin?: boolean
+    picture?: boolean
   }) => Promise<WebResult>
   cancel: (options: { id: string }) => Promise<void>
 }
@@ -88,6 +89,50 @@ declare global {
   }
 }
 const Android = registerPlugin<Reader>('PublicWeb')
+
+// Some image CDNs do not allow web origins. Native apps may read a public
+// image on the same origin under the existing DNS and redirect restrictions.
+export async function readPublicPicture(raw: string, signal: AbortSignal) {
+  const bridge = Capacitor.getPlatform() === 'android' ? Android : window.freeseekPublicWeb
+  const url = publicWebUrl(raw)
+  if (!bridge || !url) {
+    return
+  }
+  const id = createId()
+  const cancel = () => {
+    void bridge.cancel({ id }).catch(() => {})
+  }
+  signal.throwIfAborted()
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const result = await bridge.read({
+      url: url.href,
+      id,
+      picture: true,
+      raw: false,
+      timeoutMs: 14000,
+      sameOrigin: true,
+    })
+    signal.throwIfAborted()
+    if (
+      result.status !== 200 ||
+      result.error ||
+      result.truncated ||
+      !result.bytes ||
+      publicWebUrl(result.url)?.origin !== url.origin ||
+      !/^image\/(?:png|jpeg|gif|webp)(?:;|$)/i.test(result.contentType ?? '')
+    ) {
+      return
+    }
+    const bytes =
+      typeof result.bytes === 'string'
+        ? Uint8Array.from(atob(result.bytes), (char) => char.charCodeAt(0))
+        : result.bytes.slice()
+    return bytes.length <= 5 * 1024 * 1024 ? new Response(bytes) : undefined
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
 
 const browserRead = async (url: URL, raw: boolean, signal: AbortSignal): Promise<WebResult> => {
   if (!fixedBrowserHosts.has(url.hostname)) {

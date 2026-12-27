@@ -89,7 +89,7 @@ export const SessionSearchResults = memo(function SessionSearchResults({
   const items = (expanded ? page?.items : undefined) ?? matches.items
   return (
     <div className={styles.matches} data-session-search-results={sessionId}>
-      {matches.total > SEARCH_PREVIEW_SIZE && (
+      {!matches.partial && matches.total > SEARCH_PREVIEW_SIZE && (
         <button
           type="button"
           className={styles.matchToggle}

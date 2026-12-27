@@ -9,7 +9,7 @@ let tests = 0
 const check = (name, run) => {
   run()
   tests++
-  console.log('PASS', name)
+  process.stdout.write('PASS ' + name + '\n')
 }
 
 const tool = (name, args) => ({
@@ -138,6 +138,17 @@ check('a workbook by itself cannot verify totals or a compound spreadsheet requi
 
 check('office amount criteria require the cited totals and exact supported comparisons', () => {
   const expected = [
+    ['A 比 B 多的差额为 1,180.25 元', 'mismatch'],
+    ['B 比 A 多的差额为 1,180.25 元', 'verified'],
+    ['A 比 B 少的差额为 1,180.25 元', 'verified'],
+    ['B 比 A 少的差额为 1,180.25 元', 'mismatch'],
+    ['A 减 B 的差额为 1,180.25 元', 'mismatch'],
+    ['A 减 B 的绝对差额为 1,180.25 元', 'verified'],
+    ['A 减 B 的绝对差额为 -1,180.25 元', 'mismatch'],
+    ['两份清单含税总额不一致', 'verified'],
+    ['两份清单含税总额相等', 'mismatch'],
+    ['两份清单含税总额不相等', 'verified'],
+    ['清单 A 比 B 相差的差额为 1,180.25 元', 'review'],
     ['清单 A 含税总额应为 120 元', 'mismatch'],
     ['清单 A 含税总额应为：100.00 元', 'verified'],
     ['清单 B 含税金额为 1,280.25 元，清单 A 总额为 100 元', 'verified'],
@@ -272,7 +283,7 @@ check('HTTP 429 carries a retry time and does not authorize duplicate model call
 
 const collect = (protocol, entries) => {
   runtime.startModelStream(protocol)
-  for (const entry of entries) runtime.readModelEvent(JSON.stringify(entry))
+  for (const entry of entries) { runtime.readModelEvent(JSON.stringify(entry)) }
   return JSON.parse(runtime.finishModelStream('provider-timeout'))
 }
 
@@ -352,6 +363,91 @@ check(
   }
 )
 
+check('native goal hands oversized continuations to foreground without replaying the request', () => {
+  const input = JSON.parse(create([], ['未完成的目标']))
+  input.contextBudget = 4096
+  input.steps = [{ id: 'saved', kind: 'calculate', status: 'done' }]
+  input.artifacts = [{ id: 'kept', name: 'kept.md' }]
+  const blocked = next(apply(next(input), '答'.repeat(10_000)))
+  assert.equal(blocked.state.run.reason, 'context-limit')
+  const resumed = JSON.parse(runtime.resume(JSON.stringify(blocked.state), now + 5))
+  assert.equal(resumed.run.reason, 'waiting-foreground')
+  assert.equal(resumed.run.status, 'paused')
+  assert.deepEqual(JSON.parse(runtime.resume(JSON.stringify(resumed), now + 6)), resumed)
+  assert.equal(next(resumed).effect, undefined)
+  assert.equal(resumed.run.totalRequests, 1)
+  assert.deepEqual(resumed.steps, input.steps)
+  assert.deepEqual(resumed.artifacts, input.artifacts)
+})
+
+const verifyOne = (criterion, file, step) => {
+  const state = JSON.parse(create(['verify_goal_criteria'], [criterion]))
+  if (file) { state.artifacts = [file] }
+  if (step) { state.steps = [step] }
+  const args = { checks: [{ criterion: 1, evidence: [file?.id || step.id] }] }
+  return next(apply(next(state), '', [tool('verify_goal_criteria', args)])).state.run.checks[0].outcome
+}
+
+check('native goal checks dimensions in each unit and declines incomplete constraints', () => {
+  const model = { id: 'geometry', name: 'model.stl', sha256: 'a'.repeat(64), geometry: { sha256: 'a'.repeat(64) } }
+  for (const criterion of ['尺寸为 10mm × 20mm × 30mm', '尺寸为 10 毫米 × 20 毫米 × 30 毫米',
+    '尺寸为 10×20×30 毫米', '尺寸 1cm x 20 mm x 0.03 m']) {
+    assert.equal(verifyOne(criterion, { ...model, sizeMm: [999, 999, 999] }), 'review', criterion)
+    assert.equal(verifyOne(criterion, { ...model, sizeMm: [10, 20, 30] }), 'verified', criterion)
+  }
+  for (const criterion of ['尺寸 10x20x30 英寸', '尺寸 10x20 英寸', '尺寸 10mm x 20 x 30mm']) {
+    assert.equal(verifyOne(criterion, { ...model, sizeMm: [10, 20, 30] }), 'review', criterion)
+  }
+})
+
+check('native goal requires one geometry receipt to meet every bound and mesh condition', () => {
+  const model = (id, sizeMm, open = 0) => ({
+    id, name:id+'.stl', sizeMm, sha256:id.repeat(64),
+    geometry:{sha256:id.repeat(64),parts:1,open,nonManifold:0,degenerate:0},
+  })
+  const correct = model('c',[10,20,30])
+  const criterion = '生成 STL 文件，网格闭合且尺寸为10×20×30毫米'
+  const state = JSON.parse(create(['verify_goal_criteria'], [criterion]))
+  state.artifacts = [model('a',[10,20,30],3), model('b',[99,99,99])]
+  const args = {checks:[{criterion:1,evidence:['a','b']}]}
+  const run = next(apply(next(state),'',[tool('verify_goal_criteria',args)])).state.run
+  assert.equal(run.checks[0].outcome, 'review')
+  assert.equal(verifyOne(criterion, correct), 'verified')
+  for (const size of [[],[10],[10,20],[10,20,30,0]]) {
+    assert.equal(verifyOne(criterion, model('a',size)), 'review')
+  }
+  for (const sign of ['不得为','不能为','小于','大于','<','>']) {
+    assert.equal(verifyOne('尺寸'+sign+'10×20×30毫米',correct), 'review')
+  }
+  assert.equal(verifyOne('尺寸不超过10×20×30毫米', correct), 'verified')
+  assert.equal(verifyOne('尺寸必须小于11×21×31毫米', correct), 'verified')
+  for (const [delta, strict, max] of [[-0.01,'verified','verified'],[0,'review','verified'],[0.01,'review','review']]) {
+    const item = model('d', [10,20,30].map(x => x + delta))
+    assert.equal(verifyOne('尺寸小于10×20×30毫米',item),strict)
+    assert.equal(verifyOne('尺寸不得超过10×20×30毫米',item),max)
+    assert.equal(verifyOne('尺寸严格等于10×20×30毫米',item),delta === 0 ? 'verified' : 'review')
+  }
+})
+
+check('native goal requires complete test receipts including skips, failures and required count', () => {
+  const base = { id: 't', kind: 'script', language: 'python', status: 'done', exitCode: 0, assertions: 1 }
+  const counts = { passed: 1, skipped: 0, failed: 0, notRun: 0, expectedFailures: 0 }
+  assert.equal(verifyOne('单元测试全部通过', null, base), 'review')
+  assert.equal(verifyOne('单元测试全部通过', null, { ...base, language: undefined }), 'review')
+  for (const patch of [{ skipped: 1 }, { passed: 0, skipped: 1 }, { expectedFailures: 1 }, { failed: 1 }, { notRun: 1 }]) {
+    assert.equal(verifyOne('单元测试全部通过', null, { ...base, testCounts: { ...counts, ...patch } }), 'review')
+  }
+  for (const criterion of ['运行 10 个测试并全部通过', '运行十个单元测试并全部通过', 'Run ten tests and pass all of them',
+    '所有测试通过，覆盖率至少90%', '运行 10 个集成测试并全部通过']) {
+    assert.equal(verifyOne(criterion, null, { ...base, testCounts: counts }), 'review')
+  }
+  for (const criterion of ['运行十个单元测试并全部通过', 'Run ten tests and pass all of them']) {
+    assert.equal(verifyOne(criterion, null, { ...base, testCounts: { ...counts, passed:9 } }), 'review')
+    assert.equal(verifyOne(criterion, null, { ...base, testCounts: { ...counts, passed:10 } }), 'verified')
+  }
+  assert.equal(verifyOne('运行 10 个测试并全部通过', null, { ...base, testCounts: { ...counts, passed: 10 } }), 'verified')
+})
+
 check('a native goal with legacy completion flags still requires an actual requested file', () => {
   const state = JSON.parse(create(['create_document','verify_goal_criteria'], ['交付一个 Word 文件']))
   state.delivery = { formats:[['docx']], html:{opened:false,motion:false,paused:false,resumed:false,manual:false} }
@@ -381,4 +477,4 @@ check('newer exports with the same name supersede earlier motion checks', () => 
   assert.match(stopped.answer,/暂未验证/)
 })
 
-console.log(`${tests}/${tests} passed`)
+process.stdout.write(`${tests}/${tests} passed\n`)

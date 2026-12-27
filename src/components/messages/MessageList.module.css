@@ -165,6 +165,7 @@
   margin-bottom: 24px;
 }
 
+:global([data-question-tight]) .toBottom,
 .scroll[data-reading-compression] ~ .toBottom,
 :global([data-ime-compact]) .toBottom {
   display: none;

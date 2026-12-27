@@ -332,3 +332,29 @@
     transition: none;
   }
 }
+
+.recall {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  summary {
+    cursor: pointer;
+    padding: 6px 0;
+  }
+  button {
+    appearance: none;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    display: block;
+    text-align: start;
+    padding: 6px 0;
+    color: var(--dsw-alias-label-primary);
+    font: inherit;
+    overflow-wrap: anywhere;
+  }
+  small {
+    display: block;
+    color: var(--dsw-alias-label-secondary);
+  }
+}

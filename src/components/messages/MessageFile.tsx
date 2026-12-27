@@ -147,7 +147,9 @@ export const MessageFile = ({
         aria-haspopup="dialog"
         disabled={loadedUrl !== url}
         title={file.name}
-        onClick={(event) => showImageViewer(url, file.name, event.currentTarget)}
+        onClick={(event) =>
+          showImageViewer(url, file.name, event.currentTarget, { fileId: file.id, sessionId })
+        }
       >
         {preview}
       </button>

@@ -12,6 +12,12 @@ export type MarkdownPatch = { retained: number; suffix: Root }
 
 const WORKER_MIN_CHARS = 2_400
 const WORKER_TIMEOUT_MS = 8_000
+// A burst of lists and headings can already contain dozens of nodes on the
+// first screen. Hand those replies off early, without spawning a worker for
+// ordinary short text or scanning the entire growing document.
+const needsWorker = (content: string) =>
+  content.length >= WORKER_MIN_CHARS || (content.length >= 768 &&
+    (content.match(/^ {0,3}(?:#{1,6}|[-*+]|\d+[.)])\s/gm)?.length ?? 0) >= 8)
 
 type Parser = { key: string; expanded: boolean; submit: (request: MarkdownRequest) => void }
 type Parsed = { key: string; request: MarkdownRequest; ast: Root }
@@ -28,7 +34,7 @@ export const useStreamingMarkdown = (key: string, request: MarkdownRequest, stre
   const expanded = !!request.expanded
   const asynchronous = failedKey !== key && (complete || expanded ||
     (parser.current?.key === key && !parser.current.expanded) ||
-    (streaming && request.content.length >= WORKER_MIN_CHARS))
+    (streaming && needsWorker(request.content)))
   const working = asynchronous && (streaming || !complete)
 
   useEffect(() => {
@@ -54,6 +60,7 @@ export const useStreamingMarkdown = (key: string, request: MarkdownRequest, stre
     let timeout: ReturnType<typeof setTimeout> | undefined
     const fail = () => {
       clearTimeout(timeout)
+      worker.onmessage = worker.onerror = worker.onmessageerror = null
       worker.terminate()
       setFailedKey(key)
     }
@@ -102,6 +109,7 @@ export const useStreamingMarkdown = (key: string, request: MarkdownRequest, stre
     return () => {
       parser.current = undefined
       clearTimeout(timeout)
+      worker.onmessage = worker.onerror = worker.onmessageerror = null
       worker.terminate()
     }
   }, [key, working, expanded])

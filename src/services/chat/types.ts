@@ -43,6 +43,7 @@ type MessageBranch = {
 }
 
 export type UserMessage = MessageBranch & {
+  memoryPermit?: string
   id: string
   role: 'user'
   content: string
@@ -141,6 +142,8 @@ export type AssistantMessage = MessageBranch & {
     message: string
     status?: number
     localMessage?: TranslationMessage
+    /** Connectivity when the attempt failed, independent of the reader's current network. */
+    offline?: boolean
     /** 仅 upload：重新上传是否可能成功（网络、限流、服务端繁忙）；过大、格式不支持为 false */
     retryable?: boolean
   }
@@ -187,6 +190,8 @@ export type ContextSummary = {
 }
 
 export type ReplyUsageEntry = {
+  /** One durable ID per billed round, including tool follow-ups within a reply. */
+  requestId?: string
   createdAt: number
   usage: MessageUsage
   model?: string
@@ -287,6 +292,7 @@ export type CompressionCheckpoint = {
   priorMergeAttempted?: true
   /** Already refused original rounds beyond a restarted cursor. */
   knownRefusals?: ContextRoundRange[]
+  /** Legacy progress only. Older builds stopped before processing the next group. */
   failedGroups?: number
   inputTokenScale?: number
   omitReasoning?: true
@@ -322,6 +328,8 @@ export type Session = {
   createdAt: number
   updatedAt: number
   branchFrom?: ConversationBranch
+  /** Original conversation for a device-sync conflict copy, retained across further copies. */
+  usageOriginId?: string
   /** 包含所有分支的消息，按创建顺序存储。 */
   messages: Message[]
   /** undefined 表示线性消息列表；null 表示空会话。 */

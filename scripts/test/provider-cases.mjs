@@ -2241,7 +2241,7 @@ export const runProviderCases = async ({ run }) => {
     }
   )
   await run(
-    'custom attachment preparation cancels active reads and limits repeated attachment references',
+    'custom attachment preparation cancels active reads, reuses identical attachments and limits distinct originals',
     async (page) => {
       const result = await page.evaluate(async () => {
         const a = window.__audit
@@ -2289,31 +2289,131 @@ export const runProviderCases = async ({ run }) => {
           f.user('second', '再次引用', { files: [file] }),
           f.assistant('two', '已读'),
         ]
-        let limit = null
         let reads = 0
+        let skipped
+        const prepared = await prepare(
+          { vision: false, pdf: true },
+          { history, question },
+          new AbortController().signal,
+          async () => {
+            reads++
+            return large
+          },
+          (files, stats) => { skipped = { ids: files.map(f => f.id), reused: stats.reusedFiles } }
+        )
+        let limit = null
         try {
           await prepare(
             { vision: false, pdf: true },
-            { history, question },
+            { history, question: { ...question, files: [0, 1, 2, 3].map(i => ({ ...file, id: 'file-' + i })) } },
             new AbortController().signal,
-            async () => {
-              reads++
-              return large
-            }
+            async () => large
           )
         } catch (error) {
-          limit = error.localMessage?.key
+          limit = [error.localMessage?.key, a.diagnostics.diagnosticError(error).reason]
         }
-        return { abortName, cancelled, limit, reads }
+        return {
+          abortName, cancelled, limit, reads, skipped,
+          fileCounts: prepared.map(m => m.content.filter(p => p.type === 'pdf').length),
+          text: prepared.map(m => m.content.at(-1).text),
+        }
       })
       assert.deepEqual(result, {
         abortName: 'AbortError',
         cancelled: 1,
-        limit: 'providerFileTooLarge',
+        limit: ['providerFileTooLarge', 'attachment-limit'],
         reads: 1,
+        skipped: { ids: [], reused: 2 },
+        fileCounts: [0, 0, 0, 0, 1],
+        text: ['首次引用', '已读', '再次引用', '已读', '文件测试'],
       })
     }
   )
+  await run('custom chat distinguishes a large text request from an attachment limit before sending', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit
+      let requests = 0
+      const original = window.fetch
+      window.fetch = async () => { requests++; throw Error('unexpected request') }
+      try {
+        await a.providerClient.fetchProviderResponse(
+          a.providers.emptyProfile(), 'https://size-fixture.invalid/v1/chat/completions',
+          { text: '文'.repeat(11 * 1024 * 1024) }, new AbortController().signal
+        )
+      } catch (error) {
+        return [requests, error.localMessage?.key, a.diagnostics.diagnosticError(error).reason]
+      } finally {
+        window.fetch = original
+      }
+    })
+    assert.deepEqual(result, [0, 'providerRequestTooLarge', 'request-byte-limit'])
+  })
+
+  await run('custom chat keeps all 307 messages and 50 old images above the former inline limit', async (page) => {
+    const result = await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      const size = 384 * 1024
+      const files = Array.from({ length: 50 }, (_, i) => ({
+        id: 'old-' + i, name: 'fixture-' + i + '.png', size, isImage: true, mimeType: 'image/png', serverId: null,
+      }))
+      const png = await new Promise(resolve => document.createElement('canvas').toBlob(resolve))
+      const blob = new Blob([png, new Uint8Array(size - png.size)], { type: 'image/png' })
+      const model = 'deepseek-v4.1-flash-1017'
+      a.providers.saveProvider({
+        ...a.providers.emptyProfile(), name: '测试服务', model, url: 'https://history-fixture.invalid/v1',
+        apiKey: 'history-test-key', contextWindows: { [model]: 1048576 },
+        modelSettings: { [model]: { temperature: 0.75, vision: true } },
+      }, true)
+      const messages = Array.from({ length: 153 }, (_, i) => [
+        f.user('q' + i, '问题' + i, { files: i < 50 ? [files[i]] : [] }),
+        f.assistant('r' + i, '回答' + i),
+      ]).flat()
+      const chat = f.session({ id: 'many-files', title: '测试', messages })
+      await a.seed([chat], files.map(({ id }) => ({ id, blob })))
+      const original = window.fetch
+      const requests = []
+      window.fetch = async (url, init) => {
+        if (new URL(url).hostname !== 'history-fixture.invalid') return original(url, init)
+        const { temperature, messages } = JSON.parse(init.body)
+        const sent = messages.filter(m => m.role !== 'system')
+        requests.push({
+          temperature,
+          images: sent.flatMap((m, i) => m.content.filter(p => p.type === 'image_url').map(() => i / 2)),
+          count: sent.length,
+          history: sent.slice(0, -1).every((m, i) =>
+            m.content.at(-1).text === (i % 2 ? '回答' : '问题') + Math.floor(i / 2)),
+          current: sent.at(-1).content.at(-1).text,
+          marked: sent[0].content.some(p => p.text?.includes('Earlier attachment not included')),
+        })
+        return new Response('data: {"choices":[{"delta":{"content":"收到"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      a.drafts.setDraftText(chat.id, '只发一句话')
+      a.store.sendMessage(chat.id)
+      await a.waitIdle()
+      const current = a.store.useChatStore.getState().sessionCache[chat.id]
+      const reply = current.messages.at(-1)
+      const logs = (await a.diagnostics.readDiagnosticLogs()).events
+      const stats = logs.find(event => event.event === 'provider.history-attachments-skipped')?.details
+      return {
+        requests, status: reply.status, error: reply.error?.localMessage?.key, stats,
+        warnings: reply.contextWarnings?.[0].params.skippedForSize,
+        retained: current.messages.flatMap(m => m.files || []).length,
+        original: (await a.db.loadFile(files[0].id))?.size,
+      }
+    })
+    assert.equal(result.status, 'done', JSON.stringify(result))
+    assert.deepEqual(result.requests, [{
+      temperature: 0.75, count: 307, current: '只发一句话', history: true, marked: false,
+      images: Array.from({ length: 50 }, (_, i) => i),
+    }])
+    assert.equal(result.retained, 50)
+    assert.equal(result.original, 384 * 1024)
+    assert.equal(result.warnings, undefined)
+    assert.equal(result.stats, undefined)
+    assert.equal(await page.getByText(/旧附件没能完整发给模型/).count(), 0)
+  })
+
   await run(
     'provider errors and cut streams retain partial output without auto-retrying another service',
     async (page) => {

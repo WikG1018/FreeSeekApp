@@ -1,3 +1,4 @@
+import { PictureGrid } from './Pictures.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { Modal } from '../base/Modal.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -13,16 +14,17 @@ export const SearchPanel = () => {
   const mobile = useIsMobile()
   const entry = useSearchPanel((state) => state.entry)
   const sources = useSearchPanel((state) => state.sources)
+  const pictures = useSearchPanel((s) => s.pictures)
   if (!entry) {
     return null
   }
-  const cards = sources.map((source) => (
+  const cards = pictures ? <PictureGrid {...pictures} all /> : sources.map((source) => (
     <SourceCard key={source.url} source={source} className={styles.item} />
   ))
   if (mobile) {
     return (
       <Modal
-        title={t('searchResult')}
+        title={pictures ? t('photoCount', {count: pictures.items.length}) : t('searchResult')}
         closable
         onClose={closeSearchPanel}
         mainClassName={styles.mobileSources}
@@ -35,7 +37,7 @@ export const SearchPanel = () => {
     <aside className={styles.panel}>
       <div className={styles.header}>
         <div role="heading" className={styles.title}>
-          {t('searchResult')}
+          {pictures ? t('photoCount', {count: pictures.items.length}) : t('searchResult')}
         </div>
         <IconButton
           icon={<IconCloseOutline16 />}

@@ -20,7 +20,7 @@ const MAX_PAGES = 12
 const MAX_LAYOUT_CHARACTERS = 120_000
 const MAX_LAYOUT_LINES = 780
 
-type Line = { text: string; font: string; height: number }
+type Line = { text: string; font: string; height: number; photos?: ShareMessage['pictures'] }
 type Section = { labels: string[]; role: ShareMessage['role']; lines: Line[]; height: number }
 type Page = { sections: Section[]; height: number }
 
@@ -89,6 +89,12 @@ const buildPages = (
           throw new ShareImageLimitError()
         }
         lines.push({ text, font: face, height: heading ? 28 : 26 })
+      }
+    }
+    const photos = entry.pictures?.slice(0, 4)
+    if (photos) {
+      for (let i = 0; i < photos.length; i += 2) {
+        lines.push({ text: '', photos: photos.slice(i, i + 2), font: '12px ' + font, height: 146 })
       }
     }
     if (!lines.length) {
@@ -242,7 +248,33 @@ export const renderConversationImages = async (
         context.fillStyle = '#172135'
         for (const line of section.lines) {
           context.font = line.font
-          context.fillText(line.text, MARGIN + inset, bodyY)
+          if (line.photos) {
+            const { pictureLink } = await import('../api/pictureMedia.js')
+            const { getSiteName } = await import('./view.js')
+            const width = (WIDTH - MARGIN * 2 - 10) / 2
+            for (const [position, photo] of line.photos.entries()) {
+              signal.throwIfAborted()
+              const left = MARGIN + position * (width + 10)
+              const preview = (await pictureLink(photo.id, photo.source))?.preview
+              const bitmap = preview && (await createImageBitmap(preview).catch(() => undefined))
+              if (bitmap) {
+                const scale = Math.min(width / bitmap.width, 110 / bitmap.height)
+                context.drawImage(
+                  bitmap,
+                  left + (width - bitmap.width * scale) / 2,
+                  bodyY + 5 + (110 - bitmap.height * scale) / 2,
+                  bitmap.width * scale,
+                  bitmap.height * scale
+                )
+                bitmap.close()
+              } else {
+                context.fillText(photo.alt.slice(0, 22), left, bodyY + 54, width)
+              }
+              context.fillText(getSiteName(photo.source), left, bodyY + 121, width)
+            }
+          } else {
+            context.fillText(line.text, MARGIN + inset, bodyY)
+          }
           bodyY += line.height
         }
         y += section.height

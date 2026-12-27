@@ -168,6 +168,149 @@
   border-top: 1px solid var(--fs-line);
 }
 
+.schedule[data-peak-editor] h3 small {
+  white-space: pre-line;
+  line-height: 1.5;
+}
+
+.schedule[data-peak-editor] [aria-expanded='true'] small {
+  display: none;
+}
+
+.periods {
+  padding: 12px;
+  background: var(--fs-settings-surface);
+}
+
+.periods > button:first-child {
+  margin-bottom: 2px;
+  background: var(--fs-settings-canvas);
+}
+
+.periods > button:first-child > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.period {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--fs-secondary-text);
+}
+
+.timeBox {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 40px;
+  border: 1px solid var(--fs-field-line);
+  border-radius: 9px;
+  background: var(--fs-settings-canvas);
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeBox:focus-within {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: -2px;
+}
+
+.timeField {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 4px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--fs-settings-canvas);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeField:focus-visible {
+  opacity: 1;
+}
+
+.timeField::-webkit-calendar-picker-indicator {
+  display: none;
+}
+
+.overnight {
+  grid-column: 3;
+  grid-row: 2;
+  text-align: center;
+  font-size: 12px;
+  color: var(--fs-secondary-text);
+}
+
+.period > .timeBox:first-of-type {
+  grid-column: 1;
+}
+
+.period > .timeBox,
+.period > span,
+.period > button {
+  grid-row: 1;
+}
+
+.timeError {
+  margin: 7px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fs-billing-ink);
+}
+
+.addPeriod,
+.removePeriod {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-weight: 550;
+  font-size: 14px;
+  color: var(--fs-accent-text);
+  cursor: pointer;
+}
+
+.removePeriod {
+  width: 36px;
+  color: var(--fs-secondary-text);
+}
+
+.addPeriod:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.addPeriod:focus-visible,
+.removePeriod:focus-visible,
+.timeField:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: -2px;
+  border-radius: 9px;
+}
+
+.periods .historyPolicy {
+  margin-top: 4px;
+}
+
 .policy,
 .historyPolicy {
   margin: 0;
@@ -404,6 +547,16 @@
   }
   .input {
     padding-inline: 4px;
+  }
+  .periods {
+    padding-inline: 9px;
+  }
+  .period {
+    gap: 3px;
+  }
+  .timeField {
+    padding-inline: 1px;
+    font-size: 13px;
   }
 }
 

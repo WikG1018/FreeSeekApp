@@ -443,7 +443,7 @@ export const resume = (json: string, now: number, optionsJson = '{}'): string =>
   }
   if (state.run.status === 'awaiting-input' && state.pending?.operation === 'question') {
     const answer = asRecord(options.answer)
-    const answers = recordTaskAnswer(state.run, text(answer.id), text(answer.answer))
+    const answers = recordTaskAnswer(state.run, text(answer.id), text(answer.answer), answer.typed === true)
     if (!answers) {
       return json
     }
@@ -457,8 +457,14 @@ export const resume = (json: string, now: number, optionsJson = '{}'): string =>
   } else if (!['paused', 'blocked', 'partial', 'failed'].includes(state.run.status)) {
     return json
   }
-  if (state.pending?.operation === 'foreground') {
+  if (state.pending?.operation === 'foreground' || state.run.reason === 'waiting-foreground') {
     return json
+  }
+  if (state.run.reason === 'context-limit') {
+    // A native checkpoint still holds the oversized model request. Only the foreground
+    // can rebuild it from the original question, goal, answers and saved tool results.
+    suspend(state, 'waiting-foreground', 'paused')
+    return JSON.stringify(state)
   }
   const previousLimit = taskRequestLimit(state.run)
   const requestedLimit = finite(options.requestLimit)

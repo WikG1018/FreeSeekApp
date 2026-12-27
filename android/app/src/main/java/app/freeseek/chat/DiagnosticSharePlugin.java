@@ -79,7 +79,7 @@ public class DiagnosticSharePlugin extends Plugin {
             try {
                 Save save = saves.get(id);
                 if (save == null || !save.artifact || save.open || save.written != save.expected ||
-                    !save.file.getName().endsWith(".png") || stagedImages.size() >= MAX_SHARE_IMAGES) {
+                    !ShareFiles.typeOf(save.file.getName()).startsWith("image/") || stagedImages.size() >= MAX_SHARE_IMAGES) {
                     throw new IOException("Invalid share image");
                 }
                 save.stream.close();
