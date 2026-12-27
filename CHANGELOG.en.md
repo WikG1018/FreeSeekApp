@@ -1,24 +1,27 @@
 # Release notes
 
-## v3.5.5 — Source preview, no installer released
+## v3.5.6 — 2026-12-27
 
-Find images with Smart Search
+Find images right in a chat
 
-- Describe a picture or search with a photo. Crop it to focus on one detail, then check the source, save or share the result, or ask a follow-up question.
-- The preview stays visible while the original loads. FreeSeek asks before repeating an expired search. Usage details include image searches and estimated cost.
+- Turn on Search and describe what you want, or attach a photo and ask for a match. Crop the photo first to search for just one item.
+- Open a result to see the source, save it, share it, or ask a follow-up question. If the image has expired, FreeSeek asks before running another search that could cost extra.
 
-Long chats and files
+Smoother long conversations
 
-- Open a search match while the rest of the chat is still being searched. Typing, pasting, and reading long replies are smoother.
-- When a section cannot be summarized, FreeSeek keeps its original text and continues with later sections. Repeated connection drops pause the work to avoid unnecessary requests.
-- Refer to older files by name or position. If attachments exceed the request limit, FreeSeek prioritizes newly added and explicitly named files and reports what could not be sent in full.
-- Fixed saving some Android attachments, long filenames, and project backups. Windows can open and copy WebM files from chats.
+- Open a search result as soon as it appears. Typing, pasting, and reading long replies feel smoother.
+- Refer to an earlier file by name or say “the first image.” Fixed a problem where sending a short message after switching models could trigger an attachment size error.
+- If the model cannot summarize one section, FreeSeek keeps its original text and continues with the rest in the same pass.
 
-Memory, sync, and mobile Agent
+Memory and mobile Agent
 
-- Improved how FreeSeek remembers, corrects, and finds preferences. Syncing general memories is optional and off by default.
-- Mobile Agent can make illustrated documents, slide decks, and web pages. On Android it can compare results in authorized apps and pause when you need to take over.
-- Set time-based rates for custom models. Automatic sync pauses while you edit cloud settings. Clearer errors and unsaved-change reminders make it easier to recover.
+- FreeSeek can recall your preferences even if you phrase a question differently. Enable Sync shared memories on both devices to sync those preferences. This option starts off.
+- Mobile Agent can create documents, slides, and web pages with illustrations. It can search and compare results in apps you authorize and waits for you to sign in or pay.
+
+Other improvements
+
+- Set peak and off-peak rates to estimate costs for custom models. Better safeguards help prevent accidental loss of edits to cloud drive settings, prices, and memories.
+- Clearer messages distinguish a lost connection, a busy service, and a model that has not responded. Fixed problems opening or saving some attachments and a menu that could cover the persona button when tapped quickly.
 
 ## v3.5.2 — 2026-12-19
 

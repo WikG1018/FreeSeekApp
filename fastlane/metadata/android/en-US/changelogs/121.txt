@@ -1,0 +1,5 @@
+Find images by typing a description or attaching a photo. Crop, save, share, and check the source right in chat.
+Long chats are smoother. Search results open sooner, and you can refer to older files by name.
+If one section cannot be summarized, the rest can still be processed.
+Sync shared memories between devices if you choose. Agent can create illustrated files. Set peak rates for custom models.
+Fixed several attachment and persona menu issues.
