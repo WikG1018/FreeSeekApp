@@ -194,6 +194,43 @@ export async function runPersonaCases(run) {
     assert.deepEqual(saved, ['校对助手', '以前的要求', null])
   })
 
+  await run('Persona menu follows a dialog that is still sliding in when tapped', async (page) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(async () => {
+      const a = window.__audit, f = a.fixtures
+      await a.seed([f.session({
+        id: 'moving-picker', title: '快速切换',
+        messages: [f.user('question', '你好'), f.assistant('answer', '你好')],
+      })])
+    })
+    // Hold the real entrance transition at its first frame. A normal Playwright
+    // click waits for stability and would miss a tap during that transition.
+    await page.addStyleTag({ content: '[aria-modal="true"] { transition-duration: 0s, 10s !important }' })
+    await page.getByRole('heading', { name: /快速切换/ }).getByRole('button').press('Shift+F10')
+    const dialog = page.getByRole('dialog', { name: '对话助手' })
+    const trigger = dialog.locator('[data-persona-picker]')
+    const start = await trigger.evaluate((button) => {
+      const surface = button.closest('[aria-modal="true"]')
+      const slide = surface.getAnimations().find((item) => item.transitionProperty === 'transform')
+      if (!slide) throw new Error('Expected the dialog entrance transition')
+      slide.pause()
+      slide.currentTime = 0
+      button.click()
+      return button.getBoundingClientRect().top
+    })
+    const panel = page.getByTestId('option-panel')
+    await snapshot(page, 'switch-early', panel)
+    await dialog.evaluate((el) => {
+      for (const animation of el.getAnimations()) animation.finish()
+    })
+    await page.waitForFunction(() => {
+      const anchor = document.querySelector('[data-persona-picker]').getBoundingClientRect()
+      const menu = document.querySelector('[data-testid="option-panel"]').getBoundingClientRect()
+      return Math.abs(anchor.top - menu.bottom - 7) <= 1
+    }, null, { timeout: 2000 })
+    assert.ok(start - (await trigger.boundingBox()).y > 7)
+  })
+
   await run('Persona picker shows selected Agents and never applies a chat persona to a task', async (page) => {
     await page.evaluate(async () => {
       const a = window.__audit

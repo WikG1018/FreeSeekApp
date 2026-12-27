@@ -102,6 +102,45 @@ const resolveSide = (spaceAbove: number, spaceBelow: number, preferred: Side, ne
 }
 
 /**
+ * The dialog can slide beneath a portal without resizing the trigger. Observe
+ * only its transform transition, including one already running at menu open.
+ */
+const followDialog = (anchor: HTMLElement | null, update: () => void) => {
+  const surface = anchor?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')
+  if (!surface) {
+    return
+  }
+  let frame: number | undefined
+  const measure = () => {
+    frame = undefined
+    update()
+    if (surface.getAnimations?.().some((motion) =>
+      'transitionProperty' in motion && motion.transitionProperty === 'transform' &&
+      motion.playState === 'running'
+    )) {
+      frame = requestAnimationFrame(measure)
+    }
+  }
+  const onTransition = (event: TransitionEvent) => {
+    if (event.target === surface && event.propertyName === 'transform' && frame === undefined) {
+      measure()
+    }
+  }
+  frame = requestAnimationFrame(measure)
+  surface.addEventListener('transitionrun', onTransition)
+  surface.addEventListener('transitionend', onTransition)
+  surface.addEventListener('transitioncancel', onTransition)
+  return () => {
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame)
+    }
+    surface.removeEventListener('transitionrun', onTransition)
+    surface.removeEventListener('transitionend', onTransition)
+    surface.removeEventListener('transitioncancel', onTransition)
+  }
+}
+
+/**
  * 相对触发元素给浮层定位。浮层挂在 body 上并用 position: fixed 按视口坐标摆放，
  * 因此需要在挂载后测量自身尺寸：未测量到之前位置为 null。
  */
@@ -249,6 +288,7 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       return
     }
     const anchor = getAnchor()
+    const stopFollowing = followDialog(anchor, update)
     const observer = new ResizeObserver(() => update())
     observer.observe(floating)
     if (anchor) {
@@ -263,6 +303,7 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     window.visualViewport?.addEventListener('resize', update)
     window.visualViewport?.addEventListener('scroll', update)
     return () => {
+      stopFollowing?.()
       observer.disconnect()
       window.removeEventListener('scroll', update, { capture: true })
       window.removeEventListener('resize', update)
