@@ -25,6 +25,10 @@ public class BackupPlugin extends Plugin {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Map<String, Save> saves = new HashMap<>();
     private final java.util.concurrent.atomic.AtomicBoolean choosing = new java.util.concurrent.atomic.AtomicBoolean();
+    void offerSelection(String id, boolean readable) {
+        // Results normally arrive before the new page has subscribed. Do not pass the URI to JS.
+        notifyListeners("interruptedImport", new JSObject().put("selection", id).put("readable", readable), true);
+    }
     @PluginMethod public void releaseImportSource(PluginCall call) {
         Activity activity = getActivity();
         String id = call.getString("selection", "");

@@ -12,6 +12,17 @@ import android.widget.TextView;
 
 /** Small local test target, with a delayed result page and an intentionally sensitive screen. */
 public final class PhoneFixtureActivity extends Activity {
+    private Runnable completeVerification;
+
+    @Override protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        if (completeVerification == null || !intent.getBooleanExtra("verified", false)
+                || !java.util.Objects.equals(getIntent().getStringExtra("fixtureId"), intent.getStringExtra("fixtureId"))) return;
+        var next = completeVerification;
+        completeVerification = null;
+        next.run();
+    }
+
     private EditText searchField() {
         EditText field = new EditText(this);
         // Before API 26 accessibility exposes a hint as editable text. Use an
@@ -316,9 +327,9 @@ public final class PhoneFixtureActivity extends Activity {
                 status.setText("assistJourney".equals(scenario) ? "请输入验证码" : "跳过完成");
                 layout.addView(status);
                 if ("assistJourney".equals(scenario)) {
-                    // A stand-in for the user finishing a private step. The service
-                    // must keep the same job and inspect the replacement screen.
-                    status.postDelayed(() -> {
+                    // Only the test driver can stand in for the person completing verification.
+                    // An elapsed timer does not mean that the prompt was seen or dismissed.
+                    completeVerification = () -> {
                         layout.removeAllViews();
                         Runnable showSearch = () -> {
                             layout.removeAllViews();
@@ -344,7 +355,7 @@ public final class PhoneFixtureActivity extends Activity {
                             second.setOnClickListener(c -> showSearch.run());
                             layout.addView(second);
                         } else showSearch.run();
-                    }, 4300);
+                    };
                 }
             });
             layout.addView(skip, new LinearLayout.LayoutParams(-2, -2));

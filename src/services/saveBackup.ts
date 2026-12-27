@@ -1,10 +1,13 @@
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { blobBase64 } from '../utils/blobBase64.js'
 import { beginDiagnosticOperation, diagnosticError, logEvent } from './diagnostics/log.js'
 import { BackupError } from './chat/history/errors.js'
 import type { DiskOriginal } from './chat/historyFiles.js'
 
+export type InterruptedImport = { selection: string; readable: boolean }
+
 type BackupNative = {
+  addListener: (name: 'interruptedImport', listener: (value: InterruptedImport) => void) => Promise<PluginListenerHandle>
   releaseImportSource: (options: { selection: string }) => Promise<void>
   create: (options: {
     fileName: string
@@ -18,6 +21,17 @@ type BackupNative = {
   cancel: (options: { id: string }) => Promise<void>
 }
 const Native = registerPlugin<BackupNative>('Backup')
+export const onInterruptedImport = (listener: (value: InterruptedImport) => void) => {
+  if (Capacitor.getPlatform() !== 'android' || !Capacitor.isPluginAvailable('Backup')) {
+    return
+  }
+  const subscription = Native.addListener('interruptedImport', listener).catch((error) => {
+    logEvent('backup', 'import.listen-failed', diagnosticError(error), 'warn')
+  })
+  return () => {
+    void subscription.then((handle) => handle?.remove()).catch(() => {})
+  }
+}
 export const releaseBackupImportSource = (selection: string) => {
   if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('Backup')) {
     void Native.releaseImportSource({ selection }).catch((error) =>

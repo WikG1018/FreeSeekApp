@@ -17,6 +17,7 @@ import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.JSObject;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -24,12 +25,15 @@ import java.util.concurrent.Executors;
 final class BackupFilePicker extends BridgeWebChromeClient {
     private static final String ZIP = "application/zip";
     private static final String ZIP_ALTERNATE = "application/x-zip-compressed";
+    private static final String RESUME = "application/x-freeseek-resume-";
 
     private final Activity activity;
     private final Bridge bridge;
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private final ActivityResultLauncher<Intent> launcher;
     private ValueCallback<Uri[]> pending;
+    private Uri interrupted;
+    private String interruptedId;
     private boolean documentsFallback;
     private BackupImportSource source;
     private boolean preparing;
@@ -78,7 +82,10 @@ final class BackupFilePicker extends BridgeWebChromeClient {
     }
 
     @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams params) {
-        if (!isBackupInput(params.getMode(), params.isCaptureEnabled(), params.getAcceptTypes())) {
+        String[] types = params.getAcceptTypes();
+        boolean resume = params.getMode() == FileChooserParams.MODE_OPEN && !params.isCaptureEnabled()
+            && types != null && types.length == 1 && types[0].startsWith(RESUME);
+        if (!resume && !isBackupInput(params.getMode(), params.isCaptureEnabled(), types)) {
             return super.onShowFileChooser(webView, callback, params);
         }
         if (pending != null) {
@@ -87,6 +94,15 @@ final class BackupFilePicker extends BridgeWebChromeClient {
         }
         pending = callback;
         documentsFallback = false;
+        Uri previous = resume && interruptedId != null && types[0].equals(RESUME + interruptedId)
+            ? interrupted : null;
+        interrupted = null;
+        interruptedId = null;
+        if (readGrant(previous)) {
+            DiagnosticsLog.record(activity, "backup", "import.picker-resumed", new JSObject());
+            prepare(previous);
+            return true;
+        }
         Intent request = backupRequest(Intent.ACTION_GET_CONTENT);
         Intent preferred = preferredManager(request);
         if (preferred != null && launch(preferred, "device-manager")) return true;
@@ -114,7 +130,6 @@ final class BackupFilePicker extends BridgeWebChromeClient {
     }
 
     private void picked(ActivityResult result) {
-        if (pending == null) return;
         if (result.getResultCode() != Activity.RESULT_OK) {
             DiagnosticsLog.record(activity, "backup", "import.picker-cancelled", new JSObject());
             finish(null);
@@ -124,6 +139,20 @@ final class BackupFilePicker extends BridgeWebChromeClient {
         Uri uri = data == null ? null : data.getData();
         if (uri == null && data != null && data.getClipData() != null && data.getClipData().getItemCount() == 1) {
             uri = data.getClipData().getItemAt(0).getUri();
+        }
+        if (pending == null) {
+            // Android can restore the chooser result after reclaiming the WebView. Only a
+            // fresh, user-initiated file input can supply the new WebView callback.
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            interrupted = readGrant(uri) ? uri : null;
+            interruptedId = UUID.randomUUID().toString();
+            DiagnosticsLog.record(activity, "backup", "import.picker-restored",
+                new JSObject().put("readable", interrupted != null));
+            var plugin = bridge.getPlugin("Backup");
+            if (plugin != null && plugin.getInstance() instanceof BackupPlugin backup) {
+                backup.offerSelection(interruptedId, interrupted != null);
+            }
+            return;
         }
         if (readGrant(uri)) {
             prepare(uri);
@@ -191,6 +220,10 @@ final class BackupFilePicker extends BridgeWebChromeClient {
 
     // Called on the UI thread. A late release must never delete a newer selection.
     void releaseSource(String id) {
+        if (id.equals(interruptedId)) {
+            interrupted = null;
+            interruptedId = null;
+        }
         if (source == null || !source.id.equals(id)) return;
         BackupImportSource previous = source;
         source = null;
@@ -202,6 +235,8 @@ final class BackupFilePicker extends BridgeWebChromeClient {
     }
 
     void dispose() {
+        interrupted = null;
+        interruptedId = null;
         if (source != null) releaseSource(source.id);
         if (pending != null) finish(null);
         reader.shutdownNow();

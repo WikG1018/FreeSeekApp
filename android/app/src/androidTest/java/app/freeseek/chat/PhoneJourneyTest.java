@@ -302,6 +302,7 @@ public class PhoneJourneyTest {
                 boolean stop = mode.equals("stop");
                 boolean leave = mode.equals("leave");
                 boolean occupied = mode.equals("occupied");
+                var advanced = new AtomicInteger();
                 var completed = new AtomicReference<String>();
                 var frames = new AtomicInteger();
                 var paused = new AtomicInteger();
@@ -310,7 +311,10 @@ public class PhoneJourneyTest {
                     if (!BackgroundReplyService.retain(context, lease, lease, true, true)) failure.set("retain");
                     if (!service.get().start(lease, lease, owner, flow, true, frame -> {
                         if (frame.optString("stage").equals("cancel")) return;
-                        if (paused.get() == 0 || frame.optString("image").length() < 100) failure.set("unexpected image");
+                        if (paused.get() == 0 || advanced.get() == 0 || frame.optString("image").length() < 100) {
+                            failure.compareAndSet(null, mode + ": unexpected image, pauses=" + paused.get()
+                                + ", stage=" + frame.optString("stage"));
+                        }
                         frames.incrementAndGet();
                         int n = frame.optInt("frame");
                         service.get().decision("unrelated", n, "handoff");
@@ -345,6 +349,12 @@ public class PhoneJourneyTest {
                                     checkpoint.putString("fixtureStep", "waiting-for-user-dismissal");
                                     inst.sendStatus(2, checkpoint);
                                 } else assertTrue(status.contains("验证"));
+                                if (mode.equals("resume")) {
+                                    advanced.incrementAndGet();
+                                    context.startActivity(new Intent(inst.getContext(), PhoneFixtureActivity.class)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                        .putExtra("fixtureId", lease).putExtra("verified", true));
+                                }
                                 if (stop) {
                                     stopSent = SystemClock.elapsedRealtime();
                                     notice.actions[0].actionIntent.send();
@@ -356,7 +366,9 @@ public class PhoneJourneyTest {
                         Thread.sleep(110);
                     }
                     assertNull(failure.get());
-                    assertEquals(stop ? "stopped" : leave ? "left" : occupied ? "occupied" : "results", completed.get());
+                    assertEquals(mode + " visible=" + opened.get() + " pauses=" + paused.get()
+                        + " handled=" + advanced.get() + " frames=" + frames.get(),
+                        stop ? "stopped" : leave ? "left" : occupied ? "occupied" : "results", completed.get());
                     if (stop) {
                         long delay = SystemClock.elapsedRealtime() - stopSent;
                         assertTrue("Stop was not issued", stopSent > 0);

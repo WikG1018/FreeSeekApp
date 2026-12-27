@@ -165,6 +165,8 @@ FreeSeek also keeps a separate on-device backup of chats and available originals
 
 ### Export and import ZIP files
 
+If Android restarts FreeSeek while the file picker is open, choose **Review backup** to check the selected ZIP before starting the import, or choose **Cancel**. If the phone can no longer open that file, select it again.
+
 Save image results you want to keep. A backup can retain the source page, but remote pictures can expire.
 
 For a single conversation, open its sidebar menu and choose **Back up this chat**. The ZIP contains that chat and its associated files. Restore it on a version of FreeSeek that supports single-chat backups. If the same conversation exists, you can choose which copy to keep.

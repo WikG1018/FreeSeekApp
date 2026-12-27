@@ -154,6 +154,59 @@ const branchBackup = (sessions, images = {}) => {
 }
 
 export const runImportCases = async ({ run }) => {
+  await run('Android can review a returned ZIP after process loss without silently importing or reusing the grant', async (page) => {
+    await page.waitForFunction(() => !!window.interruptedPicker)
+    await page.evaluate(() => window.interruptedPicker({ selection: 'cancel', readable: true }))
+    const resume = page.getByRole('dialog', { name: '选文件时，系统重启了 FreeSeek' })
+    await resume.getByRole('button', { name: '取消' }).click()
+    await page.waitForFunction(() => window.releasedPickers.includes('cancel'))
+    await page.evaluate(() => window.interruptedPicker({ selection: 'recover', readable: true }))
+    const chosen = page.waitForEvent('filechooser')
+    await resume.getByRole('button', { name: '继续查看' }).click()
+    const chooser = await chosen
+    assert.equal(await page.evaluate(() => window.lastPickerType), 'application/x-freeseek-resume-recover')
+    await chooser.setFiles({
+      name: '选中的备份.zip', mimeType: 'application/zip',
+      buffer: branchBackup([branchSession('returned', [branchMessage(0, null, 'USER', '只是预览')], 0)]),
+    })
+    await page.getByText('选中的备份.zip', { exact: true }).waitFor()
+    await page.getByRole('button', { name: '开始导入' }).waitFor()
+    assert.ok(!await page.evaluate(() => window.__audit.db.loadSession('returned')))
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+    const ordinary = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: '导入历史对话' }).click()
+    await (await ordinary).setFiles([])
+    assert.equal(await page.evaluate(() => window.lastPickerType), '.zip,application/zip,application/x-zip-compressed')
+    await page.evaluate(() => window.interruptedPicker({ selection: 'gone', readable: false }))
+    await resume.getByRole('button', { name: '重新选择备份' }).waitFor()
+    await resume.getByRole('button', { name: '取消' }).click()
+    await page.waitForFunction(() => window.releasedPickers.includes('gone'))
+  }, async (context) => {
+    await context.addInitScript(() => {
+      window.releasedPickers = []
+      document.addEventListener('click', e => {
+        if (e.target.type === 'file') window.lastPickerType = e.target.accept
+      }, true)
+      window.CapacitorCustomPlatform = { name: 'android' }
+      window.Capacitor = {
+        PluginHeaders: [{ name: 'Backup', methods: [
+          { name: 'addListener', rtype: 'callback' },
+          { name: 'removeListener', rtype: 'promise' },
+          { name: 'releaseImportSource', rtype: 'promise' },
+        ] }],
+        nativeCallback: (plugin, method, args, callback) => {
+          if (plugin === 'Backup' && method === 'addListener' && args.eventName === 'interruptedImport') {
+            window.interruptedPicker = callback
+          }
+          return 'backup-listener'
+        },
+        nativePromise: async (plugin, method, args) => {
+          if (method === 'releaseImportSource') window.releasedPickers.push(args.selection)
+          return {}
+        },
+      }
+    })
+  })
   await runPortableSummaryCases(run)
 
   await run('history protects pending sends and their originals even when added after ZIP preview', async page => {

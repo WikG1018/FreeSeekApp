@@ -30,7 +30,7 @@ import { Button } from '../base/Button.js'
 import { Modal, closeTopModal } from '../base/Modal.js'
 import { closeMobileSider } from '../sider/mobileSiderState.js'
 import { showToast } from '../base/toastState.js'
-import { releaseBackupImportSource, saveBackup } from '../../services/saveBackup.js'
+import { onInterruptedImport, releaseBackupImportSource, saveBackup, type InterruptedImport } from '../../services/saveBackup.js'
 import { formatSize } from '../../services/attachments.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { saveNativeDiagnostics } from '../../services/diagnostics/native.js'
@@ -51,7 +51,7 @@ import { checkForUpdate, currentVersion, isNewer, useUpdate } from '../../servic
 import { UpdateDialog, useUpdateStatusText } from '../update/Update.js'
 import { GettingStarted, UsageNotice } from '../onboarding/Onboarding.js'
 import { useSettings } from '../../services/settings.js'
-import { closeSettings, useSettingsDialog, type SettingsPageId } from './settingsDialogState.js'
+import { closeSettings, openSettings, useSettingsDialog, type SettingsPageId } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 import {
   newProviderConnection,
@@ -108,6 +108,8 @@ import {
 export const SettingsDialog = ({ onVaultResult }: VaultResultProps) => {
   const open = useSettingsDialog((state) => state.open)
   const historyImport = useHistoryImport()
+  const [interrupted, setInterrupted] = useState<InterruptedImport>()
+  useEffect(() => onInterruptedImport(setInterrupted), [])
   return (
     <>
       {open && <SettingsRoot onVaultResult={onVaultResult} historyImport={historyImport} />}
@@ -128,6 +130,13 @@ export const SettingsDialog = ({ onVaultResult }: VaultResultProps) => {
           historyImport={historyImport} />
       )}
       {historyImport.result !== null && <ImportDone historyImport={historyImport} />}
+      {interrupted && !historyImport.busy && !historyImport.file && (
+        <ResumeSelection
+          selection={interrupted}
+          dismiss={() => setInterrupted(undefined)}
+          resume={historyImport.openPicker}
+        />
+      )}
     </>
   )
 }
@@ -1312,13 +1321,21 @@ const useHistoryImport = () => {
   return {
     minimized, minimize, expand, percent, progressLabel,
     inputRef,
-    openPicker: () => {
+    openPicker: (restoredId?: string) => {
       const input = inputRef.current
       if (!input || importing.current) {
         return
       }
       clearFile()
-      input.click()
+      const accept = input.accept
+      try {
+        if (restoredId) {
+          input.accept = 'application/x-freeseek-resume-' + restoredId
+        }
+        input.click()
+      } finally {
+        input.accept = accept
+      }
     },
     file,
     busy: phase !== 'idle' || (!file && preparing !== null),
@@ -1354,6 +1371,46 @@ const useHistoryImport = () => {
     dismissResult: () => setResult(null),
     confirm,
   }
+}
+
+const ResumeSelection = ({ selection, dismiss, resume }: {
+  selection: InterruptedImport
+  dismiss: () => void
+  resume: (id: string) => void
+}) => {
+  const t = useTranslate()
+  const ready = useChatStore((state) => (state.ready || !!state.initError) && !state.importingHistory)
+  const restoring = useHistoryVault((state) => state.phase === 'restoring')
+  const cancel = () => {
+    releaseBackupImportSource(selection.selection)
+    dismiss()
+  }
+  if (!ready || restoring) {
+    return null
+  }
+  return (
+    <Modal
+      centered
+      title={t('historyImportInterrupted')}
+      onClose={cancel}
+      footer={
+        <>
+          <Button variant="outlined" size="m" onClick={cancel}>{t('cancel')}</Button>
+          <Button size="m" onClick={() => {
+            openSettings('data')
+            resume(selection.selection)
+            dismiss()
+          }}>
+            {t(selection.readable ? 'historyImportResume' : 'historyImportReselect')}
+          </Button>
+        </>
+      }
+    >
+      <p className={styles.importSummary}>
+        {t(selection.readable ? 'historyImportResumeHint' : 'historyImportLostAccess')}
+      </p>
+    </Modal>
+  )
 }
 
 const ImportHistory = ({
