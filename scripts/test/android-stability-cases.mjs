@@ -70,8 +70,13 @@ export const runAndroidStabilityCases = async ({ run, behavior }) => {
     let record
     window.Capacitor = {
       PluginHeaders: ['Backup', 'DiagnosticShare'].map(name => ({
-        name, methods: ['create', 'beginArchiveEntry', 'write', 'finish', 'cancel'].map(name => ({ name, rtype: 'promise' })),
+        name,
+        methods: [
+          'create', 'beginArchiveEntry', 'write', 'finish', 'cancel',
+          ...(name === 'Backup' ? ['addListener', 'removeListener'] : []),
+        ].map(name => ({ name, rtype: name.endsWith('Listener') ? 'callback' : 'promise' })),
       })),
+      nativeCallback: () => 'backup-listener',
       nativePromise: async (plugin, method, args) => {
         if (plugin === 'DiagnosticShare') { window.viewerCalls++; throw new Error('Unexpected viewer') }
         if (plugin !== 'Backup') return {}
@@ -111,8 +116,13 @@ export const runAndroidStabilityCases = async ({ run, behavior }) => {
     let attempt = 0
     window.Capacitor = {
       PluginHeaders: ['Backup', 'DiagnosticShare'].map(name => ({
-        name, methods: ['create', 'write', 'finish', 'cancel'].map(name => ({ name, rtype: 'promise' })),
+        name,
+        methods: [
+          'create', 'write', 'finish', 'cancel',
+          ...(name === 'Backup' ? ['addListener', 'removeListener'] : []),
+        ].map(name => ({ name, rtype: name.endsWith('Listener') ? 'callback' : 'promise' })),
       })),
+      nativeCallback: () => 'backup-listener',
       nativePromise: async (plugin, method, args) => {
         if (plugin === 'DiagnosticShare') throw new Error('No reader')
         if (plugin !== 'Backup') return {}
@@ -310,8 +320,12 @@ export const runAndroidStabilityCases = async ({ run, behavior }) => {
       window.Capacitor = {
         PluginHeaders: ['DiagnosticShare', 'Backup'].map((name) => ({
           name,
-          methods: ['create', 'write', 'finish', 'cancel'].map((name) => ({ name, rtype: 'promise' })),
+          methods: [
+            'create', 'write', 'finish', 'cancel',
+            ...(name === 'Backup' ? ['addListener', 'removeListener'] : []),
+          ].map(name => ({ name, rtype: name.endsWith('Listener') ? 'callback' : 'promise' })),
         })),
+        nativeCallback: () => 'backup-listener',
         nativePromise: async (plugin, method, args) => {
           if (method === 'create') {
             if (plugin === 'DiagnosticShare') {

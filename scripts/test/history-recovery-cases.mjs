@@ -562,7 +562,7 @@ export const runHistoryRecoveryCases = async (run) => {
       ), 5)
     },
     (context) => context.addInitScript(() => {
-      const methods = (names) => names.map((name) => ({ name, rtype: 'promise' }))
+      const methods = (names) => names.map((name) => ({ name, rtype: name.endsWith('Listener') ? 'callback' : 'promise' }))
       const proof = {
         tries: 0, creates: [], entries: [], writes: [], cancelled: [], finished: [], unexpectedFetches: 0,
       }
@@ -579,8 +579,9 @@ export const runHistoryRecoveryCases = async (run) => {
       window.Capacitor = {
         PluginHeaders: [
           { name: 'HistoryFiles', methods: methods(['locate']) },
-          { name: 'Backup', methods: methods(['create', 'beginArchiveEntry', 'write', 'finish', 'cancel']) },
+          { name: 'Backup', methods: methods(['create', 'beginArchiveEntry', 'write', 'finish', 'cancel', 'addListener', 'removeListener']) },
         ],
+        nativeCallback: () => 'backup-listener',
         async nativePromise(plugin, method, options) {
           if (plugin === 'HistoryFiles' && method === 'locate') {
             return { path: '/data/user/0/fixture/native-history-backing.bin' }
@@ -841,8 +842,11 @@ export const runHistoryRecoveryCases = async (run) => {
     window.CapacitorCustomPlatform = { name: 'android' }
     window.Capacitor = {
       PluginHeaders: [{
-        name: 'Backup', methods: ['create', 'beginArchiveEntry', 'write', 'finish', 'cancel'].map((name) => ({ name, rtype: 'promise' })),
+        name: 'Backup',
+        methods: ['create', 'beginArchiveEntry', 'write', 'finish', 'cancel', 'addListener', 'removeListener']
+          .map((name) => ({ name, rtype: name.endsWith('Listener') ? 'callback' : 'promise' })),
       }],
+      nativeCallback: () => 'backup-listener',
       async nativePromise(plugin, method, options) {
         if (plugin !== 'Backup') return {}
         if (method === 'create') return ++proof.creates === 1 ? { cancelled: true } : { id: 'replay-save' }

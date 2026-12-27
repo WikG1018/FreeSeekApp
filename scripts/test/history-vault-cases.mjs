@@ -13,7 +13,7 @@ const methods = {
     'readSession', 'restoreOriginal', 'rebuild', 'discardDamaged',
   ],
   HistoryFiles: ['begin', 'append', 'finish', 'locate', 'prune', 'remove'],
-  Backup: ['create', 'beginArchiveEntry', 'write', 'finish', 'cancel'],
+  Backup: ['create', 'beginArchiveEntry', 'write', 'finish', 'cancel', 'addListener', 'removeListener'],
   Diagnostics: ['checkHistory', 'retainClientEvents'],
 }
 
@@ -44,8 +44,9 @@ class VaultFixture {
       window.Capacitor = {
         PluginHeaders: Object.entries(methods).map(([name, members]) => ({
           name,
-          methods: members.map((name) => ({ name, rtype: 'promise' })),
+          methods: members.map((name) => ({ name, rtype: name.endsWith('Listener') ? 'callback' : 'promise' })),
         })),
+        nativeCallback: () => 'backup-listener',
         nativePromise: async (plugin, method, args) => {
           const result = await window.__vaultTestCall(plugin, method, args)
           if (result.error) throw Object.assign(new Error(result.error.message), result.error)
