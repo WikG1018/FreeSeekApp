@@ -2,6 +2,8 @@
 
 [项目首页](../README.md) · [使用指南](guides/user-guide.md) · [English guide](guides/user-guide.en.md)
 
+[产品介绍与五篇图文教程](https://wikg1018.github.io/FreeSeekApp/about/) · [English overview and guides](https://wikg1018.github.io/FreeSeekApp/en/)
+
 ## 从这里开始
 
 | 现在要做什么 | 中文 | English |

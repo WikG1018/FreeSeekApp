@@ -117,7 +117,8 @@ export const createConfig = ({
     // 经典 defer 脚本支持 file:// 页面的资源加载
     new rspack.HtmlRspackPlugin({
       minify: false,
-      template: './src/index.html',
+      template:
+        !dev && process.env.FREESEEK_PAGES === '1' ? './tmp/pages-entry.html' : './src/index.html',
       scriptLoading: 'defer',
       meta: { 'application-version': version },
     }),

@@ -25,6 +25,21 @@ pnpm dev
 
 域名、协议或端口改变后，浏览器会使用新的站点存储。迁移前先从原地址导出 ZIP。浏览器直连模型接口和 WebDAV，相关服务需要允许新站点的跨域请求。
 
+### 公开站点的产品介绍与教程
+
+普通构建保持独立。要复现公开站点，在已安装依赖和 Playwright Chromium 的环境中执行以下命令。
+
+```sh
+node docs/site/build.mjs --entry
+FREESEEK_PAGES=1 pnpm build
+node docs/site/build.mjs
+node scripts/test/product-pages.mjs
+```
+
+这个环境变量只用于此处的网页构建。先生成带有搜索摘要和分享信息的入口模板，再由原构建流程生成网页版及离线资源清单，最后输出独立的中英文 HTML 和 `sitemap.xml`。产品页不需要加载聊天应用。
+
+[中文](../site/zh.mjs)和[英文](../site/en.mjs)教程使用相同的路径名，截图对应 `docs/screenshots/current/` 和其中的 `en-US/`。发布新版安装包时，在两份 README 末尾同步更新 `android-download` 和 `windows-download`，填写本次公开发行页中实际存在的附件地址。产品页沿用中文 README 的下载地址。
+
 ## Android
 
 构建 Web 资源并同步到 Android 工程。

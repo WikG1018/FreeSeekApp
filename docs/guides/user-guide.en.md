@@ -2,6 +2,8 @@
 
 [Project home](../../README.en.md) · [简体中文](user-guide.md)
 
+For a walkthrough with screenshots, start with [importing chats](https://wikg1018.github.io/FreeSeekApp/en/guides/import-deepseek/), [giving a story voices](https://wikg1018.github.io/FreeSeekApp/en/guides/mimo-tts/), or [all five guides](https://wikg1018.github.io/FreeSeekApp/en/#guides).
+
 This guide describes the main branch. Check the [latest release notes](https://github.com/WikG1018/FreeSeekApp/releases/latest) for the features available in the Android and Windows installers.
 
 - [Install and update](#install-and-update)

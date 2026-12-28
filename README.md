@@ -1,75 +1,45 @@
-# FreeSeek 畅聊
+# FreeSeek 畅聊：开源 DeepSeek 聊天客户端，旧对话接着聊，小说变成有声剧
 
-[English](README.en.md) · [下载最新版](https://github.com/WikG1018/FreeSeekApp/releases/latest) · [打开网页版](https://wikg1018.github.io/FreeSeekApp/) · [使用指南](docs/guides/user-guide.md)
+[English](README.en.md) · [产品介绍](https://wikg1018.github.io/FreeSeekApp/about/) · [图文教程](https://wikg1018.github.io/FreeSeekApp/about/#guides)
 
-FreeSeek 是一个开源聊天客户端，支持 Android、Windows 和浏览器。用自己的 API Key 接入 DeepSeek 或其他模型服务。聊天和附件默认保存在本机。换设备时可以导入 ZIP，也可以用自己的网盘或局域网接着聊。
+用 DeepSeek 官方 App 写长篇故事，聊到一半却遇到使用限额？把旧聊天导入 FreeSeek，配置自己的 API Key 就能接着写，不用从头交代人物和伏笔。还能用小米 MiMo 或 Gemini 为旁白和人物分别配音。角色、记忆和 Agent 设置可以保留。支持安卓、Windows 和网页，聊天记录默认保存在本机。
 
-[![最新版本](https://img.shields.io/github/v/release/WikG1018/FreeSeekApp.svg)](https://github.com/WikG1018/FreeSeekApp/releases/latest) [![MIT 许可](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+**[下载安卓 APK][android-download]　·　[下载 Windows x64][windows-download]　·　[在线体验](https://wikg1018.github.io/FreeSeekApp/)**
 
-> 本页介绍主分支的功能。网页版会随主分支更新，Android 和 Windows 安装包的功能请看[最新发行说明](https://github.com/WikG1018/FreeSeekApp/releases/latest)。
+软件本身免费开源。导入和查看旧聊天无需密钥。模型调用由所选服务商直接计费。[小米 MiMo V2.5 语音合成目前限时免费](https://mimo.mi.com/docs/zh-CN/news/latest/v2.5-tts-release)，实际规则以[小米官方价格页](https://mimo.mi.com/docs/zh-CN/price/pay-as-you-go)为准。
 
-## 获取与安装
+## 你可以这样用
 
-| 平台 | 使用方法 |
-| --- | --- |
-| **Android** | 在[发行页](https://github.com/WikG1018/FreeSeekApp/releases/latest)下载 `freeseek-v…-release.apk`。系统询问时允许当前应用安装 APK。安装门槛为 Android 7.0，重点兼容 Android 10–17。 |
-| **Windows** | 在[发行页](https://github.com/WikG1018/FreeSeekApp/releases/latest)下载 `freeseek-v…-windows-x64-setup.exe`。安装后从开始菜单打开。 |
-| **网页** | 直接[打开 FreeSeek](https://wikg1018.github.io/FreeSeekApp/)。浏览器版的接口需要允许跨域请求。 |
-| **iPhone / iPad** | 用 Safari 打开同一站点，可[添加到主屏幕](docs/guides/iphone-web-app.md)。 |
+- **续写同一个故事。** 从 DeepSeek 或 FreeSeek 导入 ZIP，搜一句对白就能回到原文。想试另一个结局，可以开分支，原稿还在。
+- **让角色开口说话。** 给旁白和不同人物选音色，设好昵称和别名，边写边听。还可以保存常用人设，按需开启自动记忆。
+- **换台设备接着聊。** 在安卓和 Windows 之间用自己的 WebDAV 网盘同步，也可以同一网络直接互传。两种方式默认关闭。
+- **查资料、做文件。** 联网搜索网页和图片，回看来源。让手机 Agent 按计划生成网页、文档或表格，在「成果」里预览后保存。
 
-已有聊天记录时，可以用新版安装包覆盖升级。换设备、重装或清除数据前，可先在「设置 → 数据管理」导出备份。[安装、校验与更新说明](docs/guides/user-guide.md#安装与更新)
-
-## 开始使用
-
-1. **使用 DeepSeek 聊天。** 在「设置 → API 服务」按页首教程创建 API Key，粘贴后点「验证并保存」，选择 Flash 或 V4 Pro。
-2. **接入其他服务。** 在「API 服务」底部打开「高级自定义配置」，填写服务地址、密钥和模型。一个服务连接可以保存多个模型。
-3. **先看旧聊天。** 在首次引导选择「把以前的聊天搬过来」，或到「设置 → 数据管理」导入 DeepSeek 或 FreeSeek 导出的 ZIP。导入和阅读旧聊天无需密钥。
-
-充值和扣费由你选择的模型服务商处理。FreeSeek 显示的是估算费用，作者不收取 API 费用。
-
-[连接模型](docs/guides/user-guide.md#连接模型) · [备份与找回](docs/guides/user-guide.md#备份导入与恢复) · [多设备同步](docs/guides/user-guide.md#多设备同步) · [安卓手机协助](docs/guides/user-guide.md#安卓手机协助)
-
-## 当前功能
-
-| 你可以做什么 | 在哪里使用 |
-| --- | --- |
-| **切模型、调思考** | 可同时保存多组服务连接。打开「对话偏好」中的模型和思考强度选项，就能在输入框上方切换。 |
-| **查网页、搜图片** | 打开「智能搜索」，直接说想找什么。可以上传图片找相似款，也可以裁出一小块再搜。点开结果可看出处、保存、分享或继续提问。[查看例子](docs/guides/user-guide.md#用文字或图片找图) |
-| **搜索和整理聊天** | 侧边栏搜索标题与正文，展开会话内的多条命中，逐条定位。对话可置顶、按时间或类型排序、修改提问和切换回答版本。 |
-| **选字与分享对话** | 长按消息选中文字，拖动手柄跨段选择，滚动时保留选区。也可勾选几条消息，分享文字或生成长图。 |
-| **阅读长对话** | 点输入框上方的圆环查看还能聊多少。可以手动或自动把较早的聊天整理成摘要，完整记录留在本机。 |
-| **处理附件与成果** | 点输入框的「＋」选文件或图片。支持的内容取决于模型。图片可缩放，支持的 PDF、Word、Excel、PowerPoint 和 3D 成果可在应用内预览。 |
-| **朗读和角色配音** | 麦克风可以将语音转成文字。普通朗读可选 DeepSeek 或 Google Gemini。角色配音可用小米 MiMo 或 Gemini，为旁白和人物分别选音色。 |
-| **设置人设和记忆** | 为当前聊天或新对话选人设。记忆默认关闭。开启后可以从聊天中挑一句保存，查看、纠正或删除记住的偏好。 |
-| **用 Agent 完成任务** | 在安卓和手机浏览器里，可以先看计划再执行，按轮次预览和保存成果。安卓还支持按需安装 Python 和 Node.js 环境，以及单独授权的跨应用协助。 |
-| **在不同设备上接着聊** | 安卓和 Windows 支持网盘自动同步和局域网配对。网页版可手动同步到允许跨域访问的 WebDAV 网盘。同步默认关闭。 |
-| **看用量和使用时长** | 查看每条回复的耗时、用量和费用估算，也可按会话和模型汇总。支持给自定义模型设置高峰和空闲价格。 |
-| **换主题、字体和图标** | 在「外观与语言」选经典蓝、晨雾陶土、暮色暖陶或萤夜苔绿。默认使用系统字体和双鲸图标，也可选 MiSans 或经典图标。 |
-| **迁移历史和反馈问题** | 数据管理支持备份和合并导入，对重复会话逐条选择版本。「关于 FreeSeek」可保存或分享诊断包。 |
-
-Android 用户也可以在「关于 FreeSeek」点「分享安装包」，通过系统分享发送已安装的完整 APK。
+也可以接入兼容 OpenAI 接口的模型服务，按需切换模型和思考强度。[查看各端支持的功能](docs/README.md)
 
 ## 使用截图
 
-以下是用主分支源码在安卓模拟器和 Windows 桌面端截取的界面。对话和搜索结果使用演示数据。点图可看原图。
+<a href="docs/screenshots/current/android-history-search.png"><img src="docs/screenshots/current/android-history-search.png" width="30%" alt="搜索旧对话并定位到原文"></a>
+<a href="docs/screenshots/current/android-role-voices.png"><img src="docs/screenshots/current/android-role-voices.png" width="30%" alt="为小说人物设置独立音色"></a>
+<a href="docs/screenshots/current/android-agent-results.png"><img src="docs/screenshots/current/android-agent-results.png" width="30%" alt="预览手机 Agent 为读书会生成的文件"></a>
 
-| 河边散步计划 | 智能搜索找图 | 图片来源与裁剪 |
-| :---: | :---: | :---: |
-| <a href="docs/screenshots/current/android-chat.png"><img src="docs/screenshots/current/android-chat.png" alt="河边散步计划" width="240" /></a> | <a href="docs/screenshots/current/android-image-search.png"><img src="docs/screenshots/current/android-image-search.png" alt="智能搜索找图" width="240" /></a> | <a href="docs/screenshots/current/android-image-viewer.png"><img src="docs/screenshots/current/android-image-viewer.png" alt="图片来源与裁剪" width="240" /></a> |
+[Windows 聊天](docs/screenshots/current/windows-chat.png) · [找图](docs/screenshots/current/android-image-search.png) · [主题](docs/screenshots/current/android-appearance.png) · [更多演示](https://wikg1018.github.io/FreeSeekApp/about/#demo)
 
-| 搜索聊天正文 | 勾选消息分享 | 角色配音 |
-| :---: | :---: | :---: |
-| <a href="docs/screenshots/current/android-history-search.png"><img src="docs/screenshots/current/android-history-search.png" alt="搜索聊天正文" width="240" /></a> | <a href="docs/screenshots/current/android-share-conversation.png"><img src="docs/screenshots/current/android-share-conversation.png" alt="勾选消息分享" width="240" /></a> | <a href="docs/screenshots/current/android-role-voices.png"><img src="docs/screenshots/current/android-role-voices.png" alt="角色配音" width="240" /></a> |
+## 图文教程
 
-| 管理记忆 | Agent 生成文件 | 多设备同步 |
-| :---: | :---: | :---: |
-| <a href="docs/screenshots/current/android-memory.png"><img src="docs/screenshots/current/android-memory.png" alt="管理记忆" width="240" /></a> | <a href="docs/screenshots/current/android-agent-results.png"><img src="docs/screenshots/current/android-agent-results.png" alt="Agent 生成文件" width="240" /></a> | <a href="docs/screenshots/current/android-sync.png"><img src="docs/screenshots/current/android-sync.png" alt="多设备同步" width="240" /></a> |
+1. [DeepSeek 提示使用限额怎么办？如何导入旧聊天继续聊](https://wikg1018.github.io/FreeSeekApp/guides/import-deepseek/)
+2. [DeepSeek 小说如何自动配音？用小米 MiMo TTS 朗读角色对白](https://wikg1018.github.io/FreeSeekApp/guides/mimo-tts/)
+3. [Android 和 Windows 如何同步 AI 聊天记录](https://wikg1018.github.io/FreeSeekApp/guides/sync-android-windows/)
+4. [如何用 DeepSeek API Key 配置第三方 AI 客户端](https://wikg1018.github.io/FreeSeekApp/guides/deepseek-api-key/)
+5. [如何用 FreeSeek 手机 Agent 完成任务](https://wikg1018.github.io/FreeSeekApp/guides/mobile-agent/)
 
-[API 服务](docs/screenshots/current/android-api-service.png) · [主题风格](docs/screenshots/current/android-appearance.png) · [导入重复对话](docs/screenshots/current/android-backup-duplicates.png) · [插图来源](docs/README.md#截图素材)
+## 获取与安装
 
-### Windows 对话与侧边栏
+[最新安装包与校验文件](https://github.com/WikG1018/FreeSeekApp/releases/latest) · [安装、校验与更新说明](docs/guides/user-guide.md#安装与更新)
 
-<a href="docs/screenshots/current/windows-chat.png"><img src="docs/screenshots/current/windows-chat.png" alt="Windows 对话与侧边栏" width="880" /></a>
+安卓 7.0 及以上可安装 APK。Windows x64 安装包未做数字签名，系统可能显示「未知发布者」。网页版需要模型服务允许浏览器访问。iPhone 和 iPad 可用 Safari [添加到主屏幕](docs/guides/iphone-web-app.md)。
+
+已有用户可覆盖升级。换设备、卸载或清除数据前，请先在「设置 → 数据管理」[导出聊天备份](docs/guides/user-guide.md#备份导入与恢复)。
 
 ## 文档与反馈
 
@@ -81,3 +51,6 @@ Android 用户也可以在「关于 FreeSeek」点「分享安装包」，通过
 ## 开源许可
 
 FreeSeek 是基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo) 开发的独立客户端，使用 [MIT 许可](LICENSE)。第三方组件与 MiSans 字体分别见[第三方声明](THIRD_PARTY_NOTICES.md)和[字体许可](docs/fonts/MiSans-License.pdf)。
+
+[android-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk
+[windows-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe

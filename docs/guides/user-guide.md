@@ -2,6 +2,8 @@
 
 [回到项目首页](../../README.md) · [English](user-guide.en.md)
 
+想先跟着做一遍？从[导入旧聊天](https://wikg1018.github.io/FreeSeekApp/guides/import-deepseek/)、[让小说开口说话](https://wikg1018.github.io/FreeSeekApp/guides/mimo-tts/)或[全部图文教程](https://wikg1018.github.io/FreeSeekApp/about/#guides)开始。
+
 本指南对应主分支。Android 和 Windows 用户可对照[最新安装包说明](https://github.com/WikG1018/FreeSeekApp/releases/latest)，确认自己的版本是否支持文中的功能。
 
 - [安装与更新](#安装与更新)
