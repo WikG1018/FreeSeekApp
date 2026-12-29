@@ -5,7 +5,9 @@ import static org.junit.Assume.assumeTrue;
 
 import android.app.Notification;
 import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Resources;
 import android.os.Build;
 import android.os.SystemClock;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -16,6 +18,17 @@ import org.junit.Test;
 
 /** Opt-in, synthetic two-app test. The test itself never grants OS permissions. */
 public class PhoneJourneyTest {
+    // Capture the same language as PhoneAssistService.start on the main thread. The WebView
+    // can finish restoring the app language later and refresh the notification title.
+    private static String phoneText(Context app, Resources started, Notification notice) {
+        String title = String.valueOf(notice.extras.getCharSequence(Notification.EXTRA_TITLE));
+        if (!title.equals(started.getString(R.string.fs_phone_title))
+                && !title.equals(AppLanguage.forWork(app, true).getString(R.string.fs_phone_title))) {
+            return null;
+        }
+        return String.valueOf(notice.extras.getCharSequence(Notification.EXTRA_TEXT));
+    }
+
     @Test public void replanFromObservedContent() throws Exception {
         assumeTrue("synthetic".equals(InstrumentationRegistry.getArguments().getString("phoneJourney")));
         var inst = InstrumentationRegistry.getInstrumentation();
@@ -131,8 +144,10 @@ public class PhoneJourneyTest {
                 var output = new AtomicReference<org.json.JSONArray>();
                 var ranks = new AtomicInteger();
                 String job = "compare-" + mode;
+                var language = new AtomicReference<Resources>();
                 try {
                     inst.runOnMainSync(() -> {
+                        language.set(AppLanguage.forWork(context, true));
                         BackgroundReplyService.retain(context, job, job, true, true);
                         assertTrue(service.get().start(job, job, owner, flow, true, null,
                             !rank ? null : event -> {
@@ -154,7 +169,9 @@ public class PhoneJourneyTest {
                     var notices = context.getSystemService(NotificationManager.class);
                     while (completed.get() == null && SystemClock.elapsedRealtime() < deadline) {
                         if (mode.equals("readStop")) for (var n : notices.getActiveNotifications()) {
-                            if (String.valueOf(n.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT)).contains("已读取 1/")) {
+                            var ui = language.get();
+                            String status = phoneText(context, ui, n.getNotification());
+                            if (status != null && status.contains(ui.getString(R.string.fs_read_return, "1/" + flow.readCount))) {
                                 inst.runOnMainSync(() -> service.get().cancel(job));
                             }
                         }
@@ -227,7 +244,9 @@ public class PhoneJourneyTest {
                 String job = "browse-" + mode;
                 var frames = new AtomicInteger();
                 var started = new java.util.concurrent.atomic.AtomicBoolean();
+                var language = new AtomicReference<Resources>();
                 inst.runOnMainSync(() -> {
+                    language.set(AppLanguage.forWork(context, true));
                     BackgroundReplyService.retain(context, job, job, true, true);
                     started.set(service.get().start(job, job, owner, flow, true,
                         protectedScreen || large ? frame -> frames.incrementAndGet() : null, completed::set));
@@ -249,9 +268,12 @@ public class PhoneJourneyTest {
                     }
                     while (completed.get() == null && SystemClock.elapsedRealtime() < end) {
                         for (var n : notices.getActiveNotifications()) {
-                            String status = String.valueOf(n.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT));
-                            returned |= status.contains("返回列表");
-                            if (status.contains("已暂停") && !status.contains("你可以操作")) {
+                            var ui = language.get();
+                            String status = phoneText(context, ui, n.getNotification());
+                            if (status == null) continue;
+                            returned |= status.contains(ui.getString(R.string.fs_wrong_return));
+                            if (status.contains(ui.getString(R.string.fs_paused))
+                                    && !status.contains(ui.getString(R.string.fs_paused_manual))) {
                                 paused = true;
                                 if (protectedScreen) inst.runOnMainSync(() -> service.get().cancel(job));
                             }
@@ -307,7 +329,9 @@ public class PhoneJourneyTest {
                 var frames = new AtomicInteger();
                 var paused = new AtomicInteger();
                 var opened = new AtomicInteger();
+                var language = new AtomicReference<Resources>();
                 inst.runOnMainSync(() -> {
+                    language.set(AppLanguage.forWork(context, true));
                     if (!BackgroundReplyService.retain(context, lease, lease, true, true)) failure.set("retain");
                     if (!service.get().start(lease, lease, owner, flow, true, frame -> {
                         if (frame.optString("stage").equals("cancel")) return;
@@ -335,20 +359,26 @@ public class PhoneJourneyTest {
                     while (completed.get() == null && SystemClock.elapsedRealtime() < end) {
                         for (var entry : notices.getActiveNotifications()) {
                             Notification notice = entry.getNotification();
-                            if (!String.valueOf(notice.extras.getCharSequence(Notification.EXTRA_TITLE)).contains("操作手机")) continue;
+                            var ui = language.get();
+                            String status = phoneText(context, ui, notice);
+                            if (status == null) continue;
                             opened.incrementAndGet();
-                            String status = String.valueOf(notice.extras.getCharSequence(Notification.EXTRA_TEXT));
-                            if (status.contains("已暂停") && paused.getAndIncrement() == 0) {
+                            if (status.contains(ui.getString(R.string.fs_paused)) && paused.getAndIncrement() == 0) {
                                 assertEquals(0, frames.get());
-                                assertTrue(notice.actions.length == 1);
+                                assertNotNull(notice.actions);
+                                assertEquals(1, notice.actions.length);
+                                assertNotNull(notice.actions[0].actionIntent);
                                 if (systemDialog) {
-                                    assertTrue(status.contains("系统弹窗"));
+                                    assertTrue(status, status.contains(ui.getString(R.string.fs_permission)));
                                     // The external emulator driver dismisses the fixture's prompt.
                                     // Never allow the app or its assistance service to do that.
                                     var checkpoint = new android.os.Bundle();
                                     checkpoint.putString("fixtureStep", "waiting-for-user-dismissal");
                                     inst.sendStatus(2, checkpoint);
-                                } else assertTrue(status.contains("验证"));
+                                } else {
+                                    assertTrue(status, status.contains(ui.getString(R.string.fs_verify))
+                                        || status.contains(ui.getString(R.string.fs_login)));
+                                }
                                 if (mode.equals("resume")) {
                                     advanced.incrementAndGet();
                                     context.startActivity(new Intent(inst.getContext(), PhoneFixtureActivity.class)
