@@ -4,16 +4,35 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zh } from './zh.mjs'
 import { en } from './en.mjs'
+import { editions, populate } from './editions.mjs'
+import { renderExamples } from './examples.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const base = 'https://wikg1018.github.io/FreeSeekApp/'
 const repo = 'https://github.com/WikG1018/FreeSeekApp'
 const release = repo + '/releases/latest'
-const langs = [zh, en]
-const route = (l, slug) =>
-  (l === en ? 'en/' : '') + (slug ? 'guides/' + slug + '/' : l === en ? '' : 'about/')
-const locale = (l) => (l === en ? 'en_US' : 'zh_CN')
-const other = (l) => (l === zh ? en : zh)
+const names = { 'zh-CN': '简体中文', en: 'English' }
+const languageName = (edition) => edition.name ?? names[edition.lang]
+const languageCode = (edition) =>
+  ({ 'zh-CN': '简中', 'zh-TW': '繁中', 'pt-BR': 'PT', ar: 'عربي' })[edition.lang] ??
+  edition.lang.toUpperCase()
+const langs = [zh, en, ...editions]
+const route = (edition, slug) =>
+  (edition === zh ? '' : edition.lang.toLowerCase() + '/') +
+  (slug ? 'guides/' + slug + '/' : edition === zh ? 'about/' : '')
+const locale = (l) =>
+  ({
+    en: 'en_US',
+    ja: 'ja_JP',
+    ko: 'ko_KR',
+    es: 'es_ES',
+    ru: 'ru_RU',
+    fr: 'fr_FR',
+    de: 'de_DE',
+    id: 'id_ID',
+    vi: 'vi_VN',
+    ar: 'ar_AR',
+  })[l.lang] ?? l.lang.replace('-', '_')
 const esc = (s) =>
   s
     .replaceAll('&', '&amp;')
@@ -40,6 +59,11 @@ const paths = {
 }
 const icon = (name) =>
   `<svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8">${paths[name]}</svg>`
+const languageMenu = (page, prefix, slug) => {
+  const label = page.languageLabel ?? (page === zh ? '切换语言' : 'Language')
+  return `<details class="languages"><summary aria-label="${esc(label)}" title="${esc(label)}">${icon('web')}<bdi>${languageCode(page)}</bdi></summary>
+    <div>${langs.map((l) => link(prefix + route(l, slug), languageName(l), ` hreflang="${l.lang}" lang="${l.lang}" dir="auto"${l.lang === page.lang ? ' aria-current="page"' : ''}`)).join('')}</div></details>`
+}
 const textTitle = (l, g) => (g ? g.title + ' | FreeSeek' : l.title)
 function meta(l, path, heading, description, g, app = false) {
   const canonical = base + path
@@ -62,7 +86,14 @@ ${
 <meta property="og:type" content="${g ? 'article' : 'website'}">
 <meta property="og:site_name" content="FreeSeek">
 <meta property="og:locale" content="${locale(l)}">
-${app ? '' : `<meta property="og:locale:alternate" content="${locale(other(l))}">`}
+${
+  app
+    ? ''
+    : langs
+        .filter((t) => t.lang !== l.lang)
+        .map((t) => `<meta property="og:locale:alternate" content="${locale(t)}">`)
+        .join('\n')
+}
 <meta property="og:title" content="${esc(heading)}">
 <meta property="og:description" content="${esc(description)}">
 <meta property="og:url" content="${canonical}">
@@ -116,22 +147,26 @@ async function build() {
   ]) {
     await copyFile(file(source), file('dist/' + assets + dest))
   }
-  for (const l of langs) {
+  const labels = await renderExamples(root, file('dist/' + assets), editions)
+  for (const l of [zh, en, ...editions.map((item) => populate(item, labels[item.lang]))]) {
     const lang = l.lang
     const entry = route(l)
-    const folder = 'docs/screenshots/current/' + (l === en ? 'en-US/' : '')
-    await copyFile(
-      file('docs/site/cover-' + lang + '.png'),
-      file('dist/' + assets + 'cover-' + lang + '.png')
-    )
-    const shots = new Set([...l.scenes.map((s) => s[3]), ...l.stories.map((s) => s.shot)])
-    for (const shot of shots) {
+    if (l === zh || l === en) {
+      const folder = 'docs/screenshots/current/' + (l === en ? 'en-US/' : '')
       await copyFile(
-        file(folder + shot + '.png'),
-        file('dist/' + assets + lang + '-' + shot + '.png')
+        file('docs/site/cover-' + lang + '.png'),
+        file('dist/' + assets + 'cover-' + lang + '.png')
       )
+      const shots = new Set([...l.scenes.map((s) => s[3]), ...l.stories.map((s) => s.shot)])
+      for (const shot of shots) {
+        await copyFile(
+          file(folder + shot + '.png'),
+          file('dist/' + assets + lang + '-' + shot + '.png')
+        )
+      }
     }
-    const guide = repo + '/blob/master/docs/guides/user-guide' + (l === en ? '.en' : '') + '.md'
+    const guide =
+      repo + '/blob/master/docs/guides/user-guide' + (l === zh ? '' : '.' + lang) + '.md'
     for (const g of [undefined, ...l.stories]) {
       const path = route(l, g?.slug),
         prefix = '../'.repeat(path.split('/').length - 1)
@@ -139,13 +174,13 @@ async function build() {
       const home = prefix + entry,
         picture = (name) => prefix + assets + name
       const img = (shot, alt, lazy = false) =>
-        `<a class="shot" href="${picture(lang + '-' + shot + '.png')}"><img ${lazy ? 'loading="lazy" ' : ''}width="1080" height="2340" src="${picture(lang + '-' + shot + '.png')}" alt="${esc(alt)}"></a>`
+        `<a class="shot" href="${picture(lang + '-' + shot + '.png')}"><img ${lazy ? 'loading="lazy" ' : ''}width="${l.locale ? 780 : 1080}" height="${l.locale ? 1690 : 2340}" src="${picture(lang + '-' + shot + '.png')}" alt="${esc(alt)}"></a>`
       const downloads = `<div class="buttons">${['android', 'windows', 'web'].map((k) => `<a href="${k === 'web' ? prefix : urls[k]}">${icon(k)}${k === 'web' ? l.open : l[k]}</a>`).join('')}</div>`
       const header = `<a class="skip" href="#main">${l.skip}</a><header><nav aria-label="${l.home}">
-       <a class="brand" href="${home}"><img src="${picture('logo.png')}" width="45" height="45" alt="">FreeSeek</a>
+       <a class="brand" dir="ltr" href="${home}"><img src="${picture('logo.png')}" width="45" height="45" alt="">FreeSeek</a>
        ${link(home + '#demo', l.demo, ' class="demo-link"')}${link(home + '#guides', l.guides)}
-       <a class="github" href="${repo}">GitHub${arrow}</a>
-       ${link(prefix + route(other(l), g?.slug), l.alt, ' hreflang="' + other(l).lang + '" lang="' + other(l).lang + '"')}
+       <a class="github" dir="ltr" href="${repo}">GitHub${arrow}</a>
+       ${languageMenu(l, prefix, g?.slug)}
      </nav></header>`
       const footer = `<footer><div class="footer-links">${link(home, l.home)}${link(guide, l.handbook)}${link(release, l.release)}${link(repo, 'GitHub')}${link(repo + '/blob/master/LICENSE', 'MIT')}</div><p>${l.disclaimer}</p></footer>`
       const find = (id) => l.stories.find((s) => s.slug === id)
@@ -185,13 +220,13 @@ async function build() {
        </div>
        <figure>${img(g.shot, g.alt)}<figcaption>${esc(g.alt)}</figcaption></figure>
        </article>
-       <section class="get"><h2>${l.downloads}</h2>${downloads}<p>${l.install}</p></section>
+       <section class="get"><h2>${l.downloads}</h2>${downloads}<p>${esc(l.install)} <span data-platform-languages>${esc(l.availability)}</span></p></section>
        <aside>${l.next} <a href="${url(g.next)}">${esc(find(g.next).title)}${arrow}</a></aside>
        </main>`
         : `<main id="main">
        <section class="hero">
          <div><h1>${l.headline[0]}<br><span>${l.headline[1]}</span></h1>
-         <p class="lead">${l.intro}</p>${downloads}<p class="price">${l.price}</p></div>
+         <p class="lead">${l.intro}</p>${downloads}<p class="price">${l.price} <span data-platform-languages>${esc(l.availability)}</span></p></div>
          <img class="art" src="${picture('whales.webp')}" width="1024" height="1536" fetchpriority="high" alt="">
        </section>
        <section id="demo" class="demo"><h2>${l.demoTitle}</h2>
@@ -213,7 +248,7 @@ async function build() {
       await save(
         'dist/' + path + 'index.html',
         `<!doctype html>
-<html lang="${lang}"><head>
+<html lang="${lang}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 ${meta(l, path, heading, g?.description ?? l.description, g)}

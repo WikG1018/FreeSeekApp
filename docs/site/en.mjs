@@ -53,6 +53,8 @@ export const en = {
   zoom: 'Open the example at full size.',
   guideHeading: 'What would you like to do?',
   instructions: 'See the steps',
+  availability:
+    'The web app supports 13 languages. The Android and Windows v3.5.6 installers include Simplified Chinese and English.',
   handbook: 'Full user guide',
   downloads: 'Get FreeSeek',
   next: 'Read next',

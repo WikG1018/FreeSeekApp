@@ -1,12 +1,13 @@
 # FreeSeek user guide
 
-[Project home](../../README.en.md) · [简体中文](user-guide.md)
+[Project home](../../README.en.md) · [简体中文](user-guide.md) · [All languages](../README.md#languages)
 
 For a walkthrough with screenshots, start with [importing chats](https://wikg1018.github.io/FreeSeekApp/en/guides/import-deepseek/), [giving a story voices](https://wikg1018.github.io/FreeSeekApp/en/guides/mimo-tts/), or [all five guides](https://wikg1018.github.io/FreeSeekApp/en/#guides).
 
 This guide describes the main branch. Check the [latest release notes](https://github.com/WikG1018/FreeSeekApp/releases/latest) for the features available in the Android and Windows installers.
 
 - [Install and update](#install-and-update)
+- [Change the app language](#change-the-app-language)
 - [Connect a model](#connect-a-model)
 - [Chats, search, and context](#chats-search-and-context)
 - [Find images by text or photo](#find-images-by-text-or-photo)
@@ -38,9 +39,21 @@ Installed apps can prepare downloads when an update is available. Open the versi
 
 When the web update is ready, finish any reply in progress and send or remove draft attachments before choosing **Reload to update**. Text drafts are kept. In browsers that support offline access, you can reopen the fully loaded app offline and read local chats.
 
+## Change the app language
+
+Open **Settings → Appearance & language → App language**. FreeSeek follows the system by default and keeps a previously selected Chinese or English interface. Select **Use system language** to switch back to automatic selection.
+
+Choose 简体中文, 繁體中文, English, 日本語, 한국어, Español, Русский, Português (Brasil), Français, Deutsch, Bahasa Indonesia, Tiếng Việt, or العربية. Search the list by a language’s native, English, or Chinese name. In Arabic, swipe left to open the sidebar on the right.
+
+- On the web, connect to the internet the first time you select an additional language. If a language file fails to load, you can still read saved chats. Try again when connected.
+- Changing the interface leaves existing messages, custom persona instructions and model choices intact. Ask for a specific response language in your message. Try a short voice sample first. Speech providers differ in language support.
+- The choice is local to this device. The web app supports 13 languages. The v3.5.6 installers for Android and Windows still offer Simplified Chinese and English.
+
 ## Connect a model
 
 ### Official DeepSeek
+
+[Walkthrough · Create and verify a DeepSeek API key](https://wikg1018.github.io/FreeSeekApp/en/guides/deepseek-api-key/)
 
 1. Open **Settings → API service** and follow the setup guide to create an API key at the [DeepSeek platform](https://platform.deepseek.com/).
 2. Paste the key, then verify and save it.
@@ -87,6 +100,8 @@ If an image expires, you can still try the source page. Repeating the search req
 
 ### When a conversation gets long
 
+On the web, you can keep a chosen number of recent exchanges in full or select a range to summarize just this once. To leave the last ten exchanges intact, enter 10 and review the count before starting. The v3.5.6 Android and Windows apps select the range automatically.
+
 The ring above the composer estimates how much of the model window the current request may use, including historical context and space reserved for the reply. DeepSeek lists a 1M-token window for Flash and V4 Pro. A custom model uses its configured or known limit. Conversation usage totals sum requests over time. [DeepSeek context limits](https://api-docs.deepseek.com/quick_start/pricing/)
 
 Choose **Summarize and compress context** in the chat menu or enable **Automatically compress context** in Chat preferences. Expand the summary in the chat to follow progress. The selected model summarizes older messages and may charge for this. Recent messages, your current question, and its attachments stay available. The full history stays on your device.
@@ -111,9 +126,11 @@ Open the character button at the top of a chat to audition voices and edit roles
 
 ## Personas, memory, and Agent
 
+[Walkthrough · Prepare event materials with Agent on your phone](https://wikg1018.github.io/FreeSeekApp/en/guides/mobile-agent/)
+
 Create or import personas under **Settings → Personas & prompts** and apply them to a chat or set a default.
 
-Automatic memory starts off. Turn it on under **Memory & Agents** (or **Memory** on Windows) to save long-term preferences. Relevant memories can be sent to the active model. Review or undo entries and view their source under **Recent memory**. To pause memory for a chat, open the chat assistant from the conversation title.
+Automatic memory starts off. Turn it on under **Memory & Agents** on mobile or **Memory (experimental)** on a computer to save long-term preferences. Relevant memories can be sent to the active model. New custom connections need separate permission in **Memory details**. Review or undo entries and view their source under **Recent memory**. To pause memory for a chat, open the chat assistant from the conversation title.
 
 For example, “From now on, use tables for my weekly reports” saves a preference on your device. When you express a similar preference across several messages in the same chat, FreeSeek can ask the model to organize it. **Automatic memory usage** counts those model requests. You can also see preferences saved directly in **Manage memory**.
 
@@ -184,6 +201,8 @@ Supported ZIP64 archives can contain large backups. Individual decoded sessions 
 
 ## Device sync
 
+[Walkthrough · Continue a chat between Android and Windows](https://wikg1018.github.io/FreeSeekApp/en/guides/sync-android-windows/)
+
 Open **Settings → Data management → Device sync**. Both methods start off. Before the first sync, consider exporting a ZIP on each device.
 
 Sync includes chats, branches, saved attachments and outputs, character voices, and voice samples. API keys, project folders, and general settings stay local. If both devices edited a chat, both versions are kept. Deleting a chat on one device leaves the other copy in place.
@@ -231,6 +250,7 @@ Export a ZIP before clearing app or site storage, reinstalling, changing browser
 | --- | --- |
 | Requests fail after entering a key | Confirm the provider balance, supported model ID, and matching endpoint for the key. Test a custom model from its configuration. For web use, check the provider's cross-origin policy. |
 | No response for a long time | If the model service is unresponsive, try again later. If the device is offline, reconnect first. Check for a partial reply before retrying, as a new request may incur a charge. |
+| An iPhone shows “Upload failed” and 2/2 | 2/2 identifies the second reply. If you also see a warning about unsaved chats, choose **Back up unsaved chats** and save the ZIP before leaving the page. Keep Safari website data. Reattach the photo with **+** if the original is unreadable, or check the provider’s file allowance and permissions. |
 | A photo or document will not send | Check the selected model's supported inputs. Reattach the original if an imported record has only its name or metadata. Consider sending a section of a large document. |
 | A long chat exceeds its context | Open the context ring details. Try compressing older turns or continuing with recent messages. Split an oversized attachment if needed. |
 | The sidebar appears empty | Keep app data intact and export what you can read. On Android, follow [recovery steps](#android-upgrades-and-recovery). On the web, check the original browser, profile, and site address. |

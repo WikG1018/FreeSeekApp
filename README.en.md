@@ -1,6 +1,6 @@
 # FreeSeek – Open-source DeepSeek & AI Chat Client
 
-[简体中文](README.md) · [About FreeSeek](https://wikg1018.github.io/FreeSeekApp/en/) · [Step-by-step guides](https://wikg1018.github.io/FreeSeekApp/en/#guides)
+[简体中文](README.md) · [All languages](docs/README.md#languages) · [About FreeSeek](https://wikg1018.github.io/FreeSeekApp/en/) · [Step-by-step guides](https://wikg1018.github.io/FreeSeekApp/en/#guides)
 
 Bring your old DeepSeek conversations with you and continue chatting with your own API key. FreeSeek supports Android, Windows, and the web, with multi-character voice acting, local chat history, memory, and AI agents on mobile. Your model provider handles API billing directly.
 
@@ -15,7 +15,7 @@ FreeSeek is free and open source. Import and read old chats without a key. [Xiao
 - **Switch devices mid-conversation.** Sync Android and Windows through your own WebDAV drive or directly over a local network. Both options are off by default.
 - **Turn research into something you can share.** Search the web for images and sources. Ask Agent on your phone to prepare a page, document, or spreadsheet, then review and save the files.
 
-You can also connect an OpenAI-compatible provider, switch models, and adjust reasoning effort. [Check platform support](docs/guides/user-guide.en.md)
+You can also connect an OpenAI-compatible provider, switch models, and adjust reasoning effort. The web app supports [13 languages](docs/guides/user-guide.en.md#change-the-app-language). It can follow your system language or use your choice. The v3.5.6 Android and Windows installers still offer Simplified Chinese and English. [Check platform support](docs/guides/user-guide.en.md)
 
 ## Screenshots
 
@@ -43,8 +43,10 @@ Install updates over your existing copy. Before switching devices, uninstalling,
 
 ## Documentation and feedback
 
+[繁體中文](docs/locales/zh-TW/README.md) · [日本語](docs/locales/ja/README.md) · [한국어](docs/locales/ko/README.md) · [Español](docs/locales/es/README.md) · [Русский](docs/locales/ru/README.md) · [Português (Brasil)](docs/locales/pt-BR/README.md) · [Français](docs/locales/fr/README.md) · [Deutsch](docs/locales/de/README.md) · [Bahasa Indonesia](docs/locales/id/README.md) · [Tiếng Việt](docs/locales/vi/README.md) · [العربية](docs/locales/ar/README.md)
+
 - The [user guide](docs/guides/user-guide.en.md) covers setup, chat, speech, backups, sync, and troubleshooting. See [where your data goes](docs/guides/user-guide.en.md#where-your-data-goes) before enabling search, speech, or phone assistance.
-- [Documentation index](docs/README.md) links to guides in both languages. [Build and development](docs/guides/development.md) covers build commands, tests, and upgrade checks in Chinese.
+- [Documentation index](docs/README.md) lists guides in all 13 languages. [Build and development](docs/guides/development.md) covers build commands, tests, and upgrade checks in Chinese.
 - [Changelog](CHANGELOG.en.md) records release changes. You can also read the current release notes under About FreeSeek.
 - [Report an issue](https://github.com/WikG1018/FreeSeekApp/issues/new) with your platform, version, and reproduction steps. Review any diagnostic bundle before sharing it.
 

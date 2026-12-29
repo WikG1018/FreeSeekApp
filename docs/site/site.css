@@ -94,7 +94,7 @@ fieldset input {
   inline-size: auto;
   block-size: auto;
   top: 16px;
-  left: 12px;
+  inset-inline-start: 12px;
   padding: 12px 22px;
   background: var(--paper);
   z-index: 5;
@@ -155,7 +155,8 @@ nav a,
 .github {
   gap: 4px;
 }
-.github .arrow {
+.github .arrow path {
+  transform-origin: center;
   transform: rotate(-45deg);
 }
 .hero {
@@ -297,7 +298,7 @@ input:checked + label + .scene {
 }
 .scene figure {
   position: absolute;
-  right: 6%;
+  inset-inline-end: 6%;
   width: 31%;
   top: 42px;
   text-align: center;
@@ -412,13 +413,13 @@ footer p {
 .steps li {
   counter-increment: step;
   position: relative;
-  padding-left: 42px;
+  padding-inline-start: 42px;
   margin-bottom: 34px;
 }
 .steps li::before {
   content: counter(step);
   position: absolute;
-  left: 0;
+  inset-inline-start: 0;
   top: 1px;
   width: 28px;
   line-height: 28px;
@@ -544,7 +545,7 @@ aside a {
     padding-inline: 4%;
   }
   .scene figure {
-    right: 4%;
+    inset-inline-end: 4%;
   }
   .demo h2 {
     margin-top: 62px;
@@ -707,7 +708,7 @@ aside a {
     margin-bottom: 26px;
   }
   .steps li {
-    padding-left: 35px;
+    padding-inline-start: 35px;
     margin-bottom: 23px;
   }
   .guide figure {
@@ -759,5 +760,148 @@ aside a {
   }
   .scene h3 {
     font-size: 1.12rem;
+  }
+}
+/* Native disclosure stays usable without JavaScript and retains the current article. */
+.languages {
+  position: relative;
+  z-index: 4;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.languages summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 52px;
+  min-height: 44px;
+  color: var(--copy);
+  list-style: none;
+  border-radius: 10px;
+}
+.languages summary::-webkit-details-marker {
+  display: none;
+}
+.languages summary svg {
+  width: 17px;
+  height: 17px;
+}
+.languages[open] summary::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+}
+.languages[open] summary,
+.languages summary:hover {
+  background: var(--tint);
+  color: var(--blue);
+}
+.languages > div {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: min(352px, calc(100vw - 36px));
+  max-height: min(70vh, 400px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  box-shadow: 0 12px 38px rgb(20 38 68 / 12%);
+}
+.languages a {
+  display: flex;
+  align-items: center;
+  font-size: .91rem;
+  line-height: 1.35;
+  padding: 8px 11px;
+  min-height: 44px;
+  border-radius: 10px;
+}
+.languages a:hover,
+.languages a[aria-current] {
+  color: var(--blue);
+  background: var(--tint);
+}
+.languages a[aria-current] {
+  font-weight: 650;
+}
+.languages :focus-visible {
+  outline-offset: -3px;
+}
+/* The wordmark keeps its Latin letter order inside an RTL navigation row. */
+[dir='rtl'] .brand[dir='ltr'] {
+  margin-inline: auto 0;
+}
+[dir='rtl'] .arrow {
+  scale: -1 1;
+}
+[dir='rtl'] .github .arrow {
+  scale: none;
+}
+:lang(ar) :is(h1,h2,h3,.lead,fieldset) {
+  letter-spacing: normal;
+  line-height: 1.55;
+}
+:lang(ko) :is(h1,h2,h3,.lead,fieldset) {
+  word-break: keep-all;
+}
+.hero h1,
+.guide h1,
+.demo h2,
+.demo label,
+.scene h3,
+.buttons a,
+.guides a {
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+@media (min-width: 761px) {
+  .demo fieldset {
+    max-inline-size: 56%;
+  }
+  .demo .scene > div {
+    max-width: none;
+  }
+}
+@media (max-width: 860px) {
+  nav {
+    gap: 14px;
+  }
+}
+@media (max-width: 760px) {
+  .hero h1:lang(ja),
+  .hero h1:lang(zh-TW) {
+    font-size: clamp(1.65rem, 8.5vw, 3.2rem);
+  }
+}
+@media (max-width: 420px) {
+  nav {
+    gap: 10px;
+  }
+  .languages summary {
+    min-width: 44px;
+    font-size: .84rem;
+  }
+  .languages summary svg {
+    width: 15px;
+    height: 15px;
+  }
+  .brand {
+    font-size: 1.1rem;
+  }
+  .brand img {
+    width: 31px;
+    height: 31px;
+  }
+  nav > a:not(.brand) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
   }
 }

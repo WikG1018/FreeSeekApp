@@ -52,6 +52,7 @@ export const zh = {
   zoom: '演示数据，点图查看原图',
   guideHeading: '你想先做哪件事？',
   instructions: '查看操作步骤',
+  availability: '网页版支持 13 种界面语言。Android 和 Windows 的 v3.5.6 安装包提供简体中文和英文。',
   handbook: '完整使用指南',
   downloads: '下载和使用 FreeSeek',
   next: '接着看',

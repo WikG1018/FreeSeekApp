@@ -27,18 +27,33 @@ pnpm dev
 
 ### 公开站点的产品介绍与教程
 
-普通构建保持独立。要复现公开站点，在已安装依赖和 Playwright Chromium 的环境中执行以下命令。
+普通构建保持独立。复现公开站点需要 Playwright Chromium 和可显示中日韩、东南亚及阿拉伯文字的系统字体。Linux 构建机可按 Pages 工作流安装 Noto Core 与 Noto CJK。
 
 ```sh
+node docs/site/repository.mjs
 node docs/site/build.mjs --entry
 FREESEEK_PAGES=1 pnpm build
 node docs/site/build.mjs
 node scripts/test/product-pages.mjs
 ```
 
-这个环境变量只用于此处的网页构建。先生成带有搜索摘要和分享信息的入口模板，再由原构建流程生成网页版及离线资源清单，最后输出独立的中英文 HTML 和 `sitemap.xml`。产品页不需要加载聊天应用。
+这个环境变量只用于此处的网页构建。先生成带有搜索摘要和分享信息的入口模板，再由原构建流程生成网页版及离线资源清单，最后输出 13 种语言的静态产品页、各 5 篇教程和 `sitemap.xml`。产品页不需要加载聊天应用。
 
 [中文](../site/zh.mjs)和[英文](../site/en.mjs)教程使用相同的路径名，截图对应 `docs/screenshots/current/` 和其中的 `en-US/`。发布新版安装包时，在两份 README 末尾同步更新 `android-download` 和 `windows-download`，填写本次公开发行页中实际存在的附件地址。产品页沿用中文 README 的下载地址。
+
+其余语言的[教程源文件](../site/locales)按文章共用路径。构建时，[本地渲染脚本](../site/examples.mjs)通过临时回环地址打开测试界面，读取实际菜单名，使用虚构对话生成对应语言的截图与分享封面。只把静态资源写入 `dist/product/`。保留现有网页的入口、存储地址、站点验证文件与原有教程网址。
+
+### 同步多语言文档
+
+简体中文和英文的 README、使用指南与截图分别维护，其他语言共用[产品介绍和教程](../site/locales)中的例子、操作步骤和补充说明。每份指南的菜单名称来自应用对应的词典。
+
+1. 更新产品介绍、使用说明或下载链接后，运行 `node docs/site/repository.mjs --write`，检查 [11 份本地化 README](../locales) 和[使用指南](.)的差异。只运行 `node docs/site/repository.mjs` 会核对内容，不改文件。
+2. 按上方命令构建并检查网页。每个产品页和每篇教程的底部都应打开同语言的使用指南。检查 [13 种语言的入口](../README.md#languages)、示例图片、手机版和桌面版排版。
+3. 发布新安装包时，核对每种语言的 `availability`、版本说明和下载地址。只有网页更新时，保留现有安装包链接、版本号和商店记录。
+
+### 维护界面语言
+
+[语言清单](../../src/i18n/locales.ts)定义可选语言和地区匹配。简体中文和英文随应用启动加载，其他翻译按需读取。新文案须在各份词典中保留同一组参数。更新语言时一并检查启动提示、Android 通知和授权、Windows 菜单与关闭提醒。使用 `pnpm test` 检查翻译完整性、语言选择、价格输入、从右向左的手势和跨语言指令。用 `node scripts/test/pwa-shell-cases.mjs` 检查离线重开，确保没有缓存对话和授权请求。
 
 ## Android
 
@@ -92,9 +107,10 @@ pnpm lint
 pnpm build
 pnpm test:compat
 pnpm test:smoke
-pnpm exec playwright install chromium
+pnpm exec playwright install chromium webkit
 pnpm test
 node scripts/test/pwa-shell-cases.mjs
+node scripts/test/web-photo-replay.mjs
 node --test scripts/test/sync-transport.test.cjs scripts/test/windows-close.test.cjs scripts/test/native-appearance.test.mjs
 python -B -m unittest discover -s runtime/android
 ```
@@ -106,6 +122,7 @@ python -B -m unittest discover -s runtime/android
 | `pnpm test:smoke` | 基础客户端逻辑 |
 | `pnpm test` | 浏览器回归，包含对话、模型、导入恢复、语音和更新等流程 |
 | `node scripts/test/pwa-shell-cases.mjs` | 使用生产构建验证离线启动、缓存隔离和旧浏览器兼容性 |
+| `node scripts/test/web-photo-replay.mjs` | 本地模拟接口重放发图、重生成、编辑、刷新、补传和权限不足后的重试。WebKit 使用 iPhone 屏幕与输入配置，验证系统相册仍需真机。 |
 | 上面的三项 `node --test` 测试 | 桌面同步传输、关闭保护和原生外观 |
 | `python -B -m unittest discover -s runtime/android` | 本机开发环境的测试结果统计 |
 | `pnpm test:desktop` | Windows 上用临时用户目录和测试服务检查 Electron 请求与重启 |
@@ -114,7 +131,7 @@ python -B -m unittest discover -s runtime/android
 
 1. 用演示数据走完对话、图片搜索、分享、记忆、任务成果和合并导入。检查断网、图片失效、撤销授权、同名附件和重复会话。
 2. 截图使用对应语言的应用和示例对话。简体中文放在 [current](../screenshots/current)，英文放在 [en-US](../screenshots/current/en-US)。公开图片中不要包含真实聊天、账户、密钥或系统通知。
-3. 同步两份 README、使用指南和 [Android 商店资料](../../fastlane/metadata/android)。商店图片与介绍对应可安装的功能。源码预览和网页更新无需新增安装包版本记录。
+3. 同步各语言的 README、使用指南和 [Android 商店资料](../../fastlane/metadata/android)。商店图片与介绍对应可安装的功能。源码预览和网页更新无需新增安装包版本记录。
 
 ### 升级验收
 

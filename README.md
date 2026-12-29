@@ -1,6 +1,6 @@
 # FreeSeek 畅聊：开源 DeepSeek 聊天客户端，旧对话接着聊，小说变成有声剧
 
-[English](README.en.md) · [产品介绍](https://wikg1018.github.io/FreeSeekApp/about/) · [图文教程](https://wikg1018.github.io/FreeSeekApp/about/#guides)
+[English](README.en.md) · [其他语言 · Languages](docs/README.md#languages) · [产品介绍](https://wikg1018.github.io/FreeSeekApp/about/) · [图文教程](https://wikg1018.github.io/FreeSeekApp/about/#guides)
 
 用 DeepSeek 官方 App 写长篇故事，聊到一半却遇到使用限额？把旧聊天导入 FreeSeek，配置自己的 API Key 就能接着写，不用从头交代人物和伏笔。还能用小米 MiMo 或 Gemini 为旁白和人物分别配音。角色、记忆和 Agent 设置可以保留。支持安卓、Windows 和网页，聊天记录默认保存在本机。
 
@@ -15,7 +15,7 @@
 - **换台设备接着聊。** 在安卓和 Windows 之间用自己的 WebDAV 网盘同步，也可以同一网络直接互传。两种方式默认关闭。
 - **查资料、做文件。** 联网搜索网页和图片，回看来源。让手机 Agent 按计划生成网页、文档或表格，在「成果」里预览后保存。
 
-也可以接入兼容 OpenAI 接口的模型服务，按需切换模型和思考强度。[查看各端支持的功能](docs/README.md)
+也可以接入兼容 OpenAI 接口的模型服务，按需切换模型和思考强度。网页版支持 [13 种界面语言](docs/guides/user-guide.md#切换界面语言)，可跟随系统或单独选择。Android 和 Windows 的 v3.5.6 安装包仍提供简体中文和英文。[查看各端支持的功能](docs/README.md)
 
 ## 使用截图
 
@@ -42,6 +42,8 @@
 已有用户可覆盖升级。换设备、卸载或清除数据前，请先在「设置 → 数据管理」[导出聊天备份](docs/guides/user-guide.md#备份导入与恢复)。
 
 ## 文档与反馈
+
+[繁體中文](docs/locales/zh-TW/README.md) · [日本語](docs/locales/ja/README.md) · [한국어](docs/locales/ko/README.md) · [Español](docs/locales/es/README.md) · [Русский](docs/locales/ru/README.md) · [Português (Brasil)](docs/locales/pt-BR/README.md) · [Français](docs/locales/fr/README.md) · [Deutsch](docs/locales/de/README.md) · [Bahasa Indonesia](docs/locales/id/README.md) · [Tiếng Việt](docs/locales/vi/README.md) · [العربية](docs/locales/ar/README.md)
 
 - [使用指南](docs/guides/user-guide.md)涵盖安装、聊天、语音、备份、同步和常见问题。开启联网、语音或手机协助前，可先看[哪些数据会发给其他服务](docs/guides/user-guide.md#数据去向)。
 - [文档目录与各端功能对照](docs/README.md)列出安卓、Windows 和网页版的区别。[开发与构建](docs/guides/development.md)包含各端构建、测试和升级验收步骤。

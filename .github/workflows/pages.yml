@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
       pages: read
@@ -46,19 +46,25 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
+      - name: Install browsers and fonts for localized examples
+        run: |
+          pnpm exec playwright install --with-deps chromium webkit
+          sudo apt-get install -y fonts-noto-core fonts-noto-cjk
+
       - name: Build web app and public product pages
         env:
           FREESEEK_PAGES: '1'
         run: |
+          node docs/site/repository.mjs
           node docs/site/build.mjs --entry
           pnpm build
           node docs/site/build.mjs
 
-      - name: Install test browser
-        run: pnpm exec playwright install --with-deps chromium
-
       - name: Verify public pages and links
         run: node scripts/test/product-pages.mjs
+
+      - name: Replay photo edits and retries on WebKit and Chromium
+        run: node scripts/test/web-photo-replay.mjs
 
       - name: Verify app and offline shell
         run: pnpm test:compat && pnpm test:smoke && pnpm test && node scripts/test/pwa-shell-cases.mjs
