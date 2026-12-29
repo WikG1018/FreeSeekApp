@@ -106,6 +106,9 @@ async function build() {
   }
   const sitemap = [base]
   await mkdir(file('dist/' + assets), { recursive: true })
+  // Keep Google Search Console verification at the Pages project root across deployments.
+  const verification = 'googleb763f869b4e34fc8.html'
+  await copyFile(file('docs/site/' + verification), file('dist/' + verification))
   for (const [source, dest] of [
     ['src/assets/share-whales.webp', 'whales.webp'],
     ['src/assets/logo.png', 'logo.png'],
