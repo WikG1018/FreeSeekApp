@@ -15,7 +15,7 @@ import {
   restoreNativeSettings,
   type NativeBackupSettings,
 } from './history/nativeArchive.js'
-import { beginDiagnosticOperation, diagnosticError, logEvent } from '../diagnostics/log.js'
+import { beginDiagnosticOperation, diagnosticError, logEvent, warnRecoveryFailure } from '../diagnostics/log.js'
 import type { ImportProgress } from './history/readJson.js'
 import type { ArchivePartial } from './history/importArchive.js'
 import { BackupError } from './history/errors.js'
@@ -359,6 +359,6 @@ export const clearHistory = (): Promise<void> =>
     await replaceHistory(async () => {})
     await import('../api/pictureMedia.js')
       .then((m) => m.pictureCacheBytes(true, true))
-      .catch(() => {})
+      .catch((error) => warnRecoveryFailure('storage', 'pictures.clear-failed', error))
     logEvent('backup', 'history.cleared', { previousSessionCount })
   })

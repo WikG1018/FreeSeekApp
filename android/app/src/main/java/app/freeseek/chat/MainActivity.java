@@ -189,20 +189,16 @@ public class MainActivity extends BridgeActivity {
         super.onStop();
     }
 
-    private String local(String zh, String en) {
-        return "zh".equals(getResources().getConfiguration().getLocales().get(0).getLanguage()) ? zh : en;
-    }
-
     void showStartupRecovery(JSObject report) {
         if (webViewHealth != null) webViewHealth.stop();
         if (isFinishing() || isDestroyed() || recovery != null) return;
         DiagnosticsLog.warn(this, "app", "webview.recovery-shown", report);
         recovery = new AlertDialog.Builder(this)
-            .setTitle(local("FreeSeek 界面暂时无法显示", "FreeSeek could not display this screen"))
-            .setMessage(local("可以重新打开应用，或分享启动诊断包。", "Reopen the app or share startup diagnostics."))
+            .setTitle(AppLanguage.current(this).getString(R.string.fs_recover_screen))
+            .setMessage(AppLanguage.current(this).getString(R.string.fs_recover_detail))
             .setCancelable(false)
-            .setNegativeButton(local("分享诊断包", "Share diagnostics"), null)
-            .setPositiveButton(local("重新打开", "Reopen"), (dialog, which) -> recreate())
+            .setNegativeButton(AppLanguage.current(this).getString(R.string.fs_share_diagnostics), null)
+            .setPositiveButton(AppLanguage.current(this).getString(R.string.fs_reopen), (dialog, which) -> recreate())
             .create();
         recovery.setOnShowListener(dialog -> recovery.getButton(AlertDialog.BUTTON_NEGATIVE)
             .setOnClickListener(view -> shareRecovery(report)));
@@ -242,7 +238,7 @@ public class MainActivity extends BridgeActivity {
         DiagnosticsLog.error(this, "diagnostics", "startup-share.failed", error);
         if (recovery != null) recovery.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
         if (!isFinishing() && !isDestroyed()) {
-            Toast.makeText(this, local("诊断包未生成，请重试。", "Could not share diagnostics. Try again."),
+            Toast.makeText(this, AppLanguage.current(this).getString(R.string.fs_diagnostics_failed),
                 Toast.LENGTH_SHORT).show();
         }
     }

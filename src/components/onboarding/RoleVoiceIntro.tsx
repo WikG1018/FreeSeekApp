@@ -1,3 +1,4 @@
+import { isChinese } from '../../i18n/locales.js'
 import { Capacitor } from '@capacitor/core'
 import { useRef } from 'react'
 import { useTranslate } from '../../i18n/index.js'
@@ -20,7 +21,7 @@ export const RoleVoiceIntro = ({ onDone }: { onDone: () => void }) => {
   const locale = useSettings((state) => state.locale)
   const configure = useRef(false)
   const pricingUrl =
-    locale === 'zh-CN'
+    isChinese(locale)
       ? 'https://mimo.mi.com/docs/zh-CN/price/pay-as-you-go'
       : 'https://mimo.mi.com/docs/pricing'
 

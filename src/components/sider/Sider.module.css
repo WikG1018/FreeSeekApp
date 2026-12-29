@@ -7,7 +7,7 @@
   height: 100%;
   padding: calc(var(--fs-safe-top) + 6px) 12px var(--fs-safe-bottom)
     calc(var(--fs-safe-left) + 12px);
-  border-right: 1px solid var(--dsw-alias-border-l1);
+  border-inline-end: 1px solid var(--dsw-alias-border-l1);
   background-color: var(--dsw-specific-sidebar-fill);
 }
 
@@ -56,7 +56,7 @@
 .appName {
   flex: 1;
   min-width: 0;
-  padding-left: 4px;
+  padding-inline-start: 4px;
   overflow: hidden;
   font-size: 20px;
   line-height: 22px;
@@ -71,6 +71,7 @@
 }
 
 .quickActions {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -112,6 +113,20 @@
   text-overflow: ellipsis;
 }
 
+.newChat:not(:lang(zh)) {
+  max-width: 56%;
+  padding-inline: 8px;
+}
+/* On small screens reserve the whole input for a search term. Keep a labelled
+ * 44px new-chat button rather than showing half a translated verb. */
+@container (max-width: 269px) {
+  .newChat:not(:lang(zh)) {
+    width: 44px;
+  }
+  .newChat:not(:lang(zh)) > span:last-child {
+    display: none;
+  }
+}
 .newChatIcon {
   flex: none;
   display: flex;
@@ -280,7 +295,7 @@
   border-radius: 12px;
   background: none;
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   user-select: none;
   outline: none;
@@ -306,7 +321,7 @@
 
 .settingsLabel {
   min-width: 0;
-  margin-left: 4px;
+  margin-inline-start: 4px;
   overflow: hidden;
   font-size: 14px;
   white-space: nowrap;
@@ -314,6 +329,15 @@
   color: var(--dsw-alias-label-primary);
 }
 
+:global([dir='rtl']) .sider {
+  padding-inline-start: calc(var(--fs-safe-right) + 12px);
+  padding-inline-end: 12px;
+}
+:global([dir='rtl']) .collapsed {
+  left: auto;
+  right: 0;
+  margin-inline: calc(16px + var(--fs-safe-right)) 0;
+}
 .collapsed {
   position: absolute;
   top: 0;
@@ -445,6 +469,12 @@
     transform 280ms cubic-bezier(0.22, 0.8, 0.25, 1),
     visibility 0s 280ms;
 }
+:global([dir='rtl']) .drawer {
+  left: auto;
+  right: 0;
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.14);
+  transform: translateX(100%);
+}
 /* 侧栏自己跟随输入区域，主页输入时也不重复应用父级的偏移量。 */
 .drawer,
 .sider:not(.mobile) {
@@ -493,7 +523,7 @@
 .mobile {
   width: 100%;
   max-width: none;
-  border-right: none;
+  border-inline-end: none;
   padding-top: calc(var(--fs-safe-top) + 6px);
   border-radius: 0;
 
@@ -553,7 +583,7 @@
   }
 
   .settingsLabel {
-    margin-left: 10px;
+    margin-inline-start: 10px;
     font-size: 16px;
     line-height: 22px;
   }
@@ -574,14 +604,14 @@
 }
 
 :global([data-legacy-spacing]) .searchIcon {
-  margin-right: 6px;
+  margin-inline-end: 6px;
 }
 :global([data-legacy-spacing]) .quickActions .newChat {
-  margin-left: 7px;
+  margin-inline-start: 7px;
 }
 :global([data-legacy-spacing]) .newChatIcon,
 :global([data-legacy-spacing]) .sortButton > :not(:last-child) {
-  margin-right: 5px;
+  margin-inline-end: 5px;
 }
 
 .bottom .support {
@@ -620,6 +650,16 @@
   animation: supportCaption 12s linear -0.5s infinite both;
   animation-play-state: var(--support-motion-state);
 }
+.support:not(:lang(zh)) .settingsLabel {
+  align-items: center;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.support:not(:lang(zh)) .settingsLabel > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
 .support .settingsLabel > span:first-child {
   opacity: 1;
 }
@@ -657,7 +697,7 @@
   position: relative;
   width: 33px;
   height: 33px;
-  margin-right: 3px;
+  margin-inline-end: 3px;
   border-radius: 11px 11px 11px 4px;
   background: rgba(255, 255, 255, 0.15);
   color: white;
@@ -672,7 +712,7 @@
   width: 25px;
   height: 25px;
   flex: none;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   border-radius: 50%;
   color: #fff;
   background: rgba(255, 255, 255, 0.12);
@@ -688,7 +728,7 @@
 }
 @media (max-width: 360px) {
   .mobile .support .settingsLabel {
-    margin-left: 5px;
+    margin-inline-start: 5px;
     font-size: 14px;
   }
   .mobile .supportArrow {

@@ -18,6 +18,7 @@ export type SelectOption<T extends string> = {
   detail?: string
   group?: string
   lang?: string
+  keywords?: string[]
   swatch?: ReactNode
 }
 
@@ -69,7 +70,12 @@ export const Select = <T extends string>({
   const needle = query.trim().toLocaleLowerCase()
   const filtered =
     panel.open && filterable && needle
-      ? options.filter((item) => item.label.toLocaleLowerCase().includes(needle))
+      ? options.filter(
+          (item) =>
+            item.label.toLocaleLowerCase().includes(needle) ||
+            item.keywords?.some((word) => word.toLocaleLowerCase().includes(needle)) ||
+            (item.keywords && item.detail?.toLocaleLowerCase().includes(needle))
+        )
       : options
   const visible = panel.open ? filtered.slice(0, limit) : []
   if (!needle && current && visible.length && !visible.includes(current)) {

@@ -382,6 +382,17 @@ export const logEvent = (
   }
 }
 
+// Only call with a fixed event name. Repeated background failures must not evict the first cause.
+const recoveryWarnings = new Map<string, number>()
+export const warnRecoveryFailure = (scope: LogScope, event: string, error: unknown) => {
+  const now = Date.now()
+  const last = recoveryWarnings.get(event)
+  if (last !== undefined && now >= last && now - last < 30_000) { return }
+  if (recoveryWarnings.size >= 64) { recoveryWarnings.clear() }
+  recoveryWarnings.set(event, now)
+  logEvent(scope, event, diagnosticError(error), 'warn')
+}
+
 export const beginDiagnosticOperation = (
   scope: LogScope,
   event: string,

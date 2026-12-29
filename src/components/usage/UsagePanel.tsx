@@ -1,3 +1,4 @@
+import { displayLocale, decimalText } from '../../i18n/numbers.js'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { beginDiagnosticOperation, diagnosticError } from '../../services/diagnostics/log.js'
@@ -20,19 +21,19 @@ import { openSettings } from '../settings/settingsDialogState.js'
 import { useSettings } from '../../services/settings.js'
 import styles from './UsagePanel.module.css'
 
-const formatTokens = (value: number) => value.toLocaleString()
+const formatTokens = (value: number) => value.toLocaleString(displayLocale())
 
 const formatCost = (value: number) =>
-  value >= 1 || value === 0 ? `¥${value.toFixed(2)}` : `¥${value.toFixed(4)}`
+  value >= 1 || value === 0 ? `¥${decimalText(value, 2)}` : `¥${decimalText(value, 4)}`
 const displayCost = (usage?: UsageTotals) =>
   usage?.requests && !hasUsageEstimate(usage) ? '—' : formatCost(usage?.costCny ?? 0)
 
 /** 千分位紧凑：42,319 → 42.3k */
 const compactTokens = (value: number) =>
   value >= 1_000_000
-    ? `${(value / 1_000_000).toFixed(1)}M`
+    ? `${decimalText(value / 1_000_000, 1)}M`
     : value >= 1000
-      ? `${(value / 1000).toFixed(1)}k`
+      ? `${decimalText(value / 1000, 1)}k`
       : String(value)
 
 type Stats = UsageStats

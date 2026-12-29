@@ -10,6 +10,7 @@ import { toIndexEntry } from '../../src/services/chat/history/toArchive.js'
 import * as personas from '../../src/services/personas.js'
 import * as assistantLibrary from '../../src/services/assistants/library.js'
 import * as assistantMemory from '../../src/services/assistants/memory.js'
+import * as preferenceRules from '../../src/services/assistants/automaticRules.js'
 import * as goalKernel from '../../src/services/tasks/goalKernel.js'
 import { createTaskTools } from '../../src/services/tasks/tools.js'
 import { streamWithTaskTools } from '../../src/services/api/searchTool.js'
@@ -214,9 +215,22 @@ Object.assign(window, {
     writeArchive,
     toIndexEntry,
     personas,
+    localization: async () => ({
+      ...(await import('../../src/i18n/locales.js')),
+      ...(await import('../../src/i18n/catalog.js')),
+      ...(await import('../../src/components/personas/PersonaIdentity.js')),
+      ...(await import('../../src/i18n/numbers.js')),
+      ...(await import('../../src/services/speech/geminiVoices.js')),
+      ...(await import('../../src/services/speech/roleVoicePrompt.js')),
+      ...(await import('../../src/services/chat/latestReminder.js')),
+      ...(await import('../../src/services/language/commands.js')),
+      ...(await import('../../src/i18n/zh.js')),
+      ...(await import('../../src/i18n/en.js')),
+    }),
     assistantLibrary,
     historyVault,
     assistantMemory,
+    preferenceRules,
     taskArtifacts,
     photoSearch:()=>import('../../src/services/api/search.js'),
     photoShare:()=>import('../../src/services/chat/conversationShare.js'),

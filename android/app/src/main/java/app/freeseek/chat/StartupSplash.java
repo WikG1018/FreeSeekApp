@@ -112,9 +112,13 @@ final class StartupSplash extends WebViewListener {
     private void prepareRestore() {
         if (destroyed || contentReady) return;
         // Loading the launch image says nothing about the restored conversation.
-        webView.evaluateJavascript("window.__FreeSeekStartup && window.__FreeSeekStartup.restoring()", locale -> {
-            if (hint != null && ("\"zh\"".equals(locale) || "\"en\"".equals(locale))) {
-                hint.setText("\"zh\"".equals(locale) ? "正在恢复界面…" : "Restoring…");
+        webView.evaluateJavascript("window.__FreeSeekStartup && window.__FreeSeekStartup.restoring()", value -> {
+            if (hint == null || destroyed || value == null || value.length() > 200) return;
+            try {
+                Object caption = new org.json.JSONTokener(value).nextValue();
+                if (caption instanceof String) hint.setText((String) caption);
+            } catch (org.json.JSONException ignored) {
+                // The startup guard may not have loaded yet.
             }
         });
     }

@@ -144,6 +144,7 @@ export const UserMessage = memo(function UserMessage({
         <div className={styles.editor}>
           <textarea
             ref={textareaRef}
+            dir="auto"
             className={styles.textarea}
             aria-label={t('editMessage')}
             autoFocus

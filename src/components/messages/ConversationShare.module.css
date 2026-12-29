@@ -186,7 +186,7 @@
 .question .body {
   justify-self: end;
   max-width: 91%;
-  margin-left: auto;
+  margin-inline-start: auto;
   width: fit-content;
   background: var(--fs-settings-canvas);
   border-radius: 18px;

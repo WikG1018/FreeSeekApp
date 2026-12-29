@@ -4,7 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import app.freeseek.chat.PhoneAssistService.SearchAttempt.Step;
+import app.freeseek.chat.PhoneSearchAttempt.Step;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.Build;
@@ -59,7 +59,7 @@ public class PhoneScreenAssistTest {
         throw new AssertionError("Fixture did not reach the expected state");
     }
 
-    private PhoneScreen filled(String scenario, PhoneAssistService.SearchAttempt attempt) throws Exception {
+    private PhoneScreen filled(String scenario, PhoneSearchAttempt attempt) throws Exception {
         start(scenario);
         try (PhoneScreen before = awaitPage(PhoneScreen::hasField)) {
             attempt.begin(before);
@@ -164,7 +164,7 @@ public class PhoneScreenAssistTest {
         info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
         automation.setServiceInfo(info);
         try {
-            var attempt = new PhoneAssistService.SearchAttempt();
+            var attempt = new PhoneSearchAttempt();
             try (var p = filled("liveList", attempt)) {
                 assertTrue(p.entered);
                 assertFalse(p.evidence().heading());
@@ -174,7 +174,7 @@ public class PhoneScreenAssistTest {
     }
 
     @Test public void waitingForAnAutomaticFilterDoesNotRequestEnter() throws Exception {
-        var attempt = new PhoneAssistService.SearchAttempt();
+        var attempt = new PhoneSearchAttempt();
         // The entered text and the filter status are separate accessibility
         // updates. Neither intermediate state may dispatch a second search.
         try (var first = filled("delayedFilter", attempt)) {
@@ -296,7 +296,7 @@ public class PhoneScreenAssistTest {
 
     @Test public void enterDoesNotSendOrGuessAnUnknownAction() throws Exception {
         for (String scenario : new String[]{"send", "genericSend", "unlabelled"}) {
-            var attempt = new PhoneAssistService.SearchAttempt();
+            var attempt = new PhoneSearchAttempt();
             try (PhoneScreen page = filled(scenario, attempt)) {
                 Step waiting = Build.VERSION.SDK_INT >= 33 && !scenario.equals("send") ? Step.CHECK_KEY : Step.WAIT;
                 assertEquals(waiting, attempt.next(page, false, 1000));
@@ -311,7 +311,7 @@ public class PhoneScreenAssistTest {
     }
 
     @Test public void searchWithoutButtonSubmitsFromImeAction() throws Exception {
-        var attempt = new PhoneAssistService.SearchAttempt();
+        var attempt = new PhoneSearchAttempt();
         try (PhoneScreen page = filled("explicit", attempt)) {
             assertFalse(page.hasButton());
             if (Build.VERSION.SDK_INT < 30) {
@@ -328,7 +328,7 @@ public class PhoneScreenAssistTest {
 
     @Test public void liveResultsPreemptButtonAndImeEvenWithFieldVisible() throws Exception {
         for (String mode : new String[]{"auto", "autoButton", "autoEmpty"}) {
-            var attempt = new PhoneAssistService.SearchAttempt();
+            var attempt = new PhoneSearchAttempt();
             try (PhoneScreen filled = filled(mode, attempt)) { assertTrue(filled.entered); }
             try (PhoneScreen page = awaitPage(p -> p.results || p.empty)) {
                 assertTrue(page.entered);
@@ -338,7 +338,7 @@ public class PhoneScreenAssistTest {
     }
 
     @Test public void staleEmptyLabelIsNotAResultAndSubmitOnlyRunsOnce() throws Exception {
-        var attempt = new PhoneAssistService.SearchAttempt();
+        var attempt = new PhoneSearchAttempt();
         try (PhoneScreen page = filled("stale", attempt)) {
             assertTrue(page.empty);
             assertEquals(Step.WAIT, attempt.next(page, false, 300));
@@ -350,7 +350,7 @@ public class PhoneScreenAssistTest {
     }
 
     @Test public void suggestionsDoNotCountAsResults() throws Exception {
-        var attempt = new PhoneAssistService.SearchAttempt();
+        var attempt = new PhoneSearchAttempt();
         try (PhoneScreen first = filled("suggest", attempt)) { assertTrue(first.entered); }
         try (PhoneScreen page = awaitPage(p -> p.suggestions)) {
             assertFalse(page.results);
@@ -381,7 +381,7 @@ public class PhoneScreenAssistTest {
 
     @SuppressWarnings("deprecation")
     @Test public void recheckQueryAtThePointOfSubmission() throws Exception {
-        try (PhoneScreen page = filled("explicit", new PhoneAssistService.SearchAttempt())) {
+        try (PhoneScreen page = filled("explicit", new PhoneSearchAttempt())) {
             AccessibilityNodeInfo input = awaitFocusedInput();
             try {
                 assertEquals(inst.getContext().getPackageName(), String.valueOf(input.getPackageName()));
@@ -398,7 +398,7 @@ public class PhoneScreenAssistTest {
     }
 
     @Test public void genericEnterRequiresVerifiedSearchMetadataAndTheSameAppAndQuery() throws Exception {
-        try (PhoneScreen page = filled("unlabelled", new PhoneAssistService.SearchAttempt())) {
+        try (PhoneScreen page = filled("unlabelled", new PhoneSearchAttempt())) {
             EditorInfo editor = new EditorInfo();
             editor.inputType = android.text.InputType.TYPE_CLASS_TEXT;
             editor.packageName = inst.getContext().getPackageName();
@@ -427,7 +427,7 @@ public class PhoneScreenAssistTest {
     }
 
     @Test public void aLateButtonOnlySubmitsTheExactApprovedQuery() throws Exception {
-        var attempt = new PhoneAssistService.SearchAttempt();
+        var attempt = new PhoneSearchAttempt();
         try (PhoneScreen first = filled("lateButton", attempt)) {
             if (!first.hasButton()) assertFalse(attempt.next(first, false, 950) == Step.SUBMIT);
         }
@@ -440,7 +440,7 @@ public class PhoneScreenAssistTest {
         try (PhoneScreen result = awaitPage(p -> p.results)) {
             assertEquals(Step.RESULTS, attempt.next(result, true, 700));
         }
-        var other = new PhoneAssistService.SearchAttempt();
+        var other = new PhoneSearchAttempt();
         try (PhoneScreen first = filled("otherQuery", other)) { assertTrue(first.entered); }
         try (PhoneScreen page = awaitPage(p -> p.suggestions)) {
             assertFalse(page.hasButton());
@@ -452,12 +452,12 @@ public class PhoneScreenAssistTest {
     }
 
     @Test public void manualTapCanContinueAfterFiveSecondsAndNeverResubmits() throws Exception {
-        var attempt = new PhoneAssistService.SearchAttempt();
+        var attempt = new PhoneSearchAttempt();
         try (PhoneScreen page = filled("unlabelled", attempt)) {
             assertFalse(page.hasButton());
             assertEquals(Step.PROMPT, attempt.next(page, false, 4500));
         }
-        try (PhoneScreen page = filled("lateButton", new PhoneAssistService.SearchAttempt())) {
+        try (PhoneScreen page = filled("lateButton", new PhoneSearchAttempt())) {
             assertTrue(page.entered);
         }
         try (PhoneScreen page = awaitPage(PhoneScreen::hasButton)) {
@@ -471,7 +471,7 @@ public class PhoneScreenAssistTest {
     }
 
     @Test public void lateResultsAfterAutomaticSubmitAreAccepted() throws Exception {
-        var attempt = new PhoneAssistService.SearchAttempt();
+        var attempt = new PhoneSearchAttempt();
         try (PhoneScreen first = filled("lateResult", attempt)) { assertTrue(first.entered); }
         try (PhoneScreen result = awaitPage(p -> p.results)) {
             assertEquals(Step.RESULTS, attempt.next(result, true, 10500));

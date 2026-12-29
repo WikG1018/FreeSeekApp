@@ -129,7 +129,8 @@ export const effectiveVoice = (
  */
 export const formatRolesForPrompt = (
   roles: ReadonlyArray<VoiceRole>,
-  options: { extrasShareVoice: boolean; extraVoice: MiMoPresetVoice }
+  options: { extrasShareVoice: boolean; extraVoice: MiMoPresetVoice },
+  chinese = true
 ): string => {
   const named = roles.filter((role) => role.importance !== 'extra')
   const extras = roles.filter((role) => role.importance === 'extra')
@@ -147,6 +148,17 @@ export const formatRolesForPrompt = (
     const gender = role.voiceGender ? `｜声线：${voiceGenderLabel(role.voiceGender)}` : ''
     const voice = effectiveVoice(role, options)
     const label = voice.preset ?? (voice.description?.trim() || options.extraVoice)
+    if (!chinese) {
+      return [
+        '- ' + role.name,
+        role.aliases.length && 'Aliases: ' + role.aliases.join(', '),
+        role.voiceGender && 'Voice gender: ' + role.voiceGender,
+        'Voice: ' + label,
+        role.nature.trim() && 'Nature: ' + role.nature.trim(),
+        'Importance: ' + role.importance,
+        role.source === 'user' && 'Chosen by the user. Keep unchanged.',
+      ].filter(Boolean).join('｜')
+    }
     const locked = role.source === 'user' ? '｜用户设定，不可更改' : ''
     return `- ${role.name}${aliases}${gender}｜音色：${label}${nature}｜重要性：${importanceWord[role.importance]}${locked}`
   })
@@ -154,6 +166,16 @@ export const formatRolesForPrompt = (
     const voice = options.extrasShareVoice
       ? `按声线共用音色，未指定时用 ${options.extraVoice}`
       : '各用自己的预置音色'
+    if (!chinese) {
+      const names = extras.slice(0, 60).map((role) =>
+        [role.name, ...role.aliases].join('/') + (role.voiceGender ? ' (' + role.voiceGender + ')' : '')
+      )
+      const rules = options.extrasShareVoice
+        ? 'share by voice gender, default ' + options.extraVoice
+        : 'use their individual presets'
+      lines.push('- Extras (' + extras.length + ') · ' + rules, '  ' + names.join(', ') + (extras.length > 60 ? '…' : ''))
+      return lines.join('\n')
+    }
     lines.push(`- 其他角色 ${extras.length} 人｜${voice}`)
     // 模型需要知道这些名字属于路人，才不会把他们当新角色重新设计
     const names = extras.slice(0, 60).map((role) =>

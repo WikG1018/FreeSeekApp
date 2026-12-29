@@ -33,7 +33,7 @@ export const PersonaPicker = ({ session, onManage }: Scope) => {
   const profile = agents.find((p) => p.id === agent?.id)
   const active = session ? personas.find((p) => matchesSnapshot(p, session.persona)) : selectedPersona(library, draftId)
   const name = profile?.name ?? (task ? t('assistantDefaultTaskAgent')
-    : session?.persona?.name ?? (active ? localizePersona(active, locale).name : t('personaDefaultName')))
+    : active ? localizePersona(active, locale).name : session?.persona?.name ?? t('personaDefaultName'))
   const mark = task || profile ? 'agent' : session ? active?.id ?? '' : undefined
   const [search, setSearch] = useState('')
   // The next arrow key must target the current query, even after an empty result.

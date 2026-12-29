@@ -331,7 +331,8 @@ export const runCompressionQueueCases = async (run) => {
     await page.waitForFunction(() => window.__queueTest.releaseSummary)
     const row = page.getByTestId('message-scroll').getByTestId('compression-inline')
     await row.getByRole('progressbar', { name: '正在整理之前的聊天…' }).waitFor()
-    assert.doesNotMatch(await row.innerText(), /轮|%/)
+    assert.doesNotMatch(await row.innerText(), /轮/)
+    assert.match(await row.innerText(), /\d+%/)
     assert.equal(await page.getByRole('dialog').count(), 0)
     assert.equal(await rail(page).count(), 0)
     const dir = process.env.FREESEEK_UX_EVIDENCE
@@ -342,7 +343,7 @@ export const runCompressionQueueCases = async (run) => {
     await page.evaluate(() => window.__queueTest.releaseSummary())
     await page.evaluate(() => window.__audit.waitIdle())
     await row.getByText('压缩成功', { exact: true }).waitFor()
-    assert.equal((await row.innerText()).trim(), '压缩成功')
+    assert.match((await row.innerText()).trim(), /^压缩成功\s+\d+% → \d+%$/)
     assert.equal(await row.getByRole('button', { expanded: false }).count(), 1)
     assert.equal(await page.getByRole('button', { name: '继续聊天', exact: true }).count(), 0)
     assert.equal(await page.getByRole('dialog').count(), 0)

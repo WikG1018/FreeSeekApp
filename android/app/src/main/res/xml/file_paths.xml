@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+    <cache-path name="diagnostic_shares" path="diagnostic-shares/" />
+    <cache-path name="task_shares" path="task-shares/" />
+    <cache-path name="history_import" path="history-import-sources/" />
     <cache-path name="photo_capture" path="photo-capture/" />
-    <!-- 应用内更新下载的 APK（getExternalFilesDir/updates） -->
-    <external-files-path name="updates" path="updates/" />
+    <cache-path name="runtime_installer" path="agent-runtime/installer/" />
+    <external-files-path name="camera_pictures" path="Pictures/" />
     <files-path name="verified_updates" path="updates/" />
 </paths>

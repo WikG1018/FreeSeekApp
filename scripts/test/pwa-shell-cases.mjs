@@ -61,6 +61,10 @@ try {
     viewport: { width: 390, height: 844 },
   })
   await context.addInitScript(() => {
+    window.cspViolations = []
+    document.addEventListener('securitypolicyviolation', (event) => {
+      window.cspViolations.push(event.effectiveDirective)
+    })
     // The shell must cache compatibility chunks even if they loaded before worker activation.
     Object.defineProperty(Array.prototype, 'toReversed', {
       configurable: true,
@@ -79,6 +83,16 @@ try {
   }, siblingCache)
   await page.goto(origin + '/free-a/')
   await page.getByTestId('chat-composer').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.cspViolations), [], 'CSP blocked the app startup')
+  const inlineAllowed = await page.evaluate(() => {
+    const script = document.createElement('script')
+    script.textContent = 'window.unapprovedScriptRan = true'
+    document.head.appendChild(script)
+    script.remove()
+    return Boolean(window.unapprovedScriptRan)
+  })
+  assert.equal(inlineAllowed, false, 'production page allowed an unapproved inline script')
+  await page.waitForFunction(() => window.cspViolations.includes('script-src-elem'))
   // Localhost is a secure context. Register explicitly since the production page expects HTTPS.
   await page.evaluate(() => navigator.serviceWorker.register('./sw.js').then(() => true))
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
@@ -117,14 +131,31 @@ try {
     }
   }, siblingCache)
 
+  assert(!shell.info.files.some(file=>file.includes('locale-')), 'additional languages must load on demand')
+  await page.evaluate(()=>localStorage.setItem('freeseek:locale','ar'))
   const second = await context.newPage()
   await second.goto(origin + '/free-b/')
   await second.getByTestId('chat-composer').waitFor()
   await second.evaluate(() => navigator.serviceWorker.register('./sw.js').then(() => true))
   await second.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+  await second.waitForFunction(async () => {
+    const cacheName=(await caches.keys()).find(name => name.includes('/free-b/'))
+    if(!cacheName) return false
+    const items=await (await caches.open(cacheName)).keys()
+    return items.some(item=>item.url.includes('/locale-ar.'))
+  }, null,{ timeout:10_000 })
+  const requestedLanguages=await second.evaluate(()=>performance.getEntriesByType('resource').filter(e=>e.name.includes('/locale-')).map(e=>e.name))
+  assert.equal(requestedLanguages.length,1)
+  assert.match(requestedLanguages[0],/\/locale-ar\./)
   const afterSecondInstall = await second.evaluate(() => caches.keys())
 
   await context.setOffline(true)
+  const offlineArabic = await context.newPage()
+  await offlineArabic.goto(origin + '/free-b/')
+  await offlineArabic.getByTestId('chat-composer').waitFor({timeout:10_000})
+  assert.deepEqual(await offlineArabic.evaluate(()=>[document.documentElement.lang,document.documentElement.dir,window.cspViolations]), ['ar','rtl',[]])
+  await offlineArabic.evaluate(()=>localStorage.removeItem('freeseek:locale'))
+  await offlineArabic.close()
   const offline = await context.newPage()
   const failures = []
   offline.on('requestfailed', (request) => {

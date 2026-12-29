@@ -22,6 +22,26 @@ import org.junit.Test;
 public class AgentDeliveryTest {
     private final Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
+    @Test public void localizedProgressAndPhoneConsentKeepTheirArguments() throws Exception {
+        var preview = new JSONObject().put("action", "timer").put("seconds", 42);
+        var state = LiveTaskProgress.State.of(LiveTaskProgress.Phase.READING, 2, 5);
+        var names = new java.util.HashSet<String>();
+        for (String tag : new String[]{"zh-CN","zh-TW","en-US","ja-JP","ko-KR","fr-FR","pt-BR",
+                "es-ES","de-DE","id-ID","vi-VN","ru-RU","ar"}) {
+            assertTrue(AppLanguage.valid(tag));
+            var words = AppLanguage.localized(app, tag);
+            names.add(words.getString(R.string.fs_recover_detail));
+            assertTrue(PhoneActionsPlugin.describe(preview, words).preview().contains("42"));
+            assertEquals("2/5", state.chip(words));
+            assertTrue(state.detail(words).contains(words.getString(R.string.fs_live_reading)));
+            String scope = words.getString(R.string.fs_read_scope, "EXCERPT", "MODEL");
+            assertTrue(scope.contains("EXCERPT") && scope.contains("MODEL"));
+            assertEquals(tag.equals("ar"), words.getConfiguration().getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL);
+        }
+        assertEquals(13, names.size());
+        assertFalse(AppLanguage.valid("../ar"));
+    }
+
     private Bundle checkPage(String html) throws Exception {
         ArrayBlockingQueue<Bundle> results = new ArrayBlockingQueue<>(1);
         ResultReceiver receiver = new ResultReceiver(new Handler(Looper.getMainLooper())) {
@@ -55,14 +75,14 @@ public class AgentDeliveryTest {
         assertTrue(ShareFiles.isDocumentName("演示.webm"));
         assertEquals("video/webm", ShareFiles.typeOf("演示.webm"));
         assertFalse(ShareFiles.isDocumentName("../演示.webm"));
-        var dial = PhoneActionsPlugin.describe(new JSONObject().put("action", "dial").put("text", "12345"), true);
+        var dial = PhoneActionsPlugin.describe(new JSONObject().put("action", "dial").put("text", "12345"), AppLanguage.localized(app, "zh-CN"));
         assertEquals(Intent.ACTION_DIAL, dial.intent().getAction());
         assertEquals("tel:12345", dial.intent().getDataString());
-        var share = PhoneActionsPlugin.describe(new JSONObject().put("action", "share_text").put("text", "示例"), true);
+        var share = PhoneActionsPlugin.describe(new JSONObject().put("action", "share_text").put("text", "示例"), AppLanguage.localized(app, "zh-CN"));
         assertEquals(Intent.ACTION_CHOOSER, share.intent().getAction());
         for (String invalid : new String[]{"intent", "call", "send", "dial", "timer", "alarm"}) {
             try {
-                PhoneActionsPlugin.describe(new JSONObject().put("action", invalid).put("text", "*123#"), false);
+                PhoneActionsPlugin.describe(new JSONObject().put("action", invalid).put("text", "*123#"), AppLanguage.localized(app, "en-US"));
                 org.junit.Assert.fail("Accepted " + invalid);
             } catch (IllegalArgumentException expected) { /* Rejected before dispatch. */ }
         }
@@ -75,7 +95,7 @@ public class AgentDeliveryTest {
         assertEquals(1, PhoneFlow.parse(new JSONObject().put("action","scroll").put("app","示例书店")).pages);
         assertEquals(16, PhoneFlow.parse(new JSONObject(input.toString()).put("read_count",3)).pages);
         assertEquals(40, PhoneFlow.parse(new JSONObject(input.toString()).put("pages",40)).pages);
-        assertTrue(flow.preview(true).contains("历史"));
+        assertTrue(flow.preview(AppLanguage.localized(app, "zh-CN")).contains("历史"));
     }
 
     @Test public void assistanceIsBoundedAndCannotIssueArbitraryCommands() throws Exception {
@@ -101,11 +121,16 @@ public class AgentDeliveryTest {
         assertTrue(PhoneFlow.restricted("com.android.settings","Settings"));
         assertTrue(PhoneFlow.restricted("com.android.permissioncontroller","Permissions"));
         assertTrue(PhoneFlow.restricted("com.bank.app","App"));
+        assertTrue(PhoneFlow.restricted("example.client","银\u200b 行"));
+        assertTrue(PhoneFlow.restricted("example.client","System Settings"));
+        assertTrue(PhoneFlow.privateText("确 认 付\u200b款"));
+        assertTrue(PhoneFlow.privateText("Ｐａｓｓｗｏｒｄ"));
+        assertFalse(PhoneFlow.restricted("com.example.book","Bookshop"));
         assertTrue(PhoneFlow.privateText("请输入短信验证码"));
         assertTrue(PhoneFlow.privateText("Sign in to your account"));
         assertFalse(PhoneFlow.privateText("示例书店"));
         var sms = PhoneActionsPlugin.describe(new JSONObject().put("action","sms_draft")
-            .put("number","12345").put("text","Hello"),true);
+            .put("number","12345").put("text","Hello"), AppLanguage.localized(app, "zh-CN"));
         assertEquals(Intent.ACTION_SENDTO, sms.intent().getAction());
         assertEquals("smsto:12345", sms.intent().getDataString());
         assertEquals("Hello", sms.intent().getStringExtra("sms_body"));

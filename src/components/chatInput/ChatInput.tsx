@@ -26,6 +26,7 @@ import {
 import { useSettings } from '../../services/settings.js'
 import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import { WorkspacePicker } from '../session/WorkspacePicker.js'
+import { useToolApprovals } from '../../services/tasks/extensions.js'
 import { ToolApproval } from './ToolApproval.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
@@ -406,6 +407,11 @@ const Input = ({
   const approvalControl = useRef<AbortController>()
   useEffect(() => () => approvalControl.current?.abort(), [sessionId, draft, selection])
   const showingPermission = usePictureApproval(s => s.items.some(a => a.sessionId === sessionId))
+  const toolPrompt = useToolApprovals(
+    (state) =>
+      mode === 'agent' && state.requests.some((request) => request.sessionId === sessionId)
+  )
+  const deciding = showingPermission || toolPrompt || !!planStatus
   const explicitPicture = useMemo(() =>
     hasText && text.length <= 10000 && mode !== 'agent' && agent?.search !== false &&
     !attachments.some((a) => !a.isImage) && !!pictureIntent(text, !!attachments.length),
@@ -522,8 +528,8 @@ const Input = ({
     <div data-testid="chat-composer" className={styles.wrapper} data-editor-expanded={composerEditor.open || undefined}>
       <div className={styles.composerTools} aria-hidden={composerEditor.open || undefined}>
         <PictureApproval sessionId={sessionId} />
-        {mode === 'agent' && sessionId !== null && <ToolApproval sessionId={sessionId} />}
-        {mode === 'agent' && (
+        {!showingPermission && toolPrompt && sessionId !== null && <ToolApproval sessionId={sessionId} />}
+        {mode === 'agent' && !deciding && (
           <div className={styles.agentDockRow}>
             <WorkspacePicker
               sessionId={sessionId}
@@ -535,14 +541,14 @@ const Input = ({
             )}
           </div>
         )}
-        {sessionId !== null && <CompressionSendDock key={sessionId} sessionId={sessionId}
+        {sessionId !== null && (mode !== 'agent' || !deciding) && <CompressionSendDock key={sessionId} sessionId={sessionId}
           editorRef={textareaRef} hasDraft={hasDraft} busy={busy} selection={selection} />}
-        {sessionId !== null && !busy && planReview?.task && planStatus === 'awaiting-review' && (
+        {!showingPermission && !toolPrompt && sessionId !== null && !busy && planReview?.task && planStatus === 'awaiting-review' && (
           <AgentPlanDraft key={planReview.id} task={planReview.task} sessionId={sessionId} replyId={planReview.id}
             onEdit={() => textareaRef.current?.focus({ preventScroll: true })}
             canSubmit={canSend && hasText} onSubmit={send} />
         )}
-        {planStatus === 'awaiting-input' && planReview?.task?.run?.question && (
+        {!showingPermission && !toolPrompt && planStatus === 'awaiting-input' && planReview?.task?.run?.question && (
           <section className={taskStyles.planPrompt} data-current="true" data-testid="agent-plan-question">
             <p className={taskStyles.planPromptText}>{planReview.task.run.question}</p>
             <Button variant="outlined" size="s" onClick={() => textareaRef.current?.focus({ preventScroll: true })}>
@@ -651,6 +657,7 @@ const Input = ({
             <div ref={textareaWrapperRef} className={styles.textareaWrapper} data-voice-active={voice.active || undefined}>
               <textarea
                 ref={textareaRef}
+                dir={text ? "auto" : undefined}
                 className={clsx(styles.textarea, voice.active && styles.textareaHidden)}
                 placeholder={t(
                   planStatus === 'awaiting-review'
@@ -723,7 +730,7 @@ const Input = ({
                   )}
                 </div>
               )}
-              <div ref={mirrorRef} className={styles.mirror} aria-hidden>
+              <div ref={mirrorRef} className={styles.mirror} dir="auto" aria-hidden>
                 {!voice.active && composerEditor.mirrorText}
                 {'\u200b'}
               </div>

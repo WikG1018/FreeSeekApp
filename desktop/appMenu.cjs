@@ -1,10 +1,11 @@
+const { labelsFor } = require('./language.cjs')
 const { Menu } = require('electron')
 
-const createAppMenu = (window, chinese) => {
-  const label = (zh, en) => chinese ? zh : en
-  const command = (id, zh, en, accelerator) => ({
+const createAppMenu = (window, locale) => {
+  const menu = labelsFor(locale)
+  const command = (id, label, accelerator) => ({
     id,
-    label: label(zh, en),
+    label,
     accelerator,
     click: () => {
       const contents = window()?.webContents
@@ -15,37 +16,37 @@ const createAppMenu = (window, chinese) => {
   })
   return Menu.buildFromTemplate([
     {
-      label: label('文件', 'File'),
+      label: menu.file,
       submenu: [
-        command('new-chat', '新对话', 'New chat', 'CommandOrControl+N'),
-        command('settings', '设置', 'Settings', 'CommandOrControl+,'),
+        command('new-chat', menu.newChat, 'CommandOrControl+N'),
+        command('settings', menu.settings, 'CommandOrControl+,'),
         { type: 'separator' },
-        { role: 'quit', label: label('退出', 'Quit') },
+        { role: 'quit', label: menu.quit },
       ],
     },
     {
-      label: label('编辑', 'Edit'),
+      label: menu.edit,
       submenu: [
-        { role: 'undo', label: label('撤销', 'Undo') },
-        { role: 'redo', label: label('重做', 'Redo') },
+        { role: 'undo', label: menu.undo },
+        { role: 'redo', label: menu.redo },
         { type: 'separator' },
-        { role: 'cut', label: label('剪切', 'Cut') },
-        { role: 'copy', label: label('复制', 'Copy') },
-        { role: 'paste', label: label('粘贴', 'Paste') },
-        { role: 'selectAll', label: label('全选', 'Select all') },
+        { role: 'cut', label: menu.cut },
+        { role: 'copy', label: menu.copy },
+        { role: 'paste', label: menu.paste },
+        { role: 'selectAll', label: menu.selectAll },
         { type: 'separator' },
-        command('search', '搜索会话', 'Search chats', 'CommandOrControl+F'),
+        command('search', menu.search, 'CommandOrControl+F'),
       ],
     },
     {
-      label: label('视图', 'View'),
+      label: menu.view,
       submenu: [
-        command('regenerate', '重新生成回复', 'Regenerate reply', 'CommandOrControl+R'),
+        command('regenerate', menu.regenerate, 'CommandOrControl+R'),
         { type: 'separator' },
-        { role: 'resetZoom', label: label('实际大小', 'Actual size') },
-        { role: 'zoomIn', label: label('放大', 'Zoom in') },
-        { role: 'zoomOut', label: label('缩小', 'Zoom out') },
-        { role: 'togglefullscreen', label: label('全屏', 'Full screen') },
+        { role: 'resetZoom', label: menu.resetZoom },
+        { role: 'zoomIn', label: menu.zoomIn },
+        { role: 'zoomOut', label: menu.zoomOut },
+        { role: 'togglefullscreen', label: menu.fullscreen },
       ],
     },
   ])

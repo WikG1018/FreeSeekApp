@@ -54,7 +54,8 @@ export const CompressionSendDock = memo(function CompressionSendDock({ sessionId
         : busy ? 'sendQueueReplying' : queue?.editing ? 'sendQueueEditing'
           : queue?.error ? 'sendQueuePaused' : 'sendQueueSaving'
   const unknownLimit = suggestion?.error?.localMessage?.params?.unknownLimit === 1
-  const progressTitle = progress?.details?.phase === 'merge' ? 'compressionMergeStage' : 'compressionManualRunning'
+  const progressTitle = progress?.details?.phase === 'split' ? 'compressionSplitting' :
+    progress?.details?.phase === 'merge' ? 'compressionMergeStage' : 'compressionManualRunning'
   const title = running && !stopping ? progressTitle : suggestion
     ? unknownLimit ? 'compressionLongHistoryTitle' : 'compressionPromptTitle'
     : !running && pause?.kind === 'restored' ? 'sendQueueRestored' : collapsedTitle

@@ -11,7 +11,7 @@
   border-radius: 12px;
   background: var(--fs-accent-wash);
   color: var(--fs-accent-text);
-  text-align: left;
+  text-align: start;
   font: inherit;
   cursor: pointer;
   overflow: hidden;

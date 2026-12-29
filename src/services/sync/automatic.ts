@@ -8,7 +8,7 @@ const delayAfterSave = 6000
 const checkInterval = 180_000
 const minimumGap = 25_000
 const retryable = new Set<SyncErrorCode>([
-  'SYNC_BUSY', 'SYNC_CHANGED', 'SYNC_CLOSED', 'SYNC_TIMEOUT', 'SYNC_NETWORK', 'SYNC_RATE_LIMIT',
+  'SYNC_BUSY', 'SYNC_CHANGED', 'SYNC_CLOSED', 'SYNC_TIMEOUT', 'SYNC_NETWORK', 'SYNC_DIRECT_PROXY', 'SYNC_RATE_LIMIT',
 ])
 
 // An automatic pass never prompts for credentials or creates a new remote library.

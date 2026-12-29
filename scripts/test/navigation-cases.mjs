@@ -1174,6 +1174,43 @@ export const runNavigationCases = async ({ run }) => {
       assert.ok(await field.evaluate((element) => element === document.activeElement))
     }
   )
+  await run('international RTL swipes use the right edge and leave mixed-language drafts, code and touch controls intact',async page=>{
+    await page.setViewportSize({width:390,height:844})
+    await page.evaluate(async()=>{
+      const a=window.__audit
+      a.settings.setApiKey('fixture')
+      await a.settings.setLocale('ar')
+      a.settings.setFontScale(1.25)
+      a.store.newChat()
+    })
+    const drawer=page.locator('#mobile-sider')
+    await swipe(page,[90,220],[280,223])
+    assert.equal(await drawer.isVisible(),false)
+    await swipe(page,[300,220],[78,223])
+    await drawer.waitFor()
+    const box=await drawer.boundingBox()
+    assert.ok(box.x>20 && Math.abs(box.x+box.width-390)<2)
+    await swipe(page,[130,300],[335,302])
+    await drawer.waitFor({state:'hidden'})
+    const input=page.getByTestId('chat-composer').locator('textarea')
+    await input.fill('hello')
+    assert.equal(await input.evaluate(e=>getComputedStyle(e).direction),'ltr')
+    await input.fill('اختبار')
+    assert.equal(await input.evaluate(e=>getComputedStyle(e).direction),'rtl')
+    await input.blur()
+    await page.evaluate(async()=>{
+      const a=window.__audit,f=a.fixtures
+      await a.seed([f.session({id:'rtl-qa',title:'Test',messages:[f.user('rtl-q','مثال'),f.assistant('rtl-a','~~~js\nconsole.log(42)\n~~~')]})])
+    })
+    await page.locator('pre').first().waitFor()
+    assert.equal(await page.locator('pre').first().evaluate(e=>getComputedStyle(e).direction),'ltr')
+    await page.setViewportSize({width:320,height:670})
+    await page.getByTestId('reply-footer').waitFor()
+    await page.waitForFunction(()=>document.querySelector('[data-testid="reply-footer"]').getBoundingClientRect().right<=321)
+    const bounds=await page.getByTestId('reply-footer').evaluate(e=>[...e.querySelectorAll('button')].filter(b=>b.offsetWidth).map(b=>b.getBoundingClientRect().toJSON()))
+    assert.ok(bounds.length>=3&&bounds.every(b=>b.left>=-1&&b.right<=321&&b.width>=40))
+  })
+
   await run(
     'center swipe opens the drawer, reverses and cancels cleanly without stealing vertical or input gestures',
     async (page) => {

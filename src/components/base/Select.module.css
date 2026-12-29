@@ -13,7 +13,7 @@
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 14px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .trigger span {
@@ -23,7 +23,7 @@
 }
 .trigger svg {
   flex-shrink: 0;
-  margin-left: 9px;
+  margin-inline-start: 9px;
   color: var(--fs-secondary-text);
   transition: transform var(--fs-duration-quick) var(--fs-ease-out);
 }
@@ -47,7 +47,7 @@
 .pill small {
   font: inherit;
   color: var(--fs-secondary-text);
-  margin-right: 8px;
+  margin-inline-end: 8px;
 }
 @media (prefers-reduced-motion: reduce) {
   .trigger svg {
@@ -74,7 +74,7 @@
   flex: none;
   width: 26px;
   height: 26px;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   border-radius: 8px;
   background: var(--fs-settings-canvas);
 }
@@ -97,7 +97,7 @@
 }
 .trigger.settingRow > svg {
   width: 12px;
-  margin-left: 2px;
+  margin-inline-start: 2px;
 }
 .trigger.settingRow[aria-expanded='true'] {
   color: var(--fs-accent-text);
@@ -139,7 +139,12 @@
 .settingValue {
   max-width: 54%;
   font-size: 13px;
-  text-align: right;
+  text-align: end;
+}
+:global([data-settings-page='appearance']) .trigger .settingValue,
+.swatchedValue > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .swatchedValue {
   display: inline-flex;

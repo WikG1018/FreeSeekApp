@@ -1,3 +1,4 @@
+import { isChinese } from '../../i18n/locales.js'
 import { useEffect, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useSettings } from '../../services/settings.js'
@@ -67,7 +68,7 @@ export const TaskReminder = ({
             setBusy(true)
             setNotice(undefined)
             try {
-              const result = await scheduleTaskReminder(sessionId, date, daily, locale === 'zh-CN')
+              const result = await scheduleTaskReminder(sessionId, date, daily, isChinese(locale))
               if (result.scheduled) {
                 setSaved({ at: date, daily })
                 setExpanded(false)

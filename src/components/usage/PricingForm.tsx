@@ -1,3 +1,4 @@
+import { decimalText, localizedDecimalInput, parsePrice } from '../../i18n/numbers.js'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { providerModelLabel, useProviders } from '../../services/providers.js'
@@ -246,10 +247,13 @@ const priceEditor = (model: PricingModel, current?: ModelPricing, draft?: Draft)
   }
   const baseline = draft?.restoreDefaults ? model.defaults : current
   const values = Object.fromEntries(
-    fields.map(({ key }) => [key, draft?.values[key] ?? String(baseline?.[key] ?? '')])
+    fields.map(({ key }) => [
+      key,
+      draft?.values[key] ?? (baseline?.[key] === undefined ? '' : decimalText(baseline[key])),
+    ])
   )
   const parsed = Object.fromEntries(
-    fields.map(({ key }) => [key, values[key].trim() ? Number(values[key]) : NaN])
+    fields.map(({ key }) => [key, parsePrice(values[key])])
   ) as FlashPricing
   const rateChanged = (key: PriceKey) =>
     current?.[key] === undefined ? values[key].trim() !== '' : parsed[key] !== current[key]
@@ -294,8 +298,9 @@ const ModelPrices = ({
   const input = (key: PriceKey, label: string, unitId: string) => (
     <input
       className={styles.input}
-      type="number"
+      type={localizedDecimalInput() ? 'text' : 'number'}
       inputMode="decimal"
+      dir="ltr"
       min="0"
       step="any"
       placeholder={t('usagePricingUnset')}
@@ -344,8 +349,8 @@ const ModelPrices = ({
       showTokenUnit ||= !search
       changes.push({
         label: period ? t(period) + ' · ' + t(label) : t(label),
-        before: before === undefined ? t('usagePricingUnset') : String(before),
-        after: after === undefined ? t('usagePricingUnset') : String(after),
+        before: before === undefined ? t('usagePricingUnset') : decimalText(before),
+        after: after === undefined ? t('usagePricingUnset') : decimalText(after),
         unit: search ? t('usagePricingSearchUnit') : undefined,
       })
     }

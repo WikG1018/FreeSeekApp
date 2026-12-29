@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { isTranslationKey, translate, type TranslationMessage } from '../../i18n/index.js'
 import { classifyStatus, describeKnownApiError } from '../api/errors.js'
 import { contextWasRejected, isCompressionFailure } from './contextCompression.js'
@@ -29,7 +30,7 @@ export const previousOfficialTurnLimit = (reply: AssistantMessage) => {
 
 // 导入的历史可能来自旧版本，计数不一定是数字；非数字原样展示，避免出现 NaN。
 const formatCount = (value: unknown) =>
-  typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString() : String(value)
+  typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString(displayLocale()) : String(value)
 
 const getTemplateText = (reply: AssistantMessage) =>
   reply.blocks

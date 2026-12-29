@@ -1,3 +1,4 @@
+import { isChinese, languageNames } from '../../i18n/locales.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import type { MessageStreamEvent, StopReason } from '../api/types.js'
 import { streamProviderMessage } from '../api/providerClient.js'
@@ -23,7 +24,7 @@ const clean = (text: string) =>
   text
     .trim()
     .replace(/^```[^\n]*\n([\s\S]*?)\n?```$/, '$1')
-    .replace(/^(?:音色描述|音色|voice description|voice)\s*[:：]\s*/i, '')
+    .replace(/^(?:音色描述|音色|voice description|voice|声の説明|목소리 설명|descripción de la voz|описание голоса|descrição da voz|description de la voix|stimmbeschreibung|deskripsi suara|mô tả giọng|وصف الصوت)\s*[:：]\s*/i, '')
     .replace(/^["「『“]|["」』”]$/g, '')
     .replace(/\s*\n\s*/g, ' ')
     .trim()
@@ -63,11 +64,14 @@ export const regenerateVoiceDescription = async (
   signal: AbortSignal
 ): Promise<string> => {
   signal.throwIfAborted()
-  const english = useSettings.getState().locale === 'en-US'
-  const prompt = english ? PROMPT_EN : PROMPT
+  const { locale } = useSettings.getState()
+  const chinese = isChinese(locale)
+  const prompt = chinese
+    ? locale === 'zh-TW' ? PROMPT + '請用繁體中文。' : PROMPT
+    : PROMPT_EN.replace('English', languageNames[locale])
   const gender = role.voiceGender ?? voiceGenderFromDescription(role.description ?? '')
   const importance = { lead: '主角', supporting: '次要', extra: '路人' }
-  const ask = (english ? [
+  const ask = (!chinese ? [
     `Character: ${role.name}`,
     role.aliases.length && `Aliases: ${role.aliases.join(', ')}`,
     role.nature.trim() && `Personality: ${role.nature.trim()}`,

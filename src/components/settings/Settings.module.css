@@ -30,7 +30,7 @@
   overflow: hidden;
   background: var(--fs-settings-canvas);
   color: var(--dsw-alias-label-primary);
-  transform: translateX(100%);
+  transform: translateX(calc(100% * var(--fs-inline-sign, 1)));
   transition: transform var(--settings-motion) cubic-bezier(0.22, 0.74, 0.22, 1);
 }
 .page:focus {
@@ -201,12 +201,12 @@
 }
 @keyframes forward {
   from {
-    transform: translateX(8px);
+    transform: translateX(calc(8px * var(--fs-inline-sign, 1)));
   }
 }
 @keyframes backward {
   from {
-    transform: translateX(-6px);
+    transform: translateX(calc(-6px * var(--fs-inline-sign, 1)));
   }
 }
 .section {
@@ -255,7 +255,7 @@
   font-size: 15px;
   line-height: 1.45;
   color: var(--dsw-alias-label-primary);
-  text-align: left;
+  text-align: start;
 }
 .row + .row::before,
 .choiceRow + .choiceRow::before,
@@ -441,7 +441,7 @@ button.row:active:not(:disabled),
 .toggleThumb {
   position: absolute;
   top: 3px;
-  left: 3px;
+  inset-inline-start: 3px;
   width: 19px;
   height: 19px;
   border-radius: 50%;
@@ -454,7 +454,7 @@ button.row:active:not(:disabled),
 }
 .usageToggle[aria-checked='true'] .toggleThumb {
   background: var(--dsw-alias-label-primary-foreground);
-  transform: translateX(17px);
+  transform: translateX(calc(17px * var(--fs-inline-sign, 1)));
 }
 .choiceRow {
   justify-content: space-between;
@@ -522,7 +522,7 @@ button.row:active:not(:disabled),
 .themeChoice > svg {
   position: absolute;
   top: 4px;
-  right: 4px;
+  inset-inline-end: 4px;
   width: 12px;
   height: 12px;
   padding: 2px;
@@ -794,7 +794,7 @@ button.row:active:not(:disabled),
   cursor: default;
 }
 .keyActions {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 .keyMask {
   flex: 1 1 88px;
@@ -848,7 +848,7 @@ button.row:active:not(:disabled),
 .updateCheck .rowValue {
   white-space: normal;
   overflow-wrap: anywhere;
-  text-align: right;
+  text-align: end;
 }
 @media (max-width: 420px) {
   .row.updateCheck {
@@ -862,7 +862,7 @@ button.row:active:not(:disabled),
   .updateCheck .rowValue {
     grid-column: 1;
     max-width: none;
-    text-align: left;
+    text-align: start;
   }
 }
 @media (max-width: 375px) {
@@ -1031,7 +1031,7 @@ button.row:active:not(:disabled),
   padding: 14px 18px 9px;
 }
 .page[data-split='true'] .title {
-  text-align: left;
+  text-align: start;
   font-size: 21px;
 }
 .page[data-split='true'] .detail {

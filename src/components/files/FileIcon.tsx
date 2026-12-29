@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-const IMAGE_EXTS = ['JPG', 'JPEG', 'PNG', 'GIF', 'WEBP', 'BMP', 'SVG', 'HEIC', 'TIF', 'TIFF']
+const IMAGE_EXTS = ['JPG', 'JPEG', 'PNG', 'GIF', 'WEBP', 'BMP', 'SVG', 'HEIC', 'HEIF', 'TIF', 'TIFF']
 const TABLE_EXTS = ['XLS', 'XLSX', 'CSV']
 const PPT_EXTS = ['PPT', 'PPTX']
 

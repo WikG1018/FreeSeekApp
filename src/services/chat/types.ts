@@ -181,6 +181,10 @@ export type ContextSummary = {
   retainedRanges?: ContextRoundRange[]
   /** Verified reasons for preserved rounds. Older summaries can have ranges without a reason. */
   retainedReasons?: CompressionRetainedReason[]
+  /** Outside a one-time selection. These originals may be compressed normally later. */
+  deferredRanges?: ContextRoundRange[]
+  /** For non-prefix selections, insert notes at their original position in the request. */
+  positioned?: true
   /** Historical notes for recovered rounds, independent of the editable main summary. */
   supplements?: ContextSummarySupplement[]
   signature: string
@@ -238,6 +242,21 @@ export type CompressionRetainedReason = ContextRoundRange & {
     | 'no-savings'
 }
 
+/** A pair of smaller requests for one refused excerpt. Save the sibling before moving on. */
+export type CompressionSplit = ContextRoundRange & {
+  middle?: number
+  leftAccepted?: boolean
+}
+
+export type CompressionSelection = {
+  kind: 'range' | 'repair' | 'deferred'
+  /** Original (not projected) turn numbers, in ascending order. Never includes a completed note. */
+  ranges: ContextRoundRange[]
+  /** Projected boundaries of already declined groups. Never send these whole again. */
+  declined: ContextRoundRange[]
+  priorSignature?: string
+}
+
 export type CompressionLeafWork = {
   end: number
   reductions: number
@@ -288,6 +307,11 @@ export type CompressionCheckpoint = {
   nodes?: CompressionNode[]
   retainedReasons?: CompressionRetainedReason[]
   leafWork?: CompressionLeafWork
+  /** End offsets of pending right siblings for technical, intra-excerpt reductions. */
+  leafBoundaries?: number[]
+  splitQueue?: CompressionSplit[]
+  splitCalls?: number
+  selection?: CompressionSelection
   mergeWork?: CompressionMergeWork
   priorMergeAttempted?: true
   /** Already refused original rounds beyond a restarted cursor. */

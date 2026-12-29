@@ -128,6 +128,23 @@ public final class DeviceRuntimePlugin extends Plugin {
             throw new RuntimeFailure("runtime-space");
         return dir;
     }
+    private File installerDir() throws IOException {
+        File root = hostDir();
+        File folder = new File(root, "installer");
+        if (!folder.isDirectory() && !folder.mkdir() && !folder.isDirectory()) {
+            throw new RuntimeFailure("runtime-space");
+        }
+        // Preserve a staged installation across an upgrade. prepareInstaller rechecks the APK.
+        for (String name : new String[]{"verified.apk", "staged.apk"}) {
+            File old = new File(root, name);
+            File dest = new File(folder, name);
+            if (old.isFile() && !dest.exists() && !old.renameTo(dest) && !dest.isFile()) {
+                throw new RuntimeFailure("runtime-space");
+            }
+        }
+        return folder;
+    }
+
     private String jobId(PluginCall call) throws IOException {
         String id = call.getString("id", "");
         if (!id.matches("[a-zA-Z0-9_-]{1,110}"))
@@ -342,7 +359,7 @@ public final class DeviceRuntimePlugin extends Plugin {
             value.put("downloadBytes", m.getLong("bytes")).put("installedBytes", m.getLong("installedBytes"));
         long id = prefs().getLong("download", -1);
         if (present) {
-            File dir = hostDir();
+            File dir = installerDir();
             File installer = new File(dir, "verified.apk");
             if (id >= 0 || installer.isFile()) {
                 DiagnosticsLog.record(getContext(), "chat", "agent.runtime.install.detected", new JSObject());
@@ -355,7 +372,7 @@ public final class DeviceRuntimePlugin extends Plugin {
         }
         if (m == null)
             return value;
-        if (new File(hostDir(), "verified.apk").isFile()) {
+        if (new File(installerDir(), "verified.apk").isFile()) {
             value.put("downloadState", "ready");
         } else if (id >= 0)
             readDownloadState(value, id, m.getLong("bytes"));
@@ -456,7 +473,7 @@ public final class DeviceRuntimePlugin extends Plugin {
 
     @RequiresApi(Build.VERSION_CODES.P)
     private File prepareInstaller(JSONObject m) throws Exception {
-        File dir = hostDir();
+        File dir = installerDir();
         File apk = new File(dir, "verified.apk");
         File staging = new File(dir, "staged.apk");
         long id = prefs().getLong("download", -1);

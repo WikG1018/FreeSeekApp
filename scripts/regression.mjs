@@ -20,6 +20,7 @@ import { runConversationBranchCases } from './test/conversation-branch-cases.mjs
 import { runRoleVoiceCases } from './test/role-voice-cases.mjs'
 import { runInterfaceCases } from './test/interface-cases.mjs'
 import { runComposeAndShareCases } from './test/compose-and-share-cases.mjs'
+import { runCompressionRangeCases } from './test/compression-range-cases.mjs'
 import { runCompressionCases } from './test/compression-cases.mjs'
 import { runCompressionEntryCases } from './test/compression-entry-cases.mjs'
 import { runCompressionQueueCases } from './test/compression-queue-cases.mjs'
@@ -30,6 +31,7 @@ import { runCompressionStorageCases } from './test/compression-storage-cases.mjs
 import { runDesktopCases } from './test/desktop-cases.mjs'
 import { runUpgradeSafetyCases } from './test/upgrade-safety-cases.mjs'
 import { runImageSearchCases } from './test/image-search-cases.mjs'
+import { runInternationalCases } from './test/international-cases.mjs'
 import { runAssistantCases } from './test/assistant-cases.mjs'
 import { runAgentWorkflowCases } from './test/agent-workflow-cases.mjs'
 import { runTaskModeCases } from './test/task-mode-cases.mjs'
@@ -211,6 +213,7 @@ try {
   await mkdir(resolve(root, 'tmp/regression'), { recursive: true })
   await runCompressionEntryCases(run)
   await runCompressionQueueCases(run)
+  await runCompressionRangeCases(run)
   await runCompressionCases(run)
   await runCompressionOutputCases(run)
   await runCompressionAuditCases(run)
@@ -229,6 +232,7 @@ try {
   })
   await runProviderCases({ run })
   await runAttachmentRecallCases(run)
+  await runInternationalCases(run)
   await runImmersiveCases({ run })
   await runImportCases({ run })
   await runNavigationCases({ run })

@@ -74,26 +74,20 @@
   opacity: 0.85;
 }
 
-.agentThinkingToggle .thoughtChevron {
-  margin-inline-start: 0;
-}
 
 .title[data-writing] .thoughtChevron {
   opacity: 0;
 }
 
-.title[aria-expanded='true'] .thoughtChevron,
-.agentThinkingToggle[aria-expanded='true'] .thoughtChevron {
+.title[aria-expanded='true'] .thoughtChevron {
   transform: rotate(90deg);
 }
 
-.title[data-thinking],
-.agentThinking[data-live] .agentThinkingToggle {
+.title[data-thinking] {
   color: var(--fs-accent-text);
 }
 
-.titleText,
-.agentThinkingText {
+.titleText {
   font-variant-numeric: tabular-nums;
 }
 
@@ -107,19 +101,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .title,
-  .agentThinkingToggle {
+  .title {
     transition: color 160ms var(--fs-ease-out);
   }
 
-  .title[data-thinking] .titleIcon,
-  .agentThinking[data-live] .agentThinkingIcon {
+  .title[data-thinking] .titleIcon {
     animation: thought-breathe 1.8s ease-in-out infinite;
   }
 
-  .agentThinking[data-live] .agentThinkingText {
-    animation: thought-label-breathe 1.8s ease-in-out infinite;
-  }
 
   .thoughtChevron {
     transition:
@@ -129,7 +118,6 @@
 
   .phaseText,
   .title[data-writing] .titleText,
-  .agentThinkingBody,
   .steps[data-expanded-thought] > .content {
     animation: reply-detail-in 160ms var(--fs-ease-out) both;
   }
@@ -142,11 +130,6 @@
   }
 }
 
-@keyframes thought-label-breathe {
-  50% {
-    opacity: 0.8;
-  }
-}
 
 @keyframes reply-detail-in {
   from {
@@ -159,12 +142,10 @@
   overflow: hidden;
 }
 /* Measure the five-line destination without replacing the outgoing text mid-fold. */
-.steps[aria-hidden='true'],
-.agentThoughtPanel[aria-hidden='true'] {
+.steps[aria-hidden='true'] {
   position: relative;
 }
-.steps[aria-hidden='true'] > .thoughtPreviewFrame,
-.agentThoughtPanel[aria-hidden='true'] > .thoughtPreviewFrame {
+.steps[aria-hidden='true'] > .thoughtPreviewFrame {
   position: absolute;
   inset: 0 0 auto;
   visibility: hidden;
@@ -485,112 +466,6 @@
   gap: 4px;
   margin: 5px 0 10px;
 }
-.agentThinking {
-  min-width: 0;
-}
-.agentThinking:not([data-testid]) {
-  display: contents;
-}
-.agentThoughtPanel:empty {
-  display: none;
-}
-.trace {
-  min-width: 0;
-  width: min(100%, 620px);
-}
-.traceToggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 36px;
-  max-width: 100%;
-  padding: 3px 2px 3px 0;
-  border: 0;
-  background: transparent;
-  color: var(--fs-secondary-text);
-  font: inherit;
-  font-size: 13px;
-  text-align: start;
-  cursor: pointer;
-}
-.traceToggle > svg {
-  flex: none;
-  transition: transform var(--fs-duration-fast) var(--fs-ease-out);
-}
-.traceToggle > span:first-of-type {
-  flex: none;
-}
-.traceToggle[aria-expanded='true'] > svg {
-  transform: rotate(90deg);
-}
-.traceSummary {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.traceToggle:focus-visible,
-.traceBody:focus-visible {
-  outline: 2px solid var(--fs-focus);
-  outline-offset: 2px;
-}
-.traceBody {
-  display: grid;
-  gap: 2px;
-  max-height: min(45vh, 340px);
-  box-sizing: border-box;
-  margin-inline-start: 5px;
-  padding: 3px 8px;
-  border-inline-start: 1px solid var(--fs-line);
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.traceTiming {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 12px;
-  padding-block: 4px;
-  color: var(--fs-secondary-text);
-  font-size: 12px;
-  line-height: 1.5;
-  font-variant-numeric: tabular-nums;
-}
-@media (prefers-reduced-motion: reduce) {
-  .traceToggle > svg { transition: none; }
-}
-.agentThinkingToggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--fs-secondary-text);
-  font: inherit;
-  font-size: 0.875rem;
-  text-align: start;
-  cursor: pointer;
-}
-.agentThinkingToggle:focus-visible {
-  outline: 2px solid var(--fs-focus);
-  outline-offset: 1px;
-  border-radius: 5px;
-}
-.agentThinkingIcon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-}
-.agentThinkingBody {
-  padding-inline-start: 10px;
-  margin-inline-start: 6px;
-  border-inline-start: 1px solid var(--fs-line);
-  color: var(--fs-secondary-text);
-  overflow-wrap: anywhere;
-}
 .activity {
   display: inline-flex;
   align-items: center;
@@ -620,8 +495,6 @@
 }
 
 .area[data-motion-paused] .title[data-thinking] .titleIcon,
-.agentArea[data-motion-paused] .agentThinking[data-live] .agentThinkingIcon,
-.agentArea[data-motion-paused] .agentThinking[data-live] .agentThinkingText,
 .area[data-motion-paused] .activityDots i {
   animation-play-state: paused;
 }

@@ -13,6 +13,7 @@ import { sessionOriginalIds, settleStoredHistory } from './sessionData.js'
 import type { PendingSend, PendingSendMove, PendingSendRecord } from './pendingSend.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { useStorageHeadroom } from '../storageHeadroom.js'
+import { type BrowserOriginal, readableOriginal, writeWithOriginals } from './history/browserOriginal.js'
 import { blobChunks, jsonBlob } from './history/jsonBlob.js'
 import {
   browserHistoryLocks,
@@ -40,7 +41,9 @@ export type StoredFile = {
   id: string
   blob: Blob
 }
-type ArchivedFile = (StoredFile | { id: string; disk: DiskOriginal }) & { revision?: string }
+type ArchivedFile = ({ id: string; blob: BrowserOriginal } | { id: string; disk: DiskOriginal }) & { revision?: string }
+const readableFile = (file?: ArchivedFile) =>
+  file && 'blob' in file ? { ...file, blob: readableOriginal(file.blob) } : file
 type FileHeader = { id: string; bytes: number; disk?: DiskOriginal; revision?: string }
 const fileHeaders = (files: object): Promise<FileHeader[]> | undefined =>
   'fileHeaders' in files && typeof files.fileHeaders === 'function' ? files.fileHeaders() : undefined
@@ -107,7 +110,7 @@ type WorkspaceImportReceipt = { id: string; keep: string[] }
 type HistoryState = boolean | StartupPagePreference |
   { usageIndex: UsageIndexRow } |
   { activeChat: string | null } | { vaultCommit: string } | { workspaceImport: WorkspaceImportReceipt } | CompressionRecord |
-  { pendingSend: PendingSendRecord } | { pendingOriginal: Blob }
+  { pendingSend: PendingSendRecord } | { pendingOriginal: BrowserOriginal }
 
 export interface ChatDB extends DBSchema {
   /** Each pair can be active or staging. IndexedDB commits the selection with the chat list. */
@@ -669,7 +672,7 @@ export const readPendingOriginals = async (id: string, item: PendingSend): Promi
     if (!value || typeof value !== 'object' || !('pendingOriginal' in value)) {
       throw new Error('A pending attachment could not be read')
     }
-    return { id: fileId, blob: value.pendingOriginal }
+    return { id: fileId, blob: readableOriginal(value.pendingOriginal) }
   })
   const [files] = await Promise.all([Promise.all(reads), tx.done])
   return files
@@ -685,7 +688,7 @@ export const savePendingSends = async (
   before: PendingSendRecord | undefined,
   after: PendingSendRecord | undefined,
   changed: { id: string; files?: StoredFile[] }
-) => {
+) => writeWithOriginals(changed.files ?? [], async (files, bytes) => {
   const { state, sessions, tx } = await historyTransaction('readwrite', true)
   try {
     const [found, active] = await Promise.all([sessions.getKey(id), state.get(pendingSendKey(id))])
@@ -693,15 +696,15 @@ export const savePendingSends = async (
       throw new ChangedSessionError()
     }
     await state.delete(pendingOriginalKeys(id, changed.id))
-    for (const file of changed.files ?? []) {
-      await state.put({ pendingOriginal: file.blob }, pendingOriginalPrefix(id, changed.id) + file.id)
+    for (const file of files) {
+      await state.put({ pendingOriginal: bytes?.get(file.id) ?? file.blob }, pendingOriginalPrefix(id, changed.id) + file.id)
     }
     await Promise.all([writePendingRecord(state, id, after), tx.done])
   } catch (error) {
     abortTransaction(tx)
     throw error
   }
-}
+})
 
 const deletePendingSends = (state: HistoryStateWriter, id: string) => Promise.all([
   state.delete(pendingSendKey(id)), state.delete(pendingOriginalKeys(id)),
@@ -1465,7 +1468,7 @@ export const vaultOriginal = async (id: string, staging: boolean) => {
   const view = await historyTransaction('readonly')
   const [file] = await Promise.all([(staging ? view.stagingFiles : view.files).get(id), view.tx.done])
   if (!file || 'disk' in file || file.revision) {
-    return file
+    return readableFile(file)
   }
   // Legacy Blob records have no version. Stamp the current bytes in the same transaction that reads them.
   const write = await historyTransaction('readwrite')
@@ -1476,7 +1479,7 @@ export const vaultOriginal = async (id: string, staging: boolean) => {
     await store.put(current)
   }
   await write.tx.done
-  return current
+  return readableFile(current)
 }
 
 /** Read a group of originals together and stamp legacy records before copying them. */
@@ -1508,12 +1511,12 @@ export const vaultOriginals = async (ids: readonly string[], staging: boolean) =
       write.tx.done,
     ])
     for (const [id, file] of stamped) {
-      result.set(id, file)
+      result.set(id, readableFile(file))
     }
   }
   ids.forEach((id, index) => {
     if (!result.has(id)) {
-      result.set(id, files[index])
+      result.set(id, readableFile(files[index]))
     }
   })
   return result
@@ -1797,7 +1800,7 @@ export const saveSession = async (
     originalVersions?: ReadonlyMap<string, string | null>
     pendingMove?: PendingSendMove
   } = {}
-): Promise<CompressionCharge[] | undefined> => {
+): Promise<CompressionCharge[] | undefined> => writeWithOriginals(files, async (originalsToWrite, bytes) => {
   const started = performance.now()
   const summary = { ...storedSummary(session), revision: createId() }
   const snapshot = !commitCompression && edit?.compressionRevision
@@ -1849,8 +1852,8 @@ export const saveSession = async (
           committedCharges = mergeCompressionCharges(session.compressionUsage, progress?.charges)
           await history.state.delete(compressionKey(session.id))
         }
-        for (const file of files) {
-          await history.files.put({ ...file, revision: createId() })
+        for (const file of originalsToWrite) {
+          await history.files.put({ ...file, blob: bytes?.get(file.id) ?? file.blob, revision: createId() })
         }
         if (originals) {
           for (const id of summary.fileIds) {
@@ -1918,7 +1921,7 @@ export const saveSession = async (
     }
   }
   return committedCharges
-}
+})
 
 /** Serialize this window’s snapshots and compare the revision again inside each write transaction. */
 const serializeSessionEdit = <T>(edit: EditVersion, write: () => Promise<T>) => {
@@ -2131,13 +2134,13 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
   }
 }
 
-const putFiles = async (staging: boolean, files: ArchivedFile[]) => {
+const putFiles = async (staging: boolean, originals: ArchivedFile[]) => writeWithOriginals(originals, async (files, bytes) => {
   const history = await historyTransaction('readwrite')
   const store = staging ? history.stagingFiles : history.files
   try {
     // Capture synchronous quota/clone errors as well as asynchronous aborts of earlier requests.
     await Promise.all(files.map(async (file) =>
-      store.put('disk' in file ? file : { ...file, revision: createId() })
+      store.put('disk' in file ? file : { ...file, blob: bytes?.get(file.id) ?? file.blob, revision: createId() })
     ))
     if (staging && files.length) {
       await history.state.put(true, INCOMPLETE_STAGING_KEY)
@@ -2154,7 +2157,7 @@ const putFiles = async (staging: boolean, files: ArchivedFile[]) => {
     abortTransaction(history.tx)
     throw error
   }
-}
+})
 
 export const saveFiles = async (files: StoredFile[]): Promise<void> => {
   await putFiles(false, files)
@@ -2207,7 +2210,7 @@ export const saveSessionCopy = async (session: Session, files?: StoredFile[]): P
 
 export const loadFile = async (id: string): Promise<Blob | undefined> => {
   const record = await loadFileRecord(id)
-  return record && ('disk' in record ? readDiskOriginal(record.disk) : record.blob)
+  return record && ('disk' in record ? readDiskOriginal(record.disk) : readableOriginal(record.blob))
 }
 
 const diskKeys = async (files: {

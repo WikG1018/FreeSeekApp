@@ -1,3 +1,14 @@
+import {
+  foreignFiction,
+  foreignForgetTarget,
+  foreignNegative,
+  foreignPreference,
+  foreignSecret,
+  foreignTemporary,
+  foreignThird,
+  foreignTopic,
+  internationalForget,
+} from '../language/preferences.js'
 export type AutoPreference = {
   text: string
   topic?: string
@@ -37,6 +48,9 @@ const preferenceCue =
 export const isMemoryEvidence = (text: string) =>
   !!text.trim() &&
   !/^(?:[>“「『"'‘\x60]|[-*] )/u.test(text.trim()) &&
+  !foreignTemporary.test(text) &&
+  !foreignFiction.test(text) &&
+  !foreignThird.test(text) &&
   !temporary.test(text) &&
   !imagined.test(text)
 const formatKey = (topic: string) =>
@@ -90,6 +104,8 @@ export const automaticPreference = (input: string, stored = false): AutoPreferen
     if (!isMemoryEvidence(sentence)) {
       continue
     }
+    const localized = foreignPreference(sentence)
+    if (localized) {return localized}
     const prefix = enduring.exec(sentence)
     if (stored || prefix || habit.test(sentence)) {
       const preference = parsePreference(prefix ? sentence.slice(prefix[0].length) : sentence)
@@ -136,11 +152,13 @@ const parsePreference = (statement: string): AutoPreference | undefined => {
 
 const thirdPerson =
   /(?:同事|客户|朋友|同学|老板|家人|他|她|别人)(?:说|希望|喜欢|偏好|要求|想|习惯|叫)|(?:他说|她说|转述|据说|请翻译|帮我翻译|(?:he|she|they|my \w+) (?:said|wants?|prefers?|likes?))/iu
-export const sensitiveMemory = (text: string) =>
+export const sensitiveMemory = (text: string) => foreignSecret(text) ||
   /(?:验证码|校验码|动态码|短信码|口令|密码|密钥|令牌|卡号|银行卡|信用卡|身份证号?|收货地址|住址|家庭地址|详细地址|门牌号|支付码|安全码|助记词|私钥|(?:api[ _-]?key|access[ _-]?token|verification code|passcode|password|secret key|otp|cvv|credit card|my address|shipping address)\b)\s*(?:是|为|is|[:：=])?\s*[^\s，。]{2,}|(?:路|街|巷|大道)\s*\d{1,5}\s*号|(?:\d[ -]?){15,19}(?!\d)|\b\d{4,8}\s*(?:是我的?|is my)\s*(?:验证码|密码|otp)/iu.test(
     text.normalize('NFKC')
   )
 export const profileTopic = (text: string) => {
+  const localized = foreignTopic(text)
+  if (localized) {return localized}
   if (/^(?:我叫|我的名字是|叫我|称呼我|请叫我|call me |my name is )/iu.test(text)) {
     return 'name'
   }
@@ -192,9 +210,14 @@ export function preferences(input: string) {
     return []
   }
   for (const sentence of statements(input)) {
+    const localized = isMemoryEvidence(sentence) ? foreignPreference(sentence) : undefined
+    if (localized) {
+      found.set(localized.topic ?? localized.text, localized)
+      continue
+    }
     let carry = false
     for (const clause of sentence
-      .replace(/^(记住|以后|今后|from now on)[，,]\s*/iu, '$1 ')
+      .replace(/^((?:请|麻烦)?(?:帮我)?记住|以后|今后|from now on)[，,]\s*/iu, '$1 ')
       .replace(
         /[,，]\s*(?:但(?:是)?|不过|只是|可)?(?=今天|这次|本次|临时|这回|本轮|明天|昨天|周[一二三四五六日天]|星期|下周|今晚|for this|just this)/giu,
         '，这次'
@@ -252,7 +275,7 @@ export function preferences(input: string) {
 
 const forgetCommand =
   /^(?:请|麻烦|帮我|请帮我)?(?:忘掉|忘记|忘了|别再记住?|不要再记住?|删除关于|删除记忆[：:]|(?:please )?forget (?:my |that )?)/iu
-export const isForgetRequest = (input: string) => forgetCommand.test(input.trim())
+export const isForgetRequest = (input: string) => forgetCommand.test(input.trim()) || internationalForget(input)
 export const forgetMatches = (target: string, note: { topic?: string; text: string }) => {
   const topic = effectiveTopic(note)
   if (target.startsWith('subject:')) {
@@ -278,6 +301,7 @@ export function forgetTopic(input: string) {
   if (!isMemoryEvidence(input) || thirdPerson.test(input)) {
     return
   }
+  if (internationalForget(input)) {return foreignForgetTarget(input)}
   const food = /^我现在(?:也)?可以(?:喝|吃)(.{1,10}?)了[。！!]?$/u.exec(input)
   if (food) {
     return 'food:' + food[1]
@@ -388,7 +412,7 @@ const termsFor = (text: string) => {
     )
   return new Set(
     clean
-      .match(/[a-z0-9]+|[\u3400-\u9fff](?=[\u3400-\u9fff])/gu)
+      .match(/[\p{Script=Latin}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Arabic}\p{N}]+|[\u3400-\u9fff](?=[\u3400-\u9fff])/gu)
       ?.filter(
         (t) =>
           ![
@@ -413,7 +437,7 @@ const termsFor = (text: string) => {
 }
 const phrases = (text: string) =>
   new Set(
-    [...text.toLowerCase().matchAll(/(?=([\u3400-\u9fff]{2}))|[a-z0-9]{3,}/gu)]
+    [...text.toLowerCase().matchAll(/(?=([\u3400-\u9fff]{2}))|[\p{Script=Latin}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Arabic}\p{N}]{3,}/gu)]
       .map((m) => m[1] ?? m[0])
       .filter(
         (t) =>
@@ -442,8 +466,8 @@ export function evidenceKeys(text: string) {
 export const compatibleEvidence = (a: string, b: string) => {
   if (
     a.trim() === b.trim() ||
-    /(?:不要|不想|不喜欢|不喝|不吃|讨厌|never|don't)/iu.test(a) !==
-      /(?:不要|不想|不喜欢|不喝|不吃|讨厌|never|don't)/iu.test(b)
+    (foreignNegative.test(a)||/(?:不要|不想|不喜欢|不喝|不吃|讨厌|never|don't)/iu.test(a)) !==
+      (foreignNegative.test(b)||/(?:不要|不想|不喜欢|不喝|不吃|讨厌|never|don't)/iu.test(b))
   ) {
     return false
   }
@@ -469,8 +493,8 @@ export const supportedConclusion = (text: string, quotes: string[], evidence: st
     return false
   }
   if (
-    /(?:不喜欢|不要|不喝|讨厌|never|don't)/iu.test(text) !==
-    /(?:不喜欢|不要|不喝|讨厌|never|don't)/iu.test(joined)
+    (foreignNegative.test(text)||/(?:不喜欢|不要|不喝|讨厌|never|don't)/iu.test(text)) !==
+    (foreignNegative.test(joined)||/(?:不喜欢|不要|不喝|讨厌|never|don't)/iu.test(joined))
   ) {
     return false
   }
@@ -479,7 +503,7 @@ export const supportedConclusion = (text: string, quotes: string[], evidence: st
     .replace(/(?:喜欢|偏好|希望|通常|用户|prefer|usually|like|[我把的要有先更用请让])/gu, '')
   return (
     stripped.length > 0 &&
-    (stripped.match(/[a-z0-9]+|[\u3400-\u9fff]/gu) ?? []).every((t) => joined.includes(t))
+    (stripped.match(/[\p{Script=Latin}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Arabic}\p{N}]+|[\u3400-\u9fff]/gu) ?? []).every((t) => joined.includes(t))
   )
 }
 

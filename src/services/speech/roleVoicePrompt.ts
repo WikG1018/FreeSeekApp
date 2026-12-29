@@ -1,3 +1,4 @@
+import { isChinese } from '../../i18n/locales.js'
 import type { MiMoPresetVoice, VoiceRole } from './roleMarkers.js'
 import { formatRolesForPrompt } from './roleTable.js'
 
@@ -145,17 +146,22 @@ const ROLES_HEADER_ZH = '【已定角色】沿用已有角色和音色，依上�
 const ROLES_HEADER_EN =
   '[Established characters] Keep the cast and established voices. Follow the rules above when adding details. Preserve user-chosen voices:'
 
-/** 新角色声明里用中文的「主角/次要/路人」，英文界面也用这几个词，解析器两种都认 */
-export const roleVoiceRules = (locale: string, leadVoice: LeadVoiceMode) =>
-  locale === 'en-US' ? rulesEn(leadVoice) : rulesZh(leadVoice)
+// Tag keys and enum values are the wire protocol. The actual story follows the reader's language.
+export const roleVoiceRules = (locale: string, leadVoice: LeadVoiceMode) => {
+  if (isChinese(locale)) {
+    return rulesZh(leadVoice) + (locale === 'zh-TW' ? '\n故事和角色描述使用繁體中文，除非讀者另有指定。標註欄位及預設音色名稱保持原樣。' : '')
+  }
+  return rulesEn(leadVoice) + (locale === 'en-US' ? '' :
+    '\nKeep tag field names, preset names, Narrator and the enum values exactly as shown. Write the story, dialogue, tone and character descriptions in the language requested by the reader. Do not switch languages to match these examples.')
+}
 
 export const roleVoicePrompt = (
   locale: string,
   roles: ReadonlyArray<VoiceRole>,
   options: { extrasShareVoice: boolean; extraVoice: MiMoPresetVoice; leadVoice: LeadVoiceMode }
 ): string => {
-  const table = formatRolesForPrompt(roles, options)
-  const header = locale === 'en-US' ? ROLES_HEADER_EN : ROLES_HEADER_ZH
+  const table = formatRolesForPrompt(roles, options, isChinese(locale))
+  const header = isChinese(locale) ? ROLES_HEADER_ZH : ROLES_HEADER_EN
   return [roleVoiceRules(locale, options.leadVoice), table && `${header}\n${table}`]
     .filter(Boolean)
     .join('\n\n')

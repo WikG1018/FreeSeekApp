@@ -36,6 +36,17 @@ public class AppearancePlugin extends Plugin {
     @PluginMethod public void getIcon(PluginCall call) {
         call.resolve(new JSObject().put("classic", AppIcons.classic(getContext())));
     }
+    @PluginMethod public void setLanguage(PluginCall call) {
+        String language = call.getString("locale");
+        if (!AppLanguage.valid(language)) {
+            call.reject("Unsupported language");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            AppLanguage.select(getContext(), language);
+            call.resolve();
+        });
+    }
     @PluginMethod public void selectIcon(PluginCall call) {
         Boolean classic = call.getBoolean("classic");
         if (classic == null) {

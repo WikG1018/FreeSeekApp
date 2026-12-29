@@ -1,3 +1,4 @@
+import { decimalText } from '../../i18n/numbers.js'
 import clsx from 'clsx'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
@@ -39,10 +40,10 @@ import { SessionTitle } from './SessionTitle.js'
 import styles from './SessionView.module.css'
 
 const formatTokens = (value: number) =>
-  value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
+  value >= 1000 ? `${decimalText(value / 1000, 1)}k` : String(value)
 
 const formatCost = (value: number) =>
-  value === 0 || value >= 0.01 ? `¥${value.toFixed(2)}` : `¥${value.toFixed(4)}`
+  value === 0 || value >= 0.01 ? `¥${decimalText(value, 2)}` : `¥${decimalText(value, 4)}`
 
 // Text and thinking deltas replace a reply object, but usually carry no new billing data.
 const sameUsage = (before: Session, after: Session) =>

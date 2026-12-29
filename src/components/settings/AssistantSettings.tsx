@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import type { Session } from '../../services/chat/types.js'
 import { loadSession } from '../../services/chat/db.js'
@@ -20,6 +21,7 @@ import {
   revokeMemory,
   saveAgent,
   setAutomaticMemory,
+  automaticConnectionAllowed,
   setAutomaticMemoryProvider,
   useAssistantLibrary,
   usesAutomaticMemory,
@@ -256,11 +258,11 @@ export const MemoryDetailsPage = () => {
   const profiles = useProviders((state) => state.profiles)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<TranslationKey>()
-  const changeProvider = async (id: string, enabled: boolean) => {
+  const changeProvider = async (id: string, revision: string, enabled: boolean) => {
     setPending(true)
     setError(undefined)
     try {
-      await setAutomaticMemoryProvider(id, enabled)
+      await setAutomaticMemoryProvider(id, enabled, revision)
     } catch (failure) {
       setError(assistantErrorKey(failure))
     } finally {
@@ -281,13 +283,14 @@ export const MemoryDetailsPage = () => {
         <Row label={t('assistantMemoryPaused')} description={t('assistantMemoryPauseHelp')} />
         {usesAutomaticMemory(data) && profiles.length > 0 && (
           <SettingsDisclosure settingRow title={t('assistantMemoryConnectionsTitle')}>
-            {profiles.map(({ id, name }) => (
+            {profiles.map(({ id, name, revision, url }) => (
               <SwitchRow
                 key={id}
                 label={name}
                 disabled={pending}
-                checked={!data.automaticExcludedProviders?.includes(id)}
-                change={(enabled) => void changeProvider(id, enabled)}
+                description={new URL(url).host}
+                checked={automaticConnectionAllowed(data, id + ':' + revision)}
+                change={(enabled) => void changeProvider(id, revision, enabled)}
               />
             ))}
             {error && (
@@ -640,7 +643,7 @@ export const MemoryListPage = () => {
               {sourceTitle}
             </span>
           )}
-          <span>{new Date(note.updatedAt).toLocaleDateString()}</span>
+          <span>{new Date(note.updatedAt).toLocaleDateString(displayLocale())}</span>
         </span>
       </button>
     )

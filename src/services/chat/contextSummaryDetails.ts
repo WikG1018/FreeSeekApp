@@ -29,6 +29,30 @@ export const rangesContain = (ranges: ContextRoundRange[], target: ContextRoundR
 export const retainedRetryRanges = (summary?: ContextSummary) =>
   summary?.retainedReasons?.filter(({ reason }) => reason !== 'refusal') ?? []
 
+export const subtractRoundRanges = <T extends ContextRoundRange>(
+  ranges: T[],
+  cuts: ContextRoundRange[]
+): T[] =>
+  ranges.flatMap((range) => {
+    const pieces: T[] = []
+    let start = range.start
+    for (const cut of cuts) {
+      if (cut.end <= start) {
+        continue
+      }
+      if (cut.start >= range.end) {
+        break
+      }
+      if (cut.start > start) {
+        pieces.push({ ...range, start, end: cut.start })
+      }
+      start = cut.end
+    }
+    if (start < range.end) {
+      pieces.push({ ...range, start })
+    }
+    return pieces
+  })
 export const remainingSummaryChars = (summary?: ContextSummary) =>
   MAX_SUMMARY_CHARS -
   (summary?.supplements?.reduce((size, note) => size + note.text.length, 0) ?? 0)
@@ -37,7 +61,19 @@ export const validContextSummaryDetails = (summary: ContextSummary) => {
   if (summary.recentOnly && (summary.retainedReasons?.length || summary.supplements?.length)) {
     return false
   }
-  const { retainedReasons, supplements } = summary
+  const { retainedReasons, supplements, deferredRanges } = summary
+  if (summary.positioned !== undefined && (summary.positioned !== true || summary.recentOnly)) {
+    return false
+  }
+  if (
+    deferredRanges &&
+    (summary.recentOnly ||
+      !Array.isArray(deferredRanges) ||
+      !validRetainedRanges(deferredRanges, 0, summary.coveredRounds) ||
+      deferredRanges.some((r) => !rangesContain(summary.retainedRanges ?? [], r)))
+  ) {
+    return false
+  }
   if (
     retainedReasons &&
     (!Array.isArray(retainedReasons) ||
@@ -47,6 +83,17 @@ export const validContextSummaryDetails = (summary: ContextSummary) => {
           !compressionRetentionReasons.includes(range.reason) ||
           !rangesContain(summary.retainedRanges ?? [], range)
       ))
+  ) {
+    return false
+  }
+  if (
+    deferredRanges?.length &&
+    retainedReasons?.length &&
+    !validRetainedRanges(
+      [...deferredRanges, ...retainedReasons].sort((a, b) => a.start - b.start),
+      0,
+      summary.coveredRounds
+    )
   ) {
     return false
   }
@@ -85,6 +132,34 @@ export const validContextSummaryDetails = (summary: ContextSummary) => {
 const sourceDate = (timestamp: number) => new Date(timestamp).toJSON() ?? 'date unavailable'
 export const formatSummaryRoundRange = ({ start, end }: ContextRoundRange) =>
   start + 1 === end ? String(end) : start + 1 + '–' + end
+
+/** Attach a selected note to the first remaining user turn after its source. */
+export const positionedNotes = (summary: ContextSummary) => {
+  const kept = summary.retainedRanges ?? []
+  const additional = summary.supplements ?? []
+  const excluded = [...kept, ...additional.flatMap((note) => note.ranges)].sort(
+    (a, b) => a.start - b.start
+  )
+  const main = subtractRoundRanges([{ start: 0, end: summary.coveredRounds }], excluded)
+  const notes = [{ ranges: main, text: summary.text }, ...additional]
+  return notes
+    .map(({ ranges, text }) => {
+      const start = ranges[0]?.start ?? 0
+      const index = kept.reduce((n, r) => n + Math.max(0, Math.min(start, r.end) - r.start), 0)
+      const turns = ranges.map(formatSummaryRoundRange).join(', ')
+      return {
+        index,
+        start,
+        text:
+          '[Earlier conversation summary · turns ' +
+          turns +
+          ']\n' +
+          text +
+          '\n[End of earlier summary]\n\n',
+      }
+    })
+    .sort((a, b) => a.start - b.start)
+}
 
 /** Recovered notes precede the main summary and carry their original historical positions. */
 export const summarySupplementsNote = (summary?: Pick<ContextSummary, 'supplements'>) => {

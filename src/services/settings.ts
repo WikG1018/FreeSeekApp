@@ -1,3 +1,13 @@
+import { Capacitor } from '@capacitor/core'
+import { Appearance } from './appIcon.js'
+import { isReady, loadLanguage } from '../i18n/catalog.js'
+import {
+  isLocale,
+  effectiveLanguage,
+  readingDirection,
+  type Locale,
+  type LanguagePreference,
+} from '../i18n/locales.js'
 import { create } from 'zustand'
 import { diagnosticError, logEvent, registerLogSecret } from './diagnostics/log.js'
 import type { TtsVoice } from './api/speech.js'
@@ -6,7 +16,7 @@ import { DEFAULT_EXTRA_VOICE, DEFAULT_NARRATOR_VOICE, MIMO_PRESET_VOICES, type M
 import { defaultAgentTools, type AgentTool, type AgentToolPolicy } from './tasks/policy.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 
-export type Locale = 'zh-CN' | 'en-US'
+export type { Locale, LanguagePreference } from '../i18n/locales.js'
 
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
@@ -51,6 +61,9 @@ export type RoleVoiceSettings = {
 type Settings = {
   apiKey: string | null
   locale: Locale
+  languagePreference: LanguagePreference
+  loadingLanguage: Locale | null
+  languageError: 'load' | 'save' | null
   themePreference: ThemePreference
   fsTheme: FsTheme
   startupPage: StartupPagePreference
@@ -140,13 +153,9 @@ const write = (key: string, value: string | null) => {
 export const isChineseBrowser = (): boolean =>
   (typeof navigator === 'undefined' ? 'zh' : navigator.language).toLowerCase().startsWith('zh')
 
-const initialLocale = (): Locale => {
-  const saved = read(KEYS.locale)
-  if (saved === 'zh-CN' || saved === 'en-US') {
-    return saved
-  }
-  return isChineseBrowser() ? 'zh-CN' : 'en-US'
-}
+const savedLanguage = read(KEYS.locale)
+const initialPreference = isLocale(savedLanguage) ? savedLanguage : 'system'
+const initialLanguage = effectiveLanguage(initialPreference)
 
 const initialLocation = (): UserLocation | null => {
   try {
@@ -245,7 +254,10 @@ const initialRoleVoice = (): RoleVoiceSettings => {
 
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
-  locale: initialLocale(),
+  locale: isReady(initialLanguage) ? initialLanguage : 'en-US',
+  languagePreference: initialPreference,
+  loadingLanguage: null,
+  languageError: null,
   location: initialLocation(),
   themePreference: initialThemePreference(),
   fsTheme: initialFsTheme(),
@@ -335,12 +347,107 @@ useSettings.subscribe((current, previous) => {
   }
 })
 
-export const setLocale = (locale: Locale) => {
-  if (!write(KEYS.locale, locale)) {
-    return false
+// Only commit a language after both the pack and the preference have succeeded.
+// A saved locale is never erased on a failed or offline startup.
+let choiceRevision = 0
+const applyLanguagePreference = (
+  preference: LanguagePreference,
+  persist: boolean
+): boolean | Promise<boolean> => {
+  const rev = ++choiceRevision
+  const locale = effectiveLanguage(preference)
+  const commit = () => {
+    if (rev !== choiceRevision) {
+      return false
+    }
+    // The OS language may have changed again while this pack was downloading.
+    if (preference === 'system' && locale !== effectiveLanguage(preference)) {
+      return applyLanguagePreference(preference, persist)
+    }
+    if (persist && !write(KEYS.locale, preference === 'system' ? null : preference)) {
+      useSettings.setState({ languageError: 'save', loadingLanguage: null })
+      return false
+    }
+    useSettings.setState({
+      locale,
+      languagePreference: preference,
+      loadingLanguage: null,
+      languageError: null,
+    })
+    return true
   }
-  useSettings.setState({ locale })
-  return true
+  if (isReady(locale)) {
+    return commit()
+  }
+  useSettings.setState({ loadingLanguage: locale, languageError: null })
+  return loadLanguage(locale).then(commit, () => {
+    if (rev === choiceRevision) {
+      useSettings.setState({ loadingLanguage: null, languageError: 'load' })
+      logEvent('settings', 'settings.language.unavailable', { locale }, 'warn')
+    }
+    return false
+  })
+}
+export const setLocale = (preference: LanguagePreference) =>
+  (preference === 'system' || isLocale(preference)) && applyLanguagePreference(preference, true)
+
+export function initLanguage() {
+  const apply = (locale: Locale) => {
+    document.documentElement.lang = locale
+    document.documentElement.dir = readingDirection(locale)
+    // Temporary startup English must not reset the native preference or evict
+    // an existing offline language before its replacement has loaded.
+    if (locale !== effectiveLanguage(useSettings.getState().languagePreference)) {
+      return
+    }
+    if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('Appearance')) {
+      void Appearance.setLanguage({ locale }).catch((error) =>
+        logEvent('app', 'language.native-failed', diagnosticError(error), 'warn')
+      )
+    }
+    // A locale pack may have loaded before the first Service Worker took control.
+    if (
+      window.isSecureContext &&
+      !Capacitor.isNativePlatform() &&
+      /^https?:$/.test(location.protocol)
+    ) {
+      try {
+        void navigator.serviceWorker?.ready
+          .then((registration) => {
+            if (useSettings.getState().locale === locale) {
+              registration.active?.postMessage({ type: 'freeseek-language', locale })
+            }
+          })
+          .catch(() => {})
+      } catch {
+        /* Browser may block the worker. The current session can still use the pack. */
+      }
+    }
+  }
+  useSettings.subscribe((state, prev) => {
+    if (state.locale !== prev.locale || state.languagePreference !== prev.languagePreference) {
+      apply(state.locale)
+    }
+  })
+  const refresh = () => {
+    const state = useSettings.getState()
+    if (
+      !state.loadingLanguage &&
+      (state.languagePreference === 'system' || state.languageError === 'load') &&
+      state.locale !== effectiveLanguage(state.languagePreference)
+    ) {
+      void applyLanguagePreference(state.languagePreference, false)
+    }
+  }
+  window.addEventListener('languagechange', refresh)
+  window.addEventListener('online', refresh)
+  apply(useSettings.getState().locale)
+  if (!isReady(initialLanguage)) {
+    const pending = applyLanguagePreference(initialPreference, false)
+    // A slow download should not block access to the chat history.
+    return Promise.race([pending, new Promise<void>((resolve) => setTimeout(resolve, 1400))])
+  }
+  return undefined
 }
 
 export const setLocation = (value: UserLocation | null) => {

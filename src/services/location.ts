@@ -1,3 +1,4 @@
+import { type Locale } from '../i18n/locales.js'
 import { cityNames, regionCodes, regionNameOverrides, provinceNames } from './locationData.js'
 import { regionNamesFallback } from './locationRegionNames.js'
 
@@ -19,10 +20,35 @@ export type UserLocation = {
 
 const regions = new Set(regionCodes)
 
-export const getRegionName = (code: string, locale: 'zh-CN' | 'en-US'): string =>
-  regions.has(code)
-    ? (regionNameOverrides[locale][code] ?? regionNamesFallback[locale][code] ?? code)
-    : ''
+const displayNames = new Map<Locale, Intl.DisplayNames | null>()
+export const getRegionName = (code: string, locale: Locale): string => {
+  if (!regions.has(code)) {
+    return ''
+  }
+  if (locale === 'zh-CN' || locale === 'en-US') {
+    return regionNameOverrides[locale][code] ?? regionNamesFallback[locale][code] ?? code
+  }
+  if (!displayNames.has(locale)) {
+    try {
+      displayNames.set(
+        locale,
+        new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' })
+      )
+    } catch {
+      displayNames.set(locale, null)
+    }
+  }
+  try {
+    const name = displayNames.get(locale)?.of(code)
+    if (name) {
+      return name
+    }
+  } catch {
+    /* Use a stable fallback in older or partial WebViews. */
+  }
+  const base = locale === 'zh-TW' ? 'zh-CN' : 'en-US'
+  return regionNameOverrides[base][code] ?? regionNamesFallback[base][code] ?? code
+}
 
 export const normalizeLocation = (value: unknown): UserLocation | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {

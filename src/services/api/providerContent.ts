@@ -1,5 +1,6 @@
 import { attachmentBudget, base64Bytes, documentExcerpt, jsonBytes } from './attachmentBudget.js'
 import { ApiError } from './errorTypes.js'
+import { pdfParts } from '../chat/pdfParts.js'
 import { getContextRounds, getReplyText } from '../chat/reply.js'
 import type { AssistantMessage, Message, UserMessage, FileAttachment } from '../chat/types.js'
 import type { ProviderModelParameters } from '../providers.js'
@@ -197,12 +198,13 @@ export type HistoryAttachmentStats = {
 }
 
 type AttachmentContext = {
+  readLocalPdf?: boolean
   requested?: ReadonlyMap<string, string>
   query?: string
   system?: string
   extraBody?: Record<string, unknown>
 }
-type PreparedFile = { part: ProviderPart; bytes: number; excerpt?: boolean; compact?: boolean; partialWord?: boolean }
+type PreparedFile = { part: ProviderPart; following?: ProviderPart[]; bytes: number; excerpt?: boolean; compact?: boolean; partialWord?: boolean }
 const tooLarge = () => new ApiError('protocol', { key: 'providerFileTooLarge' })
 
 /** Convert only the copy for this request. Neither the source blob nor the message is changed. */
@@ -214,7 +216,8 @@ const prepareFile = async (
   budget: number,
   priority: 'current' | 'requested' | 'other',
   compact: boolean,
-  query: string
+  query: string,
+  readLocalPdf: boolean
 ): Promise<PreparedFile> => {
   const asText = (text: string) => {
     const bytes = text.length > DOCUMENT_TEXT_RETRY_BYTES ? Infinity : jsonBytes(text)
@@ -234,6 +237,23 @@ const prepareFile = async (
   }
   const large = blob.size > 16 * 1024 * 1024
   if (isPdfAttachment(file)) {
+    // The fixed DeepSeek preset uses the OpenAI-shaped transport, not file IDs.
+    // Resolve the local original here, where current and referenced files share a byte budget.
+    if (readLocalPdf) {
+      const blocks = await pdfParts(file, blob, signal, parameters.vision, Math.floor(budget * 3 / 4))
+      signal.throwIfAborted()
+      let total = 0
+      const parts = blocks.map((block): ProviderPart => {
+        if (block.type === 'text') {
+          total += jsonBytes(block.text) + 64
+          return block
+        }
+        total += block.source.data.length + 128
+        return { type: 'image', name: file.name, mime: block.source.media_type, data: block.source.data }
+      })
+      if (total > budget) {throw tooLarge()}
+      return { part: parts[0], following: parts.slice(1), bytes: total }
+    }
     const fits = !large && parameters.pdf && base64Bytes(blob.size) <= budget
     // Only use extracted text for a PDF with no graphics, annotations or scanned pages.
     if ((!fits || compact) && (parameters.pdf || priority !== 'current')) {
@@ -392,7 +412,8 @@ export const prepareProviderMessages = async (
         budget,
         optional ? 'other' : required.has(file.id) ? 'requested' : 'current',
         compact,
-        context.query ?? question.content
+        context.query ?? question.content,
+        context.readLocalPdf === true
       )
       signal.throwIfAborted()
       prepared.set(file.id, result)
@@ -466,6 +487,7 @@ export const prepareProviderMessages = async (
         })
       }
       content.push(result.part)
+      if (result.following) {content.push(...result.following)}
     }
     if (missing) {
       content.push({ type: 'text', text: '[Earlier attachment unavailable on this device.]' })

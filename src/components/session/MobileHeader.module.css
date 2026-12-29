@@ -103,7 +103,7 @@ button.title:focus:not(:focus-visible) {
   flex-shrink: 0;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 @media (max-width: 480px) {
   .header[data-artifacts] .prefix,

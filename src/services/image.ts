@@ -1,4 +1,5 @@
 import { logEvent } from './diagnostics/log.js'
+import { readLocalBytes } from '../utils/readLocalBytes.js'
 import { abortReason } from '../utils/abort.js'
 
 const MAX_IMAGE_EDGE = 4096
@@ -113,6 +114,26 @@ export const sniffImageMime = (bytes: Uint8Array): string | null => {
 const replaceExt = (name: string, ext: string) => {
   const dot = name.lastIndexOf('.')
   return `${dot > 0 ? name.slice(0, dot) : name}.${ext}`
+}
+
+// A photo picker can convert the bytes but leave the original suffix. Correct only the upload copy.
+const originalImage = (file: File, mime: string) => {
+  const ext = mime === 'image/jpeg' ? 'jpg' : mime.slice('image/'.length)
+  const suffix = file.name.split('.').at(-1)?.toLowerCase()
+  const name = suffix === ext || (ext === 'jpg' && suffix === 'jpeg')
+    ? file.name
+    : replaceExt(file.name, ext)
+  return file.type === mime && file.name === name
+    ? file
+    : new File([file], name, { type: mime, lastModified: file.lastModified })
+}
+
+const imageHeader = async (blob: Blob, length: number, signal?: AbortSignal) => {
+  signal?.throwIfAborted()
+  const buffer = await readLocalBytes(blob.slice(0, length), signal, (bytes) =>
+    logEvent('upload', 'image.read-recovered', { bytes })
+  )
+  return new Uint8Array(buffer)
 }
 
 /** 用 <img> 解码：SVG 这类 createImageBitmap 不支持的格式靠它兜底 */
@@ -234,11 +255,11 @@ const readDimensions = (bytes: Uint8Array): { width: number; height: number } | 
 /** 旧上传记录优先只读文件头。缺少尺寸信息时才解码，用户停止生成也会停止检查。 */
 export const isOversizedUpload = async (blob: Blob, signal: AbortSignal): Promise<boolean> => {
   signal.throwIfAborted()
-  const header = new Uint8Array(await blob.slice(0, 32).arrayBuffer())
+  const header = await imageHeader(blob, 32, signal)
   signal.throwIfAborted()
   // 常用位图尺寸都在开头。JPEG 尺寸可能跟在相机元数据后面。
   const bytes = sniffImageMime(header) === 'image/jpeg'
-    ? new Uint8Array(await blob.slice(0, 256 * 1024).arrayBuffer())
+    ? await imageHeader(blob, 256 * 1024, signal)
     : header
   signal.throwIfAborted()
   const dimensions = readDimensions(bytes)
@@ -257,7 +278,8 @@ export class ImageDimensionsError extends UnsupportedImageError {
 }
 const normalize = async (file: File, signal?: AbortSignal, compactHistory = false): Promise<File> => {
   signal?.throwIfAborted()
-  const bytes = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer())
+  const bytes = await imageHeader(file, 256 * 1024, signal)
+  signal?.throwIfAborted()
   const actual = sniffImageMime(bytes),
     dimensions = readDimensions(bytes)
   if (dimensions && dimensions.width * dimensions.height > 100_000_000) {
@@ -311,11 +333,11 @@ const normalize = async (file: File, signal?: AbortSignal, compactHistory = fals
     signal?.throwIfAborted()
     const fits = scale === 1 && Math.max(width, height) <= MAX_IMAGE_EDGE
     if (!compact && actual && SUPPORTED.has(actual) && fits) {
-      return file.type === actual ? file : new File([file], file.name, { type: actual })
+      return originalImage(file, actual)
     }
     const output = await resizeForUpload(source, width, height, actual, compact)
     if (compact && fits && actual && (!output || output.size >= file.size)) {
-      return file.type === actual ? file : new File([file], file.name, { type: actual })
+      return originalImage(file, actual)
     }
     if (!output) {
       throw new UnsupportedImageError()

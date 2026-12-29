@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { useId, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { modelInputLabel } from '../../i18n/modelInputs.js'
@@ -99,7 +100,7 @@ export const providerErrorText = (error: unknown, t: ReturnType<typeof useTransl
     'output-limit': 'providerErrorOutputLimit',
   }
   return error instanceof ProviderConfigError
-    ? t(config[error.reason], error.reason === 'output-limit' ? { limit: error.outputLimit?.toLocaleString() ?? '' } : undefined)
+    ? t(config[error.reason], error.reason === 'output-limit' ? { limit: error.outputLimit?.toLocaleString(displayLocale()) ?? '' } : undefined)
     : error instanceof ApiError && error.localMessage
       ? t(error.localMessage.key, error.localMessage.params)
       : t('providerNetworkError')

@@ -2,7 +2,6 @@ package app.freeseek.chat;
 
 import android.Manifest;
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
@@ -202,6 +201,7 @@ public final class AgentGoalService extends Service {
     private static AgentGoalService instance;
     private final Runnable refreshAppearance = this::refreshProgressNotice;
     private LiveTaskProgress.State shownProgress;
+    private int shownLanguage;
     private long lastPostedAt;
 
     static synchronized Ticket reserve(String id, Wire wire, String session, boolean chinese) {
@@ -218,7 +218,7 @@ public final class AgentGoalService extends Service {
     }
 
     static void presentationChanged() {
-        if (instance != null && LiveTaskProgress.supported()) instance.refreshProgressNotice();
+        if (instance != null && (LiveTaskProgress.supported() || instance.shownLanguage != AppLanguage.revision())) instance.refreshProgressNotice();
     }
 
     static void dismissProgress(String id) {
@@ -325,20 +325,9 @@ public final class AgentGoalService extends Service {
         WORK.execute(task);
     }
 
-    private static String text(Context context, String zh, String en) {
-        return "zh".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage())
-            ? zh : en;
-    }
-
     private static void ensureChannel(Context context, NotificationManager manager) {
-        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL_ID) == null) {
-            NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, text(context, "后台目标", "Background goals"), NotificationManager.IMPORTANCE_LOW
-            );
-            channel.setShowBadge(false);
-            channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
-            manager.createNotificationChannel(channel);
-        }
+        TaskNotifications.ensureChannel(manager, CHANNEL_ID,
+            AppLanguage.current(context).getString(R.string.fs_goal_channel), NotificationManager.IMPORTANCE_LOW, true);
     }
 
     static boolean notificationsAllowed(Context context) {
@@ -611,8 +600,9 @@ public final class AgentGoalService extends Service {
         if (ticket == null || ticket.settled.isDone()) return;
         try {
             LiveTaskProgress.State progress = liveProgress(ticket);
-            if (Objects.equals(shownProgress, progress)) return;
+            if (shownLanguage == AppLanguage.revision() && Objects.equals(shownProgress, progress)) return;
             getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification(ticket, progress));
+            shownLanguage = AppLanguage.revision();
             shownProgress = progress;
             lastPostedAt = SystemClock.elapsedRealtime();
         } catch (RuntimeException failure) {
@@ -625,23 +615,24 @@ public final class AgentGoalService extends Service {
         if (ticket.open == null) ticket.open = TaskNotifications.open(this, ticket.session, "goal");
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
             ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        var ui = AppLanguage.forWork(this, ticket.chinese);
         String title = progress == null
-            ? (ticket.chinese ? "FreeSeek 正在执行后台目标" : "FreeSeek is running a goal")
-            : (ticket.chinese ? "Agent 后台目标" : "Agent goal");
+            ? (ui.getString(R.string.fs_goal_active))
+            : (ui.getString(R.string.fs_goal_label));
         builder.setSmallIcon(AppIcons.notification(this))
             .setContentTitle(title)
-            .setContentText(ticket.chinese ? "打开原对话查看进度" : "Open the conversation to view progress")
+            .setContentText(ui.getString(R.string.fs_view_progress))
             .setContentIntent(ticket.open)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addAction(new Notification.Action.Builder(
-                null, ticket.chinese ? "暂停" : "Pause", controlIntent(ticket, ACTION_PAUSE, 24311)
+                null, ui.getString(R.string.fs_pause), controlIntent(ticket, ACTION_PAUSE, 24311)
             ).build())
             .addAction(new Notification.Action.Builder(
-                null, ticket.chinese ? "停止" : "Stop", controlIntent(ticket, ACTION_END, 24312)
+                null, ui.getString(R.string.fs_stop), controlIntent(ticket, ACTION_END, 24312)
             ).build());
-        if (progress != null) LiveTaskProgress.decorate(this, builder, progress, ticket.chinese, ticket.id, true);
+        if (progress != null) LiveTaskProgress.decorate(this, builder, progress, ui, ticket.id, true);
         return builder.build();
     }
 
@@ -670,6 +661,7 @@ public final class AgentGoalService extends Service {
             if (TaskNotifications.validSession(ticket.session)) TaskNotifications.clearResult(this, ticket.session);
             running = ticket;
             instance = this;
+            shownLanguage = AppLanguage.revision();
             shownProgress = progress;
             lastPostedAt = SystemClock.elapsedRealtime();
             if (progress != null) {

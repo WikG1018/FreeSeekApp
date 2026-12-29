@@ -1,8 +1,9 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { useSyncExternalStore } from 'react'
-import type { FsTheme } from './settings.js'
+import type { FsTheme, Locale } from './settings.js'
 
 export const Appearance = registerPlugin<{
+  setLanguage(options: { locale: Locale }): Promise<void>
   setTheme(options: { dark: boolean; style: FsTheme; followSystem: boolean }): Promise<void>
   getIcon(): Promise<{ classic: boolean }>
   selectIcon(options: { classic: boolean }): Promise<void>

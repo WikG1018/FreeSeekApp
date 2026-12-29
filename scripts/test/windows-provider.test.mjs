@@ -57,6 +57,15 @@ try {
   })
   const page = await app.firstWindow()
   await page.waitForURL('freeseek://app/')
+  const csp = await page.evaluate(async () => {
+    const invalid = document.createElement('script')
+    invalid.textContent = 'window.__unexpectedInline = true'
+    document.head.appendChild(invalid)
+    invalid.remove()
+    return { blocked: !window.__unexpectedInline, policy: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content }
+  })
+  assert.match(csp.policy, /script-src 'self'/)
+  assert.equal(csp.blocked, true, 'production renderer must reject unapproved inline scripts')
   await page.evaluate((base) => {
     localStorage.setItem('freeseek:locale', 'zh-CN')
     localStorage.setItem('freeseek:notice-version', '1')
@@ -72,6 +81,25 @@ try {
     }))
   }, url)
   await page.reload()
+  const localeMenu = () => app.evaluate(({ Menu }) => {
+    const menu = Menu.getApplicationMenu()
+    return menu?.getMenuItemById('new-chat')?.label
+  })
+  for (const [locale, label, direction] of [
+    ['ar', 'دردشة جديدة', 'rtl'],
+    ['ja-JP', '新しいチャット', 'ltr'],
+    ['zh-CN', '新对话', 'ltr'],
+  ]) {
+    await page.evaluate(code => localStorage.setItem('freeseek:locale', code), locale)
+    await page.reload()
+    await page.waitForFunction(([code,dir])=>document.documentElement.lang===code &&
+      document.documentElement.dir===dir && document.querySelector('textarea'),[locale,direction])
+    const end = Date.now()+5000
+    while (await localeMenu() !== label && Date.now()<end) await page.waitForTimeout(50)
+    assert.equal(await localeMenu(), label)
+    await page.evaluate(()=>window.freeseekDesktopMenu.setLocale('__proto__'))
+    assert.equal(await localeMenu(), label)
+  }
   if (process.platform === 'win32') {
     // Keep the real renderer, preload bridge, name checks and staged bytes.
     // Stub only the two OS endpoints so this never replaces a user's clipboard.

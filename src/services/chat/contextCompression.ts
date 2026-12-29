@@ -29,11 +29,13 @@ import {
 import {
   MAX_SUMMARY_CHARS,
   remainingSummaryChars,
+  positionedNotes,
   summarySupplementsNote,
   validContextSummaryDetails,
   validRetainedRanges,
 } from './contextSummaryDetails.js'
 import { customReasoning, disabledReasoning, type ReasoningChoice } from '../reasoning.js'
+import { afterSplit, balancedBoundary, verifiedSplits } from './compressionSplits.js'
 import { getContextRounds, getReplyText } from './reply.js'
 import type {
   AssistantMessage,
@@ -43,6 +45,7 @@ import type {
   CompressionMergeWork,
   CompressionNode,
   CompressionRetainedReason,
+  CompressionSplit,
   ContextRoundRange,
   ContextSummary,
   Message,
@@ -246,10 +249,14 @@ const summaryFooter = '\n[End of earlier summary]\n\n'
 /** Placed at user priority by the message builder. Count the same framing when testing savings. */
 export const contextSummaryNote = (summary?: ContextSummary) =>
   summary && !summary.recentOnly
-    ? summaryHeader(Boolean(summary.retainedRanges?.length)) +
-      summarySupplementsNote(summary) +
-      summary.text +
-      summaryFooter
+    ? summary.positioned
+      ? positionedNotes(summary)
+          .map((note) => note.text)
+          .join('')
+      : summaryHeader(Boolean(summary.retainedRanges?.length)) +
+        summarySupplementsNote(summary) +
+        summary.text +
+        summaryFooter
     : ''
 
 export const estimatedFileTokens = (size: number, isImage: boolean) =>
@@ -394,7 +401,8 @@ export const compressionRefusals = (
   ) {
     return []
   }
-  const end = checkpointBoundary(connection, rounds, prior, checkpoint)
+  const end = checkpoint.version === 2 && checkpointMatchesHistory(rounds, prior, checkpoint)
+    ? checkpoint.targetRounds : checkpointBoundary(connection, rounds, prior, checkpoint)
   if (end === undefined) {
     return []
   }
@@ -403,11 +411,9 @@ export const compressionRefusals = (
   if (checkpoint.version === 2) {
     const reasons = Array.isArray(checkpoint.retainedReasons) ? checkpoint.retainedReasons : []
     const known = Array.isArray(checkpoint.knownRefusals) ? checkpoint.knownRefusals : []
-    return mergeRetainedRanges(
-      [...reasons.filter((range) => range?.reason === 'refusal'), ...known].filter((range) =>
-        validRetainedRanges([range], start, end)
-      )
-    )
+    const refused = [...reasons.filter((range) => range?.reason === 'refusal'), ...known]
+      .filter((range) => validRetainedRanges([range], start, end))
+    return validRetainedRanges(refused, start, end) ? refused : mergeRetainedRanges(refused)
   }
   if (Array.isArray(ranges) && ranges.length && validRetainedRanges(ranges, start, end)) {
     return ranges
@@ -877,7 +883,7 @@ const splitLeaf = (
   const first = source.roundAt(start)
   const last = source.roundAt(end - 1)
   if (last > first) {
-    return source.atRound(first + Math.ceil((last - first) / 2))
+    return source.atRound(balancedBoundary({ start: first, end: last + 1 }, source.tokens))
   }
   // Retain an entire refused round. Other failures can split a long round, while tiny prompts
   // can neither preserve the exchange's meaning nor address a provider that gives no usable text.
@@ -925,7 +931,8 @@ async function summarizeChunk(
   omitReasoning: boolean,
   nonStreaming: boolean,
   reasoningRejected: () => void,
-  charge: (item: CompressionCharge) => void
+  charge: (item: CompressionCharge) => void,
+  beginSupplementalRequest?: () => boolean
 ) {
   const provider = connection.kind === 'custom' ? connection.profile : undefined
   signal.throwIfAborted()
@@ -999,6 +1006,10 @@ async function summarizeChunk(
   try {
     for (let attempt = 0; ; attempt += 1) {
       try {
+        // A provider parameter fallback can itself be a second billable request.
+        if (beginSupplementalRequest && !beginSupplementalRequest()) {
+          throw compressionError('compressionFailedPaused')
+        }
         for await (const event of startStream(attempt === 0)) {
           signal.throwIfAborted()
           if (event.type === 'message_start') {
@@ -1158,7 +1169,7 @@ async function summarizeChunk(
 }
 
 export type CompressionProgress = {
-  phase: 'leaf' | 'merge'
+  phase: 'leaf' | 'merge' | 'split'
   processedRounds: number
   totalRounds: number
   retainedRounds: number
@@ -1171,6 +1182,12 @@ type SummaryJob = {
   checkpoint?: CompressionCheckpoint
   /** Automatic compression can resume waiting material; reopening known failures requires a user action. */
   retryRetained?: boolean
+  /** Refused groups explicitly selected for smaller requests. */
+  repairRanges?: ContextRoundRange[]
+  /** Never send two disconnected parts of a selection as a single excerpt. */
+  selectionEnds?: number[]
+  /** Complete notes in projected turn order for a selection with holes. */
+  sections?: (ContextRoundRange & { text: string })[]
   /** Previously refused ranges from a verified retry, even if the model has changed. */
   knownRefusals?: ContextRoundRange[]
   record: (
@@ -1419,6 +1436,12 @@ export async function generateContextSummary(
       ? job.knownRefusals
       : []
   let leafWork: CompressionLeafWork | undefined
+  let leafBoundaries: number[] = []
+  let splitQueue: CompressionSplit[] = []
+  let splitCalls = 0
+  const splitLimit = job.retryRetained === false ? 4 : 16
+  const repairs = job.repairRanges ?? []
+  let repairIndex = 0
   let mergeWork: CompressionMergeWork = { cursor: 0, failures: 0 }
   let priorMergeAttempted = false
   let retryRetained = false
@@ -1438,6 +1461,12 @@ export async function generateContextSummary(
   let currentSegmentChars = 0
   const before = estimateContextHistory(rounds, prior).tokens
 
+  // Reusing a different connection never silently resubmits a declined group.
+  if (savedTarget === undefined && saved?.version === 2 && !job.knownRefusals) {
+    knownRefusals = compressionRefusals(connection, rounds, prior, saved)
+      .filter((r) => r.start < end)
+      .map((r) => ({ start: r.start, end: Math.min(end, r.end) }))
+  }
   const target = savedTarget ?? legacyTarget
   if (saved && target !== undefined) {
     if (
@@ -1460,11 +1489,28 @@ export async function generateContextSummary(
           nodes = saved.nodes
           offset = saved.offset
           retained = reasons
+          splitQueue = verifiedSplits(saved.splitQueue, retained)
+          splitCalls = positive(saved.splitCalls) ?? 0
+          if (Array.isArray(saved.leafBoundaries)) {
+            leafBoundaries = saved.leafBoundaries.filter(
+              (n, i, all) =>
+                Number.isSafeInteger(n) &&
+                n > offset &&
+                n <= atRound(target) &&
+                (i === 0 || n > all[i - 1])
+            )
+          }
           knownRefusals =
             Array.isArray(saved.knownRefusals) &&
             validRetainedRanges(saved.knownRefusals, roundAt(offset), target)
               ? saved.knownRefusals
               : []
+          if (job.knownRefusals?.length && !job.repairRanges?.length) {
+            const pending = job.knownRefusals.filter((r) => r.start >= roundAt(offset))
+            if (validRetainedRanges(pending, roundAt(offset), end)) {
+              knownRefusals = pending
+            }
+          }
           phase = saved.phase === 'merge' && atRound(roundAt(offset)) === offset ? 'merge' : 'leaf'
           const legacyOutputPolicy = saved.outputPolicyVersion !== 2
           const resetLegacyOutput = legacyOutputPolicy
@@ -1547,13 +1593,15 @@ export async function generateContextSummary(
             !nodes.some((node) => node.end > node.start) &&
             retained.some((range) => range.reason !== 'refusal')
           ) {
-            knownRefusals = mergeRetainedRanges([
-              ...knownRefusals,
+            knownRefusals = [
               ...retained.filter((range) => range.reason === 'refusal'),
-            ])
+              ...knownRefusals,
+            ]
             offset = 0
             nodes = []
             retained = []
+            splitQueue = []
+            leafBoundaries = []
             leafWork = undefined
             mergeWork = { cursor: 0, failures: 0 }
             phase = 'leaf'
@@ -1666,6 +1714,9 @@ export async function generateContextSummary(
     }),
     ...(knownRefusals.length && { knownRefusals }),
     ...(leafWork && { leafWork }),
+    ...(leafBoundaries.length && { leafBoundaries }),
+    ...(splitQueue.length && { splitQueue }),
+    ...(splitCalls && { splitCalls }),
     ...(phase === 'merge' && { mergeWork }),
     ...(priorMergeAttempted && { priorMergeAttempted: true }),
     ...(inputTokenScale !== 1 && { inputTokenScale }),
@@ -1681,13 +1732,22 @@ export async function generateContextSummary(
     ...(workingOutputLimit && { workingOutputLimit }),
     ...((outputHeadroom.leaf || outputHeadroom.merge) && { outputHeadroom }),
   })
-  const report = () =>
-    job.progress(phase === 'merge' ? 95 : Math.floor((95 * offset) / atRound(end)), {
-      phase,
+  let reportedPercent = 0
+  const report = (splitting = false) => {
+    const fraction = offset / atRound(end)
+    const value = splitting
+      ? 85 + Math.floor(9 * Math.min(1, splitCalls / splitLimit))
+      : phase === 'merge'
+        ? 95
+        : Math.floor((splitQueue.length ? 85 : 95) * fraction)
+    reportedPercent = Math.max(value, reportedPercent)
+    job.progress(reportedPercent, {
+      phase: splitting ? 'split' : phase,
       processedRounds: roundAt(offset) - start,
       totalRounds: end - start,
       retainedRounds: retainedCount(retained),
     })
+  }
 
   const scaleTokens = (tokens: number) => Math.ceil(tokens * inputTokenScale)
   const budget = (
@@ -1734,8 +1794,19 @@ export async function generateContextSummary(
     input: string,
     materialTokens: number,
     range: ContextRoundRange,
-    desiredOutputTokens?: number
+    desiredOutputTokens?: number,
+    callLimit = stage === 'merge' && repairs.length ? splitLimit : undefined
   ): Promise<Attempt> => {
+    const takeCall =
+      callLimit === undefined
+        ? undefined
+        : () => {
+            if (splitCalls >= callLimit) {
+              return false
+            }
+            splitCalls++
+            return true
+          }
     const next = budget(materialTokens, stage, { desiredOutputTokens, fitMaterial: true })
     const system = summaryInstructions(stage, next.targetTokens)
     const estimatedInput = estimatedSystemTokens(system) + materialTokens + 128
@@ -1800,7 +1871,8 @@ export async function generateContextSummary(
           },
           (item) => {
             charge = item
-          }
+          },
+          takeCall
         )
         const measured = learnInput()
         return { text, charge, measured, attempted: true, budget: next }
@@ -1821,7 +1893,8 @@ export async function generateContextSummary(
       for (;;) {
         const result = await send(json)
         const error = result.error
-        if (result.charge || !(error instanceof ApiError) || !isRetryableApiError(error) ||
+        if ((callLimit !== undefined && splitCalls >= callLimit) ||
+          result.charge || !(error instanceof ApiError) || !isRetryableApiError(error) ||
           retryableRead(error) || retries >= TRANSPORT_RETRY_DELAYS_MS.length ||
           (classifyApiError(error) === 'network' && retries > 0)) {
           return result
@@ -1857,6 +1930,7 @@ export async function generateContextSummary(
     if (
       connection.kind === 'custom' &&
       !nonStreaming &&
+      (callLimit === undefined || splitCalls < callLimit) &&
       describeCompressionFailure(result.error).key === 'compressionFailedMissingTerminal'
     ) {
       summaryTransport = 'try-non-streaming'
@@ -2027,7 +2101,7 @@ export async function generateContextSummary(
 
   // A failed piece rolls back its whole original round, including any accepted earlier piece of
   // that round. Every live leaf either covers only that piece or ends on a full round boundary.
-  const retain = (range: ContextRoundRange, reason: CompressionRetainedReason['reason']) => {
+  const retain = (range: ContextRoundRange, reason: CompressionRetainedReason['reason'], local = true) => {
     let first = roundAt(range.start)
     const through = roundAt(range.end - 1) + 1
     // Some much older checkpoints have a single rolling result ending mid-round. It cannot be
@@ -2040,12 +2114,17 @@ export async function generateContextSummary(
       item.start < first ? [{ ...item, end: Math.min(first, item.end) }] : []
     )
     retained = [...retained, { start: first, end: through, reason }]
+    if (local && reason === 'refusal' && through - first > 1) {
+      splitQueue = [...splitQueue, { start: first, end: through }]
+    }
     knownRefusals = knownRefusals.filter((item) => item.end > through)
     offset = atRound(through)
     leafWork = undefined
     logEvent('chat', 'compression.segment.retained', {
       ...operation,
       retainedRounds: through - first,
+      startRound: first + 1,
+      endRound: through,
       reason,
       processedChars: offset,
     })
@@ -2073,6 +2152,90 @@ export async function generateContextSummary(
     })
   }
 
+  // Finish the regular batches first. Revisit only refused multi-turn excerpts, without
+  // changing the budget, boundaries or measured throughput of the next healthy batch.
+  const repairDeclines = async () => {
+    if (!splitQueue.length || readInterrupted || summaryTransport === 'unavailable') {
+      return
+    }
+    if (repairs.length && !splitCalls && !splitQueue.some((pair) => pair.middle !== undefined)) {
+      // A later click should reach large untouched groups before diving into older fragments.
+      splitQueue = [...splitQueue].sort((a, b) => b.end - b.start - (a.end - a.start))
+    }
+    const initialScale = inputTokenScale
+    while (splitQueue.length && splitCalls < splitLimit) {
+      signal.throwIfAborted()
+      const pair = splitQueue[0]
+      if (pair.middle === undefined && splitLimit - splitCalls < 2) {
+        break
+      }
+      const index = retained.findIndex(
+        (r) =>
+          r.start === (pair.middle ?? pair.start) && r.end === pair.end && r.reason === 'refusal'
+      )
+      if (index < 0) {
+        break
+      }
+      const child =
+        pair.middle === undefined
+          ? { start: pair.start, end: balancedBoundary(pair, source.tokens) }
+          : { start: pair.middle, end: pair.end }
+      const range = { start: atRound(child.start), end: atRound(child.end) }
+      const input = JSON.stringify({ conversation_excerpt: source.read(range.start, range.end) })
+      report(true)
+      // Reserve one request for the other half even if the first needs a protocol fallback.
+      const limit = pair.middle === undefined ? splitLimit - 1 : splitLimit
+      const result = await request('leaf', input, estimatedTokens(input), range, undefined, limit)
+      inputTokenScale = initialScale
+      const failure =
+        result.text === undefined ? describeCompressionFailure(result.error) : undefined
+      const reason = failure && localFailure(failure.key)
+      if (failure && (!reason || reason === 'incomplete' || retryableRead(result.error))) {
+        // Do not mistake an unavailable service for another refused excerpt.
+        await job.record(result.charge, snapshot())
+        throw result.error
+      }
+      const accepted =
+        result.text !== undefined &&
+        estimatedTokens(result.text) <
+          rounds.slice(child.start, child.end).reduce((n, round) => n + roundTokens(round), 0)
+      const replacement: CompressionRetainedReason[] = []
+      if (accepted && result.text !== undefined) {
+        nodes = [...nodes, { ...range, text: result.text }].sort((a, b) => a.start - b.start)
+      } else {
+        replacement.push({ ...child, reason: reason || 'no-savings' })
+      }
+      if (child.end < pair.end) {
+        replacement.push({ start: child.end, end: pair.end, reason: 'refusal' })
+      }
+      retained = [...retained.slice(0, index), ...replacement, ...retained.slice(index + 1)]
+      splitQueue = afterSplit(splitQueue, child, accepted, retained)
+      logEvent('chat', 'compression.strategy', {
+        ...operation,
+        phase: 'leaf',
+        strategy: 'split-refused-group',
+        startRound: child.start + 1,
+        endRound: child.end,
+        retryCount: splitCalls,
+        accepted,
+        failureKey: failure?.key,
+      })
+      await job.record(result.charge, snapshot())
+    }
+    if (splitQueue.length > 0) {
+      logEvent('chat', 'compression.strategy', {
+        ...operation,
+        phase: 'leaf',
+        strategy: 'defer-refused-groups',
+        retryCount: splitCalls,
+        pendingGroups: splitQueue.length,
+        readInterrupted,
+      })
+      // The budget was used up. Keep every smaller boundary for the next explicit action.
+      splitQueue = []
+    }
+  }
+
   const processLeaves = async () => {
     report()
     // Retaining a complete round advances the cursor just like a successful note.
@@ -2082,20 +2245,34 @@ export async function generateContextSummary(
       const first = roundAt(offset)
       const refused = knownRefusals[0]
       if (refused && refused.start <= first) {
-        retain({ start: offset, end: atRound(Math.min(end, refused.end)) }, 'refusal')
+        retain({ start: offset, end: atRound(Math.min(end, refused.end)) }, 'refusal', false)
         await job.record(undefined, snapshot())
         report()
         continue
       }
-      // After exhausting local adjustments, try fresh material at the smaller
-      // batch size. One success restores normal grouping and the usual retries.
-      const last = retained.at(-1)
-      const previousFailure =
-        last?.end === first && offset === atRound(first) && !leafWork &&
-        (last.reason === 'output-limit' || last.reason === 'empty' || last.reason === 'response-limit')
-          ? last
-          : undefined
-      const candidateEnd = atRound(Math.min(end, refused?.start ?? end))
+      while (repairIndex < repairs.length && repairs[repairIndex].end <= first) {
+        repairIndex++
+      }
+      const repair = repairs[repairIndex]
+      if (repair && repair.start === first && offset === atRound(first)) {
+        retain({ start: offset, end: atRound(repair.end) }, 'refusal')
+        // Rebuilding a repair queue has no paid result to persist yet.
+        if (repairs[repairIndex + 1]?.start !== repair.end) {
+          await job.record(undefined, snapshot())
+          report()
+        }
+        continue
+      }
+      // The next regular group is independent of the last local failure. A reduced
+      // excerpt must finish its right sibling before returning to ordinary grouping.
+      if (leafBoundaries.length && leafBoundaries[0] <= offset) {
+        leafBoundaries = leafBoundaries.filter((n) => n > offset)
+      }
+      const selectionEnd = job.selectionEnds?.find((n) => n > first)
+      const candidateEnd = Math.min(
+        leafBoundaries[0] ?? Infinity,
+        atRound(Math.min(end, refused?.start ?? end, repair?.start ?? end, selectionEnd ?? end))
+      )
       // Expand only a known window and keep larger leaves within half its effective limit.
       // The request budget separately enforces framing, input and output limits.
       const knownWindow = Math.min(
@@ -2112,14 +2289,7 @@ export async function generateContextSummary(
         'leaf'
       )
       const segmentTokens = Math.max(0, Math.floor(capacity.segmentTokens / inputTokenScale) - 32)
-      const plannedEnd = transcriptCut(
-        source,
-        offset,
-        candidateEnd,
-        previousFailure
-          ? Math.min(segmentTokens, Math.max(source.tokens(previousFailure.start, first), source.tokens(first, first + 1)))
-          : segmentTokens
-      )
+      const plannedEnd = transcriptCut(source, offset, candidateEnd, segmentTokens)
       const cut = Math.min(leafWork?.end ?? plannedEnd, candidateEnd)
       if (cut <= offset) {
         retain({ start: offset, end: atRound(first + 1) }, 'context-limit')
@@ -2166,7 +2336,11 @@ export async function generateContextSummary(
         break
       }
       const reason = localFailure(failure.key)
-      if (previousFailure && reason === previousFailure.reason) {
+      // Repeated truncation/empty output across neighbours is a provider symptom.
+      // Skip identical escalation ladders, but always give the neighbour its full-size request.
+      const previous = retained.at(-1)
+      if (previous?.end === first && !leafWork && reason === previous.reason &&
+          (reason === 'output-limit' || reason === 'empty' || reason === 'response-limit')) {
         retain(range, reason)
         await job.record(result.charge, snapshot())
         report()
@@ -2221,6 +2395,7 @@ export async function generateContextSummary(
           }
         }
         if (split > offset && split < cut) {
+          if (leafBoundaries[0] !== cut) {leafBoundaries = [cut, ...leafBoundaries]}
           logEvent('chat', 'compression.strategy', {
             ...operation,
             phase: 'leaf',
@@ -2294,6 +2469,9 @@ export async function generateContextSummary(
     report()
     while (!readInterrupted && summaryTransport !== 'unavailable' && mergeWork.failures < MAX_MERGE_FAILURES) {
       signal.throwIfAborted()
+      if (repairs.length && splitCalls >= splitLimit) {
+        break
+      }
       const first = mergeWork.cursor
       if (first + 1 >= nodes.length) {
         const size = nodes.reduce((total, node) => total + node.text.length + 2, -2)
@@ -2308,6 +2486,13 @@ export async function generateContextSummary(
       let material = 0
       let chars = 0
       for (const node of nodes.slice(first, first + limit)) {
+        const previous = children.at(-1)
+        if (
+          previous && job.selectionEnds &&
+          (previous.end !== node.start || job.selectionEnds.includes(roundAt(node.start)))
+        ) {
+          break
+        }
         const size = estimatedTokens(JSON.stringify(node.text)) + 4
         const next = budget(material + size, 'merge', {
           fitMaterial: true,
@@ -2478,6 +2663,8 @@ export async function generateContextSummary(
         coveredRounds: boundary,
         ...(mergedRetained.length && { retainedRanges: mergedRetained }),
         retainedReasons: [...(prior?.retainedReasons ?? []), ...retained.slice(0, retainedIndex)],
+        ...(prior?.deferredRanges?.length && { deferredRanges: prior.deferredRanges }),
+        ...(prior?.positioned && { positioned: true as const }),
         supplements,
         signature: '',
         updatedAt: Date.now(),
@@ -2510,6 +2697,7 @@ export async function generateContextSummary(
   for (;;) {
     if (phase === 'leaf') {
       await processLeaves()
+      await repairDeclines()
       phase = 'merge'
       mergeWork = { cursor: 0, failures: 0 }
     }
@@ -2539,6 +2727,34 @@ export async function generateContextSummary(
       continue
     }
     if (summary) {
+      if (job.sections && job.selectionEnds) {
+        const sections = job.sections
+        // Keep a separate note on either side of a gap. Fragments of one large
+        // turn must be rejoined before mapping back to the original timeline.
+        let from = 0
+        let through = 0
+        const texts: string[] = []
+        const finish = () => {
+          if (texts.length) {
+            sections.push({ start: roundAt(from), end: roundAt(through), text: texts.join('\n\n') })
+          }
+          texts.length = 0
+        }
+        for (const node of nodes) {
+          if (node.end > atRound(summary.coveredRounds)) {
+            break
+          }
+          if (node.start !== through || job.selectionEnds.includes(roundAt(node.start))) {
+            finish()
+          }
+          if (!texts.length) {
+            from = node.start
+          }
+          texts.push(node.text)
+          through = node.end
+        }
+        finish()
+      }
       job.progress(100, {
         phase,
         processedRounds: summary.coveredRounds - start,

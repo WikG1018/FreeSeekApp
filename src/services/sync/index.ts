@@ -1,3 +1,4 @@
+import { logEvent, warnRecoveryFailure } from '../diagnostics/log.js'
 import { check, fail, randomId } from './common.js'
 import { nativeSync, supportsNativeSync } from './transport.js'
 import type { CloudConfig, CloudOptions, LanOptions, SyncErrorCode, SyncOptions, SyncReport } from './types.js'
@@ -8,7 +9,7 @@ export { supportsNativeSync, saveCloudConfig, hasCloudConfig, readCloudConfig, f
 const codes = new Set<SyncErrorCode>([
   'SYNC_SETUP',
   'SYNC_INVALID', 'SYNC_BUSY', 'SYNC_PERMISSION', 'SYNC_NO_LAN', 'SYNC_TIMEOUT', 'SYNC_CLOSED',
-  'SYNC_NETWORK', 'SYNC_TOO_LARGE', 'SYNC_PROTOCOL', 'SYNC_SECRET', 'SYNC_CHANGED', 'SYNC_INCOMPLETE',
+  'SYNC_NETWORK', 'SYNC_DIRECT_PROXY', 'SYNC_TOO_LARGE', 'SYNC_PROTOCOL', 'SYNC_SECRET', 'SYNC_CHANGED', 'SYNC_INCOMPLETE',
   'SYNC_STORAGE', 'SYNC_AUTH', 'SYNC_PASSWORD', 'SYNC_PAIRING', 'SYNC_UNSUPPORTED', 'SYNC_QUOTA',
   'SYNC_RATE_LIMIT',
 ])
@@ -35,7 +36,11 @@ export const perform = async (
   const report = { sent: 0, received: 0, copies: 0, skipped: 0 }
   const release = async () => {
     if (supportsNativeSync()) {
-      await nativeSync().close({ id }).catch(() => {})
+      await nativeSync().close({ id }).catch((error) => {
+        if (!signal.aborted && syncErrorCode(error) !== 'SYNC_CLOSED') {
+          warnRecoveryFailure('storage', 'sync.session-close-failed', error)
+        }
+      })
     }
   }
   const cancel = () => { void release() }
@@ -54,7 +59,11 @@ export const perform = async (
       : await run()
   } catch (error) {
     check(signal)
-    return fail(syncErrorCode(error))
+    const code = syncErrorCode(error)
+    if (code !== 'SYNC_CLOSED' && code !== 'SYNC_BUSY') {
+      logEvent('storage', 'sync.transfer-failed', { reason: code }, 'warn')
+    }
+    return fail(code)
   } finally {
     signal.removeEventListener('abort', cancel)
     try { await release() } finally { active = false }

@@ -7,6 +7,7 @@ import {
 } from '../../services/chat/contextCompression.js'
 import {
   compressSession,
+  compressionPreflight,
   currentContextSummary,
   latestCompressionSuggestion,
   manualCompressionFailure,
@@ -16,6 +17,7 @@ import {
   type CompressionReceipt,
 } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
+import { turnCount, type CompressionChoice } from '../../services/chat/targetedCompression.js'
 import { CompressionDetails } from './CompressionDetails.js'
 import {
   IconBookOutline16,
@@ -47,6 +49,21 @@ export function useCompressionRow(session: Session, latest?: string, question?: 
   const compressing = useChatStore((s) => !!s.compressing[id])
   const receipt = useChatStore((s) => s.compressionReceipts.get(id))
   const pending = useChatStore((s) => s.sendQueues.get(id)?.pause)
+  const streaming = useChatStore((s) => !!s.streaming[id])
+  const idleSnapshot = streaming || receipt || request ? undefined : session
+  // Avoid re-hashing long history on stream frames. A stale marker alone must
+  // not display a repair prompt on a different reply branch.
+  const recoverable = useMemo(() => {
+    if (!idleSnapshot) {
+      return 0
+    }
+    const possible = [
+      idleSnapshot.contextSummary,
+      idleSnapshot.compressionCheckpoint,
+      idleSnapshot.retainedCompressionCheckpoint,
+    ].some((s) => s?.retainedReasons?.some((r) => r.reason === 'refusal' && r.end - r.start > 1))
+    return possible ? compressionPreflight(id).repairRounds : 0
+  }, [id, idleSnapshot])
   const running = manual || compressing
   const awaitingChoice = !!request && !!latestCompressionSuggestion(session)
   const failure = running ? undefined : manualCompressionFailure(session)
@@ -63,7 +80,7 @@ export function useCompressionRow(session: Session, latest?: string, question?: 
     ? manual
       ? latest
       : question
-    : request || failure || stoppedReply
+    : request || failure || stoppedReply || recoverable
       ? latest
       : applied?.after
   const opened = useRef<{ request: typeof request; latest?: string }>()
@@ -84,7 +101,7 @@ export function useCompressionRow(session: Session, latest?: string, question?: 
   if (awaitingChoice) {
     return { request, after: latest, node: null }
   }
-  if (!running && !request && !failure && !stoppedReply && !applied) {
+  if (!running && !request && !failure && !stoppedReply && !applied && !recoverable) {
     return undefined
   }
   return {
@@ -95,6 +112,7 @@ export function useCompressionRow(session: Session, latest?: string, question?: 
         key={'compression-' + id}
         session={session}
         receipt={applied}
+        recoverable={recoverable}
         requested={!!request}
         failure={failure}
         stoppedReply={stoppedReply}
@@ -106,12 +124,20 @@ export function useCompressionRow(session: Session, latest?: string, question?: 
 type RowProps = {
   session: Session
   receipt?: CompressionReceipt
+  recoverable: number
   requested: boolean
   stoppedReply: boolean
   failure?: TranslationMessage
 }
 
-function CompressionRow({ session, requested, receipt, failure, stoppedReply }: RowProps) {
+function CompressionRow({
+  session,
+  requested,
+  receipt,
+  failure,
+  stoppedReply,
+  recoverable,
+}: RowProps) {
   const t = useTranslate()
   const id = session.id
   const progress = useChatStore((s) => s.compressing[id])
@@ -138,7 +164,19 @@ function CompressionRow({ session, requested, receipt, failure, stoppedReply }: 
       requested && session.contextSummary ? currentContextSummary(session) : session.contextSummary,
     [requested, session]
   )
-  const kept = saved ? saved.coveredRounds - compressedRoundCount(saved) : 0
+  const kept = saved
+    ? saved.coveredRounds - compressedRoundCount(saved) - turnCount(saved.deferredRanges)
+    : 0
+  const capacity = receipt?.windowTokens
+  const estimate =
+    !running && !error && !continued && receipt?.result === 'saved' && saved?.historyEstimate
+  const ratio = (n: number) => Math.round((n * 100) / (capacity || 1)) + '%'
+  const change = capacity &&
+    estimate &&
+    ratio(estimate.before) !== ratio(estimate.after) && {
+      before: ratio(estimate.before),
+      after: ratio(estimate.after),
+    }
   const retry = receipt?.retried
   const retryDone = retry && retry.processed === retry.requested
   const expanded = !running && !continued && (requested || open)
@@ -208,10 +246,10 @@ function CompressionRow({ session, requested, receipt, failure, stoppedReply }: 
       setLocalError(undefined)
     }
   }, [running])
-  const generate = async () => {
+  const generate = async (choice?: CompressionChoice) => {
     setLocalError(undefined)
     try {
-      await compressSession(id)
+      await compressSession(id, choice)
       setOpen(false)
     } catch (cause) {
       setLocalError(manualCompressionFailure(session) ?? describeCompressionFailure(cause))
@@ -221,6 +259,9 @@ function CompressionRow({ session, requested, receipt, failure, stoppedReply }: 
     if (running) {
       if (stopping) {
         return t('compressionStopping')
+      }
+      if (progress?.details?.phase === 'split') {
+        return t('compressionSplitting')
       }
       return t(
         progress?.details?.phase === 'merge' ? 'compressionMergeStage' : 'compressionManualRunning'
@@ -237,6 +278,9 @@ function CompressionRow({ session, requested, receipt, failure, stoppedReply }: 
     }
     if (issue) {
       return t('compressionFailureTitle')
+    }
+    if (recoverable && !expanded) {
+      return t('compressionRepairReady', { count: recoverable })
     }
     if (saved?.recentOnly) {
       return t('compressionRecentTitle')
@@ -268,6 +312,16 @@ function CompressionRow({ session, requested, receipt, failure, stoppedReply }: 
         )}
       </span>
       <span aria-live="polite">{status}</span>
+      {running && progress?.percent !== undefined && (
+        <span className={styles.figure} aria-hidden="true">
+          {progress.percent}%
+        </span>
+      )}
+      {!!change && (
+        <span className={styles.figure} aria-label={t('compressionUsageChange', change)}>
+          {change.before} → {change.after}
+        </span>
+      )}
     </>
   )
   return (

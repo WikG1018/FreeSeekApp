@@ -1,3 +1,4 @@
+import type { translatorFor } from '../../i18n/catalog.js'
 import {
   isNarratorRole, presetVoiceGender, voiceGenderFromDescription,
   type MiMoPresetVoice, type VoiceGender, type VoiceRole,
@@ -11,49 +12,47 @@ export const GEMINI_TTS_MODELS = [
 
 // Only built-in voices. A saved MiMo reference is never an input to Gemini.
 const voices = [
-  ['Kore', 'female', '坚定', 'Firm'],
-  ['Puck', 'male', '轻快', 'Upbeat'],
-  ['Zephyr', 'female', '明亮', 'Bright'],
-  ['Charon', 'male', '沉稳讲解', 'Informative'],
-  ['Leda', 'female', '年轻', 'Youthful'],
-  ['Fenrir', 'male', '热情', 'Excitable'],
-  ['Aoede', 'female', '轻盈', 'Breezy'],
-  ['Orus', 'male', '坚定', 'Firm'],
-  ['Callirrhoe', 'female', '随和', 'Easy-going'],
-  ['Autonoe', 'female', '明快', 'Bright'],
-  ['Enceladus', 'male', '气声', 'Breathy'],
-  ['Iapetus', 'male', '清晰', 'Clear'],
-  ['Umbriel', 'male', '随和', 'Easy-going'],
-  ['Algieba', 'male', '圆润', 'Smooth'],
-  ['Despina', 'female', '圆润', 'Smooth'],
-  ['Erinome', 'female', '清晰', 'Clear'],
-  ['Algenib', 'male', '沙哑', 'Gravelly'],
-  ['Rasalgethi', 'male', '娓娓道来', 'Informative'],
-  ['Laomedeia', 'female', '欢快', 'Upbeat'],
-  ['Achernar', 'female', '柔和', 'Soft'],
-  ['Alnilam', 'male', '坚实', 'Firm'],
-  ['Schedar', 'male', '平稳', 'Even'],
-  ['Gacrux', 'female', '成熟', 'Mature'],
-  ['Pulcherrima', 'female', '直接', 'Direct'],
-  ['Achird', 'male', '亲切', 'Friendly'],
-  ['Zubenelgenubi', 'male', '随性', 'Casual'],
-  ['Vindemiatrix', 'female', '温柔', 'Gentle'],
-  ['Sadachbia', 'male', '活泼', 'Lively'],
-  ['Sadaltager', 'male', '博学', 'Knowledgeable'],
-  ['Sulafat', 'female', '温暖', 'Warm'],
+  ['Kore', 'female'],
+  ['Puck', 'male'],
+  ['Zephyr', 'female'],
+  ['Charon', 'male'],
+  ['Leda', 'female'],
+  ['Fenrir', 'male'],
+  ['Aoede', 'female'],
+  ['Orus', 'male'],
+  ['Callirrhoe', 'female'],
+  ['Autonoe', 'female'],
+  ['Enceladus', 'male'],
+  ['Iapetus', 'male'],
+  ['Umbriel', 'male'],
+  ['Algieba', 'male'],
+  ['Despina', 'female'],
+  ['Erinome', 'female'],
+  ['Algenib', 'male'],
+  ['Rasalgethi', 'male'],
+  ['Laomedeia', 'female'],
+  ['Achernar', 'female'],
+  ['Alnilam', 'male'],
+  ['Schedar', 'male'],
+  ['Gacrux', 'female'],
+  ['Pulcherrima', 'female'],
+  ['Achird', 'male'],
+  ['Zubenelgenubi', 'male'],
+  ['Vindemiatrix', 'female'],
+  ['Sadachbia', 'male'],
+  ['Sadaltager', 'male'],
+  ['Sulafat', 'female'],
 ] as const
 export type GeminiVoice = (typeof voices)[number][0]
 export const isGeminiVoice = (value: unknown): value is GeminiVoice =>
   voices.some(([name]) => name === value)
 
-export const geminiVoiceOptions = (english: boolean, gender?: VoiceGender) =>
+export const geminiVoiceOptions = (t: ReturnType<typeof translatorFor>, gender?: VoiceGender) =>
   voices.filter(([, kind]) => !gender || gender === kind)
-    .map(([value, kind, zh, en]) => ({
+    .map(([value, kind]) => ({
       value,
       shortLabel: value,
-      label: english
-        ? `${value} · ${en} · ${kind}`
-        : `${value} · ${zh}${kind === 'female' ? '女声' : '男声'}`,
+      label: [value, t(`geminiTone${value}`), t(`roleVoiceGender_${kind}`)].join(' · '),
     }))
 
 export type GeminiSpeechSettings = {

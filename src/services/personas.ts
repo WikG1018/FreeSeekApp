@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import type { Locale } from './settings.js'
+import { locales, type Locale } from '../i18n/locales.js'
+import { presetTranslations, type PersonaDefinitions } from './language/presets.js'
 import { createId } from '../utils/id.js'
 import { beginDiagnosticOperation, diagnosticError, logEvent } from './diagnostics/log.js'
 
@@ -72,7 +73,7 @@ export const BUILTIN_PERSONAS: Persona[] = [
   },
 ]
 
-const englishPersonas: Record<string, Pick<Persona, 'name' | 'prompt'>> = {
+const englishPersonas: PersonaDefinitions = {
   'builtin-default': { name: 'Default assistant', prompt: '' },
   'builtin-writer': {
     name: 'Writing assistant',
@@ -102,8 +103,9 @@ const englishPersonas: Record<string, Pick<Persona, 'name' | 'prompt'>> = {
 }
 
 export const localizePersona = (persona: Persona, locale: Locale): Persona => {
-  const translation = locale === 'en-US' && Object.hasOwn(englishPersonas, persona.id)
-    ? englishPersonas[persona.id] : undefined
+  if (!isBuiltin(persona)) { return persona }
+  const entries = locale === 'zh-CN' ? undefined : locale === 'en-US' ? englishPersonas : presetTranslations[locale]
+  const translation = entries && Object.hasOwn(entries, persona.id) ? entries[persona.id] : undefined
   return translation ? { ...persona, ...translation } : persona
 }
 
@@ -254,7 +256,10 @@ const nameIndex = (personas: Persona[]) => {
     const key = nameKey(item.name)
     const prompts = index.get(key) ?? new Set<string>()
     if (isBuiltin(item)) {
-      index.set(nameKey(localizePersona(item, 'en-US').name), new Set())
+      for (const locale of locales) {
+        const alias = nameKey(localizePersona(item, locale).name)
+        if (!index.has(alias)) { index.set(alias, new Set()) }
+      }
     } else {
       prompts.add(item.prompt)
     }

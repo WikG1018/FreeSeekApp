@@ -76,8 +76,8 @@ export const assistantZh = {
   assistantTaskModeHelp: '让它按步骤帮你办事。比如查资料，再做成表格。',
   assistantAutoSuggest: '自动记忆',
   assistantAutoSuggestHelp:
-    '保存你的长期偏好，聊天时把相关记忆一起发给当前模型。请模型整理记忆时会消耗额度。',
-  assistantMemoryUpgrade: '目前沿用旧版记忆设置。重新开启自动记忆时，可一次启用所有已配置的模型。',
+    '自动保存长期偏好。自定义连接默认不使用记忆，可在「记忆详情」中单独允许。整理记忆可能消耗模型额度。',
+  assistantMemoryUpgrade: '目前沿用旧版设置。重新开启后，可在「记忆详情」中选择允许使用记忆的连接。',
   assistantPendingMemories: '最近记住了什么',
   assistantMemoryActivityEmpty: '还没有自动记住的内容。',
   assistantLegacyMemorySuggestions: '旧版记忆建议',
@@ -377,9 +377,9 @@ export const assistantEn: typeof assistantZh = {
     'Give it a task to do step by step, such as researching a topic and making a table.',
   assistantAutoSuggest: 'Automatic memory',
   assistantAutoSuggestHelp:
-    'Save long-term preferences and send relevant memories with your messages to the active model. Automatic organization may use model quota.',
+    'Save lasting preferences. Custom connections only use memory if allowed in Memory details. Organizing memories may use your model quota.',
   assistantMemoryUpgrade:
-    'Your previous memory settings still apply. Turning on automatic memory applies to all configured models.',
+    'Your previous settings still apply. After switching automatic memory back on, choose connections in Memory details.',
   assistantPendingMemories: 'Recent memory',
   assistantMemoryActivityEmpty: 'No preferences saved automatically yet.',
   assistantLegacyMemorySuggestions: 'Earlier memory suggestions',

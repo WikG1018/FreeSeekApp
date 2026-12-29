@@ -41,7 +41,7 @@ interface Window {
   }
   freeseekBeforeClose?: (save: () => Promise<boolean | 'draft-attachments' | 'draft-unsaved'>) => () => void
   freeseekDesktopMenu?: {
-    setLocale: (locale: 'zh-CN' | 'en-US') => void
+    setLocale: (locale: import('./i18n/locales.js').Locale) => void
     subscribe: (receive: (command: 'new-chat' | 'search' | 'settings' | 'regenerate') => void) => () => void
   }
   __FreeSeekNativeSplashDone?: boolean

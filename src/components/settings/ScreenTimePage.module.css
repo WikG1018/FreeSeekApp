@@ -37,7 +37,7 @@
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  text-align: right;
+  text-align: end;
 }
 .trend,
 .ranking {
@@ -60,7 +60,7 @@
   font-variant-numeric: tabular-nums;
 }
 .day > span:last-child {
-  text-align: right;
+  text-align: end;
 }
 .day[data-today] {
   color: var(--fs-accent-text);
@@ -121,7 +121,7 @@
   width: 100%;
   min-height: 58px;
   padding: 9px 12px;
-  text-align: left;
+  text-align: start;
 }
 .rankContent {
   display: grid;
@@ -192,7 +192,7 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
-  text-align: right;
+  text-align: end;
 }
 .more {
   width: 100%;
@@ -240,7 +240,7 @@
   .chatTime {
     grid-row: 2;
     max-width: none;
-    text-align: left;
+    text-align: start;
   }
   .rankRow svg {
     grid-column: 3;

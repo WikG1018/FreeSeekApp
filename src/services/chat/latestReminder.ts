@@ -1,13 +1,14 @@
 import { getRegionName, provinces, type UserLocation } from '../location.js'
 import type { Locale } from '../settings.js'
 import { formatDate } from '../../utils/format.js'
-import { translate } from '../../i18n/index.js'
+import { languageNames, isChinese } from '../../i18n/locales.js'
+import { translatorFor } from '../../i18n/catalog.js'
 
 const locationName = (location: UserLocation | null, locale: Locale): string => {
   if (!location) {
     return ''
   }
-  if (location.region === 'CN' && locale === 'zh-CN') {
+  if (location.region === 'CN' && isChinese(locale)) {
     const province = provinces.find((item) => item.code === location.province)
     const city = province?.cities.find((item) => item.code === location.city)
     return city?.name ?? province?.name ?? getRegionName('CN', locale)
@@ -25,6 +26,8 @@ export const createLatestReminder = (
     new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(now),
     locationName(location, locale),
     'Web',
-    translate('latestReminderLanguage'),
+    locale === 'zh-CN' || locale === 'en-US'
+      ? translatorFor(locale)('latestReminderLanguage')
+      : languageNames[locale],
   ].join(',')
 }

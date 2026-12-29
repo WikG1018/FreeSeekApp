@@ -754,6 +754,8 @@ const contextSummary = (value: unknown, minChars: number, maxChars: number): Con
     return invalid()
   }
   const retainedRanges = optional(raw.retainedRanges, summaryRanges)
+  const deferredRanges = optional(raw.deferredRanges, summaryRanges)
+  if (raw.positioned !== undefined && raw.positioned !== true) {return invalid()}
   if (
     retainedRanges?.length &&
     (raw.recentOnly === true ||
@@ -766,12 +768,15 @@ const contextSummary = (value: unknown, minChars: number, maxChars: number): Con
     text,
     coveredRounds,
     signature: summarySignature(raw.signature),
+    ...(raw.positioned === true && { positioned: true as const }),
+    ...(deferredRanges?.length && { deferredRanges }),
     updatedAt: number(raw.updatedAt),
     historyEstimate: optional(raw.historyEstimate, summaryEstimate),
     ...(retainedRanges?.length && { retainedRanges }),
     ...(raw.recentOnly === undefined ? {} : { recentOnly: boolean(raw.recentOnly) }),
   }
   if (raw.retainedContextDetails === undefined) {
+    if (!validContextSummaryDetails(base)) {return invalid()}
     return base
   }
   const details = record(raw.retainedContextDetails)

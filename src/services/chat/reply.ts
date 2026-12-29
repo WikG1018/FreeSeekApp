@@ -1,3 +1,4 @@
+import { readableReply } from './readableReply.js'
 import type {
   AssistantBlockParam,
   FileBlockParam,
@@ -175,7 +176,9 @@ export const settleReply = (
 
 /** 回复里所有文本块拼起来，用于复制与判断是否有回答 */
 export const getReplyText = (reply: AssistantMessage) =>
-  reply.blocks.map((block) => (block.type === 'text' && !block.deliveryUnverified ? block.text : '')).join('')
+  readableReply(reply).blocks
+    .map((block) => (block.type === 'text' && !block.deliveryUnverified ? block.text : ''))
+    .join('')
 
 /**
  * 达到输出上限、手动停止或提前结束且已保存正文时可以续写。
@@ -327,8 +330,10 @@ const toAssistantParam = (
 export const getContextRounds = (history: Message[]): [UserMessage, AssistantMessage][] => {
   const rounds: [UserMessage, AssistantMessage][] = []
   for (let i = 0; i + 1 < history.length; i++) {
-    const [user, reply] = [history[i], history[i + 1]]
-    if (user.role === 'user' && isUsableReply(reply)) {
+    const [user, next] = [history[i], history[i + 1]]
+    if (user.role !== 'user' || next.role !== 'assistant') { continue }
+    const reply = readableReply(next)
+    if (isUsableReply(reply)) {
       rounds.push([user, reply])
       i++
     }

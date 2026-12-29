@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { nativeColors } from '../app/nativeAppearance.js'
-import { diagnosticError, logEvent } from './diagnostics/log.js'
+import { diagnosticError, logEvent, warnRecoveryFailure } from './diagnostics/log.js'
 import { getAppIcon } from './appIcon.js'
 
 export const startupEndedEvent = 'freeseek:startup-ended'
@@ -83,7 +83,7 @@ export const markStartupReady = () =>
         })
       }
       if (native) {
-        void StartupHandoff.dismiss().catch(() => {})
+        void StartupHandoff.dismiss().catch((error) => warnRecoveryFailure('app', 'startup.dismiss-failed', error))
       }
     }
     const onResize = () => {
@@ -199,7 +199,7 @@ export const markStartupReady = () =>
           }
           logEvent('app', 'startup.native-handoff-failed', diagnosticError(error), 'warn')
           panel.style.removeProperty('visibility')
-          void StartupHandoff.dismiss().catch(() => {})
+          void StartupHandoff.dismiss().catch((error) => warnRecoveryFailure('app', 'startup.dismiss-failed', error))
           native = false
           animateOnPage()
         })

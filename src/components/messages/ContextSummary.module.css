@@ -85,7 +85,7 @@
   }
 }
 .stop {
-  margin-left: auto;
+  margin-inline-start: auto;
   min-width: 44px;
   min-height: 40px;
   text-align: center;
@@ -179,7 +179,7 @@
 }
 .estimate dd {
   margin: 0;
-  text-align: right;
+  text-align: end;
   font-variant-numeric: tabular-nums;
 }
 .estimate dl > :nth-child(-n + 2) {
@@ -271,6 +271,151 @@
   .arrow,
   .track > div,
   .technical summary::after {
+    transition: none;
+  }
+}
+.figure {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--fs-accent-text);
+}
+.live > .figure {
+  margin-inline-end: 4px;
+}
+.rangeButton {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: start;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 12px;
+  font: inherit;
+  color: inherit;
+  background: var(--fs-settings-canvas);
+  cursor: pointer;
+}
+.rangeButton span {
+  text-align: end;
+  margin-inline-start: auto;
+  color: var(--fs-accent-text);
+}
+.rangeButton svg {
+  flex-shrink: 0;
+  color: var(--fs-secondary-text);
+}
+.rangeSheet,
+.rangeOption,
+.stepper {
+  min-width: 0;
+}
+.rangeSheet {
+  display: grid;
+  gap: 10px;
+  padding: 2px 0;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.rangeSheet small {
+  display: block;
+  color: var(--fs-secondary-text);
+  font-size: 13px;
+  margin-top: 3px;
+}
+.rangeOption {
+  border: 1px solid var(--fs-line);
+  border-radius: var(--fs-shape-card, 16px);
+  transition:
+    border-color var(--fs-duration-base),
+    background-color var(--fs-duration-base);
+}
+.rangeOption[data-active='true'] {
+  background: var(--fs-accent-wash);
+  border-color: var(--fs-accent-line);
+}
+.rangeOption label {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px;
+  cursor: pointer;
+}
+.rangeOption input[type='radio'] {
+  accent-color: var(--fs-accent-fill);
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.stepper {
+  margin: 0 14px;
+  border-top: 1px solid var(--fs-line);
+  padding: 10px 0;
+  animation: appear var(--fs-duration-base) var(--fs-ease-out);
+}
+.stepper > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+.stepper small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stepButtons {
+  display: flex;
+  background: var(--fs-settings-surface);
+  border: 1px solid var(--fs-field-line);
+  border-radius: 12px;
+  max-width: 100%;
+  align-items: center;
+  margin-inline-start: auto;
+}
+.stepButtons input,
+.stepButtons button {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+  text-align: center;
+  height: 42px;
+}
+.stepButtons input {
+  outline: none;
+  width: 6ch;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.stepButtons button {
+  width: 42px;
+  flex-shrink: 0;
+  font-size: 19px;
+  color: var(--fs-accent-text);
+  cursor: pointer;
+}
+.stepButtons button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.stepButtons:focus-within,
+.rangeButton:focus-visible {
+  outline: 2px solid var(--fs-focus);
+}
+@media (prefers-reduced-motion: reduce) {
+  .stepper {
+    animation: none;
+  }
+  .rangeOption {
     transition: none;
   }
 }

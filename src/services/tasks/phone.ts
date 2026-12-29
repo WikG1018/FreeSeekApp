@@ -1,5 +1,7 @@
+import { isChinese } from '../../i18n/locales.js'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { useSettings } from '../settings.js'
+import { warnRecoveryFailure } from '../diagnostics/log.js'
 import { createId } from '../../utils/id.js'
 import type { TaskReadResult } from './evidence.js'
 import { recordSchema } from './toolSchema.js'
@@ -623,7 +625,7 @@ export const requestPhoneAction = async (
   let finished = false
   const cancel = () => {
     recognition?.abort()
-    void native.cancel({ job }).catch(() => {})
+    void native.cancel({ job }).catch((error) => warnRecoveryFailure('chat', 'phone.cancel-failed', error))
   }
   signal.addEventListener('abort', cancel, { once: true })
   const listener =
@@ -700,18 +702,28 @@ export const requestPhoneAction = async (
                   choice = word
                 }
               }
-            } catch {
-              /* Resume local recognition when the model is unavailable. */
+            } catch (error) {
+              // Superseded frames are routine. Never log images, queries or recognition output.
+              if (!finished && latest === frame && !signal.aborted) {
+                warnRecoveryFailure('chat', 'phone.local-fallback', error)
+              }
             } finally {
               clearTimeout(timer)
             }
             if (!finished && latest === frame && !signal.aborted) {
               await native
                 .seeResult({ job, frame, choice, ...(visual && { visual }) })
-                .catch(() => {})
+                .catch((error) => {
+                  if (!finished && latest === frame && !signal.aborted) {
+                    warnRecoveryFailure('chat', 'phone.frame-result-failed', error)
+                  }
+                })
             }
           })
-          .catch(() => undefined)
+          .catch((error) => {
+            warnRecoveryFailure('chat', 'phone.frame-listener-failed', error)
+            return undefined
+          })
       : undefined
   try {
     signal.throwIfAborted()
@@ -728,7 +740,7 @@ export const requestPhoneAction = async (
         }),
       input: request,
       assist,
-      chinese: settings.locale === 'zh-CN',
+      chinese: isChinese(settings.locale),
     })
     signal.throwIfAborted()
     if (result.status === 'no-app' || result.status === 'ambiguous-app') {

@@ -40,7 +40,7 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .openSession:focus-visible {
@@ -98,7 +98,7 @@
   overflow: hidden;
   overflow-wrap: anywhere;
   white-space: normal;
-  text-align: left;
+  text-align: start;
   font-size: 13px;
   line-height: 19px;
   color: var(--fs-secondary-text);
@@ -132,7 +132,7 @@
   display: block;
   width: 100%;
   padding: 5px 8px;
-  text-align: left;
+  text-align: start;
   text-align: start;
 }
 
@@ -296,10 +296,10 @@
 }
 
 :global([data-legacy-spacing]) .kind {
-  margin-right: 8px;
+  margin-inline-end: 8px;
 }
 :global([data-legacy-spacing]) .pin {
-  margin-left: 8px;
+  margin-inline-start: 8px;
 }
 
 @media (hover: hover) and (min-width: 768px) {

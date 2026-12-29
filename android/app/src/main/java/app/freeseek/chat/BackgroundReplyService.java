@@ -32,6 +32,7 @@ public final class BackgroundReplyService extends Service {
     private Work shownWork;
     private LiveTaskProgress.State shownProgress;
     private int shownCount;
+    private int shownLanguage;
     private PhoneStatus shownPhone;
     private static PhoneStatus phone;
     private record PhoneStatus(String session, String job, String message, String chip, PendingIntent stop) {}
@@ -112,7 +113,7 @@ public final class BackgroundReplyService extends Service {
     }
 
     static void presentationChanged() {
-        if (instance != null && LiveTaskProgress.supported()) instance.refreshSafely();
+        if (instance != null && (LiveTaskProgress.supported() || instance.shownLanguage != AppLanguage.revision())) instance.refreshSafely();
     }
 
     static void dismissProgress(String lease) {
@@ -166,32 +167,32 @@ public final class BackgroundReplyService extends Service {
         if (latest != null && !latest.dismissed && LiveTaskProgress.canShow(this)) {
             progress = latest.progress;
         }
-        if (foreground && shownWork == latest && shownCount == active.size() &&
+        if (foreground && shownLanguage == AppLanguage.revision() && shownWork == latest && shownCount == active.size() &&
             Objects.equals(shownProgress, progress) && Objects.equals(shownPhone, current)) return;
 
-        boolean chinese = latest != null && latest.chinese;
+        var ui = AppLanguage.forWork(this, latest == null ? null : latest.chinese);
         String title = progress != null
-            ? (latest.agent ? (chinese ? "Agent 任务" : "Agent task") : (chinese ? "FreeSeek 回复" : "FreeSeek reply"))
+            ? (latest.agent ? (ui.getString(R.string.fs_task_label)) : (ui.getString(R.string.fs_reply_label)))
             : latest == null || active.size() > 1
-            ? (chinese ? "FreeSeek 正在处理对话" : "FreeSeek is processing conversations")
+            ? (ui.getString(R.string.fs_multi_busy))
             : latest.agent
-                ? (chinese ? "Agent 正在执行任务" : "Agent task running")
-                : (chinese ? "FreeSeek 正在生成回复" : "FreeSeek is preparing a reply");
+                ? (ui.getString(R.string.fs_task_active))
+                : (ui.getString(R.string.fs_reply_active));
         if (latest != null && latest.open == null) latest.open = TaskNotifications.open(this, latest.session, "reply");
         Notification.Builder builder = TaskNotifications.builder(this, CHANNEL,
-            chinese ? "后台回复与任务" : "Background replies and tasks", NotificationManager.IMPORTANCE_LOW)
+            ui.getString(R.string.fs_reply_channel), NotificationManager.IMPORTANCE_LOW)
             .setSmallIcon(AppIcons.notification(this))
             .setContentTitle(title)
-            .setContentText(chinese ? "打开原对话查看进度" : "Open the conversation to view progress")
+            .setContentText(ui.getString(R.string.fs_view_progress))
             .setContentIntent(latest == null ? TaskNotifications.open(this, null, "reply") : latest.open)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .setOngoing(true);
-        if (progress != null) LiveTaskProgress.decorate(this, builder, progress, chinese, latest.lease, false);
+        if (progress != null) LiveTaskProgress.decorate(this, builder, progress, ui, latest.lease, false);
         if (current != null) {
-            builder.setContentTitle(chinese ? "FreeSeek · 操作手机" : "FreeSeek · Phone assistance")
+            builder.setContentTitle(ui.getString(R.string.fs_phone_title))
                 .setContentText(current.message)
-                .addAction(new Notification.Action.Builder(null, chinese ? "停止" : "Stop", current.stop).build());
+                .addAction(new Notification.Action.Builder(null, ui.getString(R.string.fs_stop), current.stop).build());
             if (Build.VERSION.SDK_INT >= 31) {
                 builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
             }
@@ -219,6 +220,7 @@ public final class BackgroundReplyService extends Service {
         }
         shownWork = latest;
         shownPhone = current;
+        shownLanguage = AppLanguage.revision();
         shownCount = active.size();
         shownProgress = progress;
         lastPostedAt = now;

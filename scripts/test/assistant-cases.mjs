@@ -184,7 +184,7 @@ export const runAssistantCases = async (run) => {
       const snapshot=await l.memoryPacket()
       const backup=await(await l.exportAssistantLibrary()).text()
       return {prompts:prompts.map(p=>String(p).includes('周报都用表格')),cloud:JSON.parse(snapshot).memories.length,
-        permissionLeak:/fixture-project-key|memoryPermit|automaticExcludedProviders|jobs|grants/.test(backup+snapshot)}
+        permissionLeak:/fixture-project-key|memoryPermit|automaticExcludedProviders|automaticAllowedConnections|jobs|grants/.test(backup+snapshot)}
     })
     assert.deepEqual(result,{prompts:[false,true,false],cloud:0,permissionLeak:false})
   })
@@ -498,7 +498,7 @@ export const runAssistantCases = async (run) => {
     assert.deepEqual(result, { notes: ['给我的周报都用表格'], requests: 0 })
   })
   await run(
-    'automatic memory uses one switch for all configured models and counts its own usage',
+    'automatic memory requires permission for each custom connection revision and counts its own usage',
     async (page) => {
       await page.evaluate(async () => {
         const a = window.__audit
@@ -510,7 +510,7 @@ export const runAssistantCases = async (run) => {
         window.__memoryRequests = { regular: 0, background: 0 }
         window.__memorySystems = []
         window.fetch = async (url, init) => {
-          if (new URL(url).hostname === 'memory-fixture.invalid') {
+          if (['memory-fixture.invalid', 'changed.invalid'].includes(new URL(url).hostname)) {
             window.__memorySystems.push(JSON.parse(init.body).messages[0].content)
             return new Response(
               'data: {"choices":[{"delta":{"content":"收到偏好"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
@@ -610,10 +610,37 @@ export const runAssistantCases = async (run) => {
       })
       const memoryBeforeOff = await page.evaluate(() => window.__memorySystems.slice())
       assert.equal(memoryBeforeOff.length, 3)
-      for (const request of memoryBeforeOff) assert.match(request, /偏好工程报告有目录/)
+      for (const request of memoryBeforeOff.slice(0, 2)) assert.match(request, /偏好工程报告有目录/)
+      assert.doesNotMatch(memoryBeforeOff[2], /偏好工程报告有目录/, 'unsolicited custom memory')
       await page.getByRole('button', { name: '记忆详情', exact: true }).click()
       await page.getByText('自动整理用量', { exact: true }).waitFor()
-      assert.equal(await page.getByRole('switch').count(), 0)
+      await page.getByText('第三方连接使用记忆', { exact: true }).click()
+      const provider = page.getByRole('switch', { name: /记忆验收连接/ })
+      assert.equal(await provider.getAttribute('aria-checked'), 'false')
+      await provider.click()
+      await page.waitForFunction(() => window.__audit.assistantLibrary.useAssistantLibrary.getState().data.automaticAllowedConnections?.length === 1)
+      const consent = await page.evaluate(async () => {
+        const a = window.__audit
+        const l = a.assistantLibrary
+        const profile = a.providers.useProviders.getState().profiles.find(p => p.name === '记忆验收连接')
+        const key = profile.id + ':' + profile.revision
+        const permitted = k => l.canSendMemory(l.useAssistantLibrary.getState().data, k, 'automatic-evidence')
+        const initial = permitted(key)
+        a.settingsDialog.closeSettings()
+        await window.__sendMemoryEvidence('继续整理工程报告。')
+        const allowed = window.__memorySystems.at(-1)
+        const changed = a.providers.saveProvider({ ...profile, url: 'https://changed.invalid/v1' }, true)
+        const next = changed.id + ':' + changed.revision
+        await window.__sendMemoryEvidence('核对项目报告。')
+        const denied = !permitted(next) && window.__memorySystems.length === 5 &&
+          !window.__memorySystems.at(-1).includes('偏好工程报告有目录')
+        await l.setAutomaticMemoryProvider(changed.id, true, changed.revision)
+        const revoked = !permitted(key) && permitted(next)
+        await l.setAutomaticMemoryProvider(changed.id, false, changed.revision)
+        return {initial, allowed, denied, revoked, off: !permitted(next)}
+      })
+      assert.match(consent.allowed, /偏好工程报告有目录/)
+      assert.ok(consent.initial && consent.denied && consent.revoked && consent.off)
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('assistantSettings'))
       await toggle.click()
       await page.waitForFunction(
@@ -625,8 +652,10 @@ export const runAssistantCases = async (run) => {
       })
       const afterOff = await page.evaluate(() => ({
         system: window.__memorySystems.at(-1),
+        count: window.__memorySystems.length,
         data: window.__audit.assistantLibrary.useAssistantLibrary.getState().data,
       }))
+      assert.equal(afterOff.count, 6)
       assert.doesNotMatch(afterOff.system, /偏好工程报告有目录/)
       assert.equal(afterOff.data.grants.length, 0)
       assert.equal(afterOff.data.memories.length, 2)
@@ -1660,7 +1689,7 @@ export const runAssistantCases = async (run) => {
       const closeSettings = () => page.evaluate(() => window.__audit.settingsDialog.closeSettings())
       const revokeButton = (provider, scope) =>
         page.getByRole('button', { name: ui.revoke(provider.name, scope), exact: true })
-      const expectMemory = async (provider, id, allowed) => {
+      const expectMemory = async (provider, id, allowed, ask = !allowed) => {
         const count = await page.evaluate(({ provider, id }) => {
           const a = window.__audit
           a.providers.selectModel({ providerId: provider.id, model: 'test-model' })
@@ -1673,7 +1702,7 @@ export const runAssistantCases = async (run) => {
           a.drafts.setDraftText(id, 'Which headings should the sample project review use?')
           if (!a.store.sendMessage(id)) throw new Error('Fixture question did not send')
         }, id)
-        if (!allowed) {
+        if (ask) {
           await approval.waitFor()
           assert.equal(await page.evaluate(() => window.__memoryGrantRequests.length), count)
           await approval.getByRole('button', { name: ui.skip, exact: true }).click()
@@ -1726,9 +1755,24 @@ export const runAssistantCases = async (run) => {
       ))
       await page.getByRole('button', { name: ui.details, exact: true }).click()
       assert.equal(await disclosure.count(), 0)
+      const title = ui.locale === 'zh-CN' ? '第三方连接使用记忆' : 'Memory on third-party connections'
+      await page.getByText(title, { exact: true }).click()
+      for (const provider of [scoped, whole]) {
+        const toggle = page.getByRole('switch', { name: new RegExp(provider.name) })
+        assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+      }
+      await closeSettings()
+      // Switching to automatic mode cannot revive revoked grants or expand one chat's scope.
+      await expectMemory(scoped, 'scoped-a', false, false)
+      await expectMemory(scoped, 'scoped-b', false, false)
+      await expectMemory(whole, 'scoped-a', false, false)
+      await openDetails()
+      await page.getByText(title, { exact: true }).click()
+      await page.getByRole('switch', { name: new RegExp(scoped.name) }).click()
+      await page.waitForFunction(() => window.__audit.assistantLibrary.useAssistantLibrary.getState().data.automaticAllowedConnections?.length === 1)
       await closeSettings()
       await expectMemory(scoped, 'scoped-a', true)
-      await expectMemory(whole, 'scoped-a', true)
+      await expectMemory(whole, 'scoped-a', false, false)
     })
   }
 

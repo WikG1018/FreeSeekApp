@@ -12,7 +12,8 @@ import { markStartupMounted, markStartupReady, reportRenderFailure } from './ser
 import { useHistoryMigration } from './services/chat/historyMigration.js'
 import { initAppIcon, useAppMark } from './services/appIcon.js'
 import { useChatStore } from './services/chat/store.js'
-import { useSettings } from './services/settings.js'
+import { initLanguage } from './services/settings.js'
+import { useTranslate } from './i18n/index.js'
 import { IconChevronDownOutline14 } from './components/base/icons.js'
 import './app/theme.css'
 import './app/global.css'
@@ -64,8 +65,7 @@ const Ready = () => {
 }
 const WindowCaption = () => {
   const mark = useAppMark()
-  const locale = useSettings(state => state.locale)
-  const label = locale === 'zh-CN' ? '应用菜单' : 'Application menu'
+  const label = useTranslate()('desktopMenu')
   return (
     <header className="fs-window-caption">
       <button type="button" aria-label={label} title={label + ' (F10)'} aria-haspopup="menu"
@@ -78,12 +78,21 @@ const WindowCaption = () => {
   )
 }
 
-createRoot(document.getElementById('root') as HTMLElement).render(
-  <RenderBoundary>
-    {window.freeseekCaption && <WindowCaption />}
-    <div className="app-scaler">
-      <App />
-      <Ready />
-    </div>
-  </RenderBoundary>
-)
+const mount = () =>
+  createRoot(document.getElementById('root') as HTMLElement).render(
+    <RenderBoundary>
+      {window.freeseekCaption && <WindowCaption />}
+      <div className="app-scaler">
+        <App />
+        <Ready />
+      </div>
+    </RenderBoundary>
+  )
+const languageReady = initLanguage()
+if (languageReady) {
+  void languageReady
+    .then(mount)
+    .catch((error) => window.__FreeSeekStartup?.fail('bootstrap', error))
+} else {
+  mount()
+}

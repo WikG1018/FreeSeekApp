@@ -191,7 +191,7 @@
   gap: 2px;
   min-width: 0;
   max-width: 100%;
-  margin-left: auto;
+  margin-inline-start: auto;
   opacity: 0;
   transition: opacity var(--fs-duration-base) var(--fs-ease-out);
 }
@@ -212,13 +212,20 @@
     opacity: 1;
   }
 }
+@media (max-width: 328px) {
+  .actions {
+    gap: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
 
 .alwaysShow {
   opacity: 1;
 }
 
 .continueButton {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 /* 网页引用：小尺寸胶囊，与用量、操作同一行；高度与图标按钮一致 */

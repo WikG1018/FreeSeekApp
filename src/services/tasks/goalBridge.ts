@@ -1,7 +1,7 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { create } from 'zustand'
 import { createId } from '../../utils/id.js'
-import { logEvent } from '../diagnostics/log.js'
+import { logEvent, warnRecoveryFailure } from '../diagnostics/log.js'
 import { abortableDelay } from '../../utils/abort.js'
 import type { TaskArtifact, TaskProgress } from './tools.js'
 import type { GoalInput } from './goalKernel.js'
@@ -105,7 +105,7 @@ export const hasAndroidBackgroundWork = () =>
 
 export const pauseNativeAgentForAccessChange = () => {
   if (hasAndroidBackgroundWork()) {
-    void Native.pauseForAccessChange().catch(() => {})
+    void Native.pauseForAccessChange().catch((error) => warnRecoveryFailure('chat', 'task.pause-access-failed', error))
   }
 }
 
@@ -134,7 +134,9 @@ export const bindNativeGoalActivity = () => {
         useNativeGoalActivity.setState(value)
       }
     })
-    .catch(() => {})
+    .catch((error) => {
+      if (!disposed) { warnRecoveryFailure('chat', 'task.activity-listener-failed', error) }
+    })
   return () => {
     disposed = true
     void listener.then((handle) => handle.remove()).catch(() => {})
@@ -147,7 +149,10 @@ export const retainBackgroundReply = (sessionId: string, agent: boolean, chinese
   }
   const lease = createId()
   const retained = Native.retainReply({ lease, sessionId, agent, chinese })
-    .catch(() => ({ retained: false, liveProgressAvailable: false }))
+    .catch((error) => {
+      warnRecoveryFailure('chat', 'task.background-retain-failed', error)
+      return { retained: false, liveProgressAvailable: false }
+    })
   let released = false
   let refreshedAt = performance.now()
   let lastProgress: LiveReplyProgress | undefined
@@ -160,7 +165,7 @@ export const retainBackgroundReply = (sessionId: string, agent: boolean, chinese
       .then(({ retained: enabled }) => {
         return enabled ? Native.finishReply({ lease, outcome }) : undefined
       })
-      .catch(() => {})
+      .catch((error) => warnRecoveryFailure('chat', 'task.background-finish-failed', error))
   }
   const progress = () => {
     const now = performance.now()
@@ -168,7 +173,7 @@ export const retainBackgroundReply = (sessionId: string, agent: boolean, chinese
       refreshedAt = now
       void retained
         .then(({ retained: enabled }) => (enabled && !released ? Native.replyProgress({ lease }) : undefined))
-        .catch(() => {})
+        .catch((error) => warnRecoveryFailure('chat', 'task.background-refresh-failed', error))
     }
   }
   const showProgress = (next: LiveReplyProgress) => {
@@ -185,14 +190,15 @@ export const retainBackgroundReply = (sessionId: string, agent: boolean, chinese
           ? Native.replyProgress({ lease, ...next })
           : undefined
       )
-      .catch(() => {})
+      .catch((error) => warnRecoveryFailure('chat', 'task.live-progress-failed', error))
   }
   return { finish, progress, showProgress }
 }
 
 export const reportViewedConversation = (sessionId: string | null) => {
   if (hasAndroidBackgroundWork()) {
-    void Native.viewingSession({ sessionId }).catch(() => {})
+    void Native.viewingSession({ sessionId })
+      .catch((error) => warnRecoveryFailure('chat', 'task.report-view-failed', error))
   }
 }
 

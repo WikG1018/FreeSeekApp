@@ -238,7 +238,7 @@
   overflow-wrap: anywhere;
 }
 .meta time {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 .partial {
   flex-basis: 100%;

@@ -1,3 +1,4 @@
+import { isChinese } from '../i18n/locales.js'
 import type { ProviderProtocol } from './providers.js'
 import type { Locale } from './settings.js'
 
@@ -265,14 +266,14 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 ]
 
 export const presetName = (preset: ProviderPreset, locale: Locale): string =>
-  locale === 'en-US' ? (preset.nameEn ?? preset.name) : preset.name
+  !isChinese(locale) ? (preset.nameEn ?? preset.name) : preset.name
 
 export const presetConnectionName = (
   preset: ProviderPreset,
   access: ProviderAccess,
   locale: Locale
 ): string =>
-  (locale === 'en-US' ? access.connectionNameEn : undefined) ??
+  (!isChinese(locale) ? access.connectionNameEn : undefined) ??
   access.connectionName ??
   presetName(preset, locale) +
     (preset.access.length > 1 && access.id === 'tokenPlan' ? ' · Token Plan' : '')

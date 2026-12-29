@@ -1,3 +1,5 @@
+import { continueRequest } from '../language/commands.js'
+import { foreignThird, foreignFiction, foreignReplyLanguage } from '../language/preferences.js'
 import { prepareWordIndex, semanticMatches } from './wordIndex.js'
 import {
   topicsFor,
@@ -239,7 +241,7 @@ const relevantNotes = (
   const exactTerm =
     terms.length === 1 &&
     query === terms[0] &&
-    (/^[\p{Script=Han}]{2}$/u.test(query) || /^[\p{Script=Latin}\p{N}]{2,}$/u.test(query))
+    (/^[\p{Script=Han}]{2}$/u.test(query) || /^[\p{L}\p{N}\p{M}]{2,}$/u.test(query))
   return index
     .search(query, {
       combineWith: 'OR',
@@ -298,13 +300,13 @@ export const selectMemories = (
 
   const budget = recallBudget(maxTokens)
   const clean = query.slice(-QUERY_CHARS)
-  const third =
+  const third = foreignThird.test(clean) ||
     /(?:同事|朋友|老板|客户|他|她)(?:想|要|喜欢|偏好|的|吃|喝)|(?:给|替|帮)(?:我)?(?:同事|朋友|他|她)|(?:my friend|colleague|fictional|roleplay)|(?:小说|角色扮演|虚构)/iu.test(
       clean
     )
-  const fiction = /小说|角色扮演|虚构|剧本|舞台剧|电影情节|fictional|roleplay/iu.test(clean)
+  const fiction = foreignFiction.test(clean)||/小说|角色扮演|虚构|剧本|舞台剧|电影情节|fictional|roleplay/iu.test(clean)
   const ignored = forgetTopic(clean)
-  const overriding =
+  const overriding = foreignReplyLanguage(clean)||
     /(?:本次|这次|现在|改为|用|改用|换成|reply in |answer in ).{0,12}(?:英语|英文|中文|简体|繁体|english|chinese)/iu.test(
       clean
     )
@@ -369,7 +371,7 @@ export const selectMemories = (
   const byId = new Map(current.map((note) => [note.id, note]))
   const index = searchIndex(current)
   const referenceQueries =
-    query.length <= 48 && followUp.test(cleanPhrase(query)) ? recentQueries.slice(-2).reverse() : []
+    query.length <= 48 && (continueRequest(query)||followUp.test(cleanPhrase(query))) ? recentQueries.slice(-2).reverse() : []
   const directHits = relevantNotes(index, byId, query)
   const subjectHits = topicMatches(current, topics, clean)
   const candidates = [
@@ -535,6 +537,10 @@ export const memoryForRequest = async ({
     return { ...empty, failed: true }
   }
   if (!library.enabled || paused() || signal.aborted || !stillSameConnection(connection)) {
+    return empty
+  }
+  // Skip even local matching and history reads when automatic access is off for this endpoint.
+  if (library.automatic && !canSendMemory(library, key, sessionId)) {
     return empty
   }
   const recall = (

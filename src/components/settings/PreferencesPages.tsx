@@ -1,3 +1,10 @@
+import {
+  languageLabel,
+  languageNames,
+  locales,
+  systemLanguage,
+  type LanguagePreference,
+} from '../../i18n/locales.js'
 import { useEffect, useId, useState } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { markFor, setAppIcon, useAppIcon, type AppIcon } from '../../services/appIcon.js'
@@ -30,7 +37,7 @@ import {
   type FsTheme,
   type ThemePreference,
 } from '../../services/settings.js'
-import { MIMO_PRESET_VOICES } from '../../services/speech/roleMarkers.js'
+import { MIMO_PRESET_VOICES, presetDisplayName } from '../../services/speech/roleMarkers.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { geminiSpeechProfile, roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
 import { geminiVoiceOptions } from '../../services/speech/geminiVoices.js'
@@ -108,11 +115,10 @@ const IconPicker = () => {
 
 export const AppearancePage = () => {
   const t = useTranslate()
-  const { themePreference, fsTheme, fontScale, locale, useSystemFont, showWelcomeIsle } =
+  const { themePreference, fsTheme, fontScale, useSystemFont, showWelcomeIsle } =
     useSettings()
   const [fontSaveFailed, setFontSaveFailed] = useState(false)
   const [sizeSaveFailed, setSizeSaveFailed] = useState(false)
-  const [localeSaveFailed, setLocaleSaveFailed] = useState(false)
   const name = useId()
   const [themeSaveFailed, setThemeSaveFailed] = useState(false)
   const darkModeLocked = usesDarkPalette(fsTheme)
@@ -207,46 +213,57 @@ export const AppearancePage = () => {
         </div>
         {sizeSaveFailed && <PreferenceSaveError />}
       </Section>
-      <Section title={t('settingsLocalePreference')}>
-        <div role="radiogroup" aria-label={t('settingsLocalePreference')}>
-          <Choice
-            label={t('settingsLocaleZhCN')}
-            name={name + '-lang'}
-            checked={locale === 'zh-CN'}
-            change={() => setLocaleSaveFailed(!setLocale('zh-CN'))}
-          />
-          <Choice
-            label={t('settingsLocaleEnUS')}
-            name={name + '-lang'}
-            checked={locale === 'en-US'}
-            change={() => setLocaleSaveFailed(!setLocale('en-US'))}
-          />
-        </div>
-        {localeSaveFailed && <PreferenceSaveError />}
-      </Section>
+      <LanguagePicker />
     </>
   )
 }
 
-const Choice = ({
-  label,
-  name,
-  checked,
-  change,
-}: {
-  label: string
-  name: string
-  checked: boolean
-  change: () => void
-}) => (
-  <label className={styles.choiceRow} data-selected={checked}>
-    <input type="radio" name={name} checked={checked} onChange={change} />
-    <span>{label}</span>
-    <span className={styles.choiceCheck} aria-hidden>
-      {checked && <IconCheckOutline16 />}
-    </span>
-  </label>
-)
+const LanguagePicker = () => {
+  const t = useTranslate()
+  const locale = useSettings((s) => s.locale)
+  const preference = useSettings((s) => s.languagePreference)
+  const loading = useSettings((s) => s.loadingLanguage)
+  const error = useSettings((s) => s.languageError)
+  const system = systemLanguage()
+  return (
+    <Section title={t('settingsLocalePreference')}>
+      <Select<LanguagePreference>
+        ariaLabel={t('languageSetting')}
+        settingRow="value"
+        value={preference}
+        showSelectedDetail={preference === 'system'}
+        options={[
+          { value: 'system', label: t('languageSystem'), detail: languageNames[system] },
+          ...locales.map((value) => {
+            const label = languageNames[value]
+            const local = languageLabel(value, locale)
+            return {
+              value,
+              label,
+              lang: value,
+              detail: label === local ? undefined : local,
+              keywords: [value, languageLabel(value, 'en-US'), languageLabel(value, 'zh-CN')],
+            }
+          }),
+        ]}
+        onChange={(chosen) => {
+          void setLocale(chosen)
+        }}
+      />
+      {loading && (
+        <p className={styles.iconNote} role="status">
+          {t('languageLoading', { language: languageNames[loading] })}
+        </p>
+      )}
+      {error === 'save' && <PreferenceSaveError />}
+      {error === 'load' && (
+        <p className={styles.errorNote} role="alert">
+          {t('languageFailed')}
+        </p>
+      )}
+    </Section>
+  )
+}
 
 const BackgroundNotifications = () => {
   const t = useTranslate()
@@ -431,7 +448,7 @@ export const ChatPreferencesPage = ({ openSpeech, openPlain }: SpeechNavigation)
 const ReadAloudPreferences = ({ openSpeech, openPlain }: SpeechNavigation) => {
   const t = useTranslate()
   const roleVoice = useSettings((s) => s.roleVoice)
-  const english = useSettings((s) => s.locale === 'en-US')
+  const locale = useSettings((s) => s.locale)
   const voice = useSettings((s) => s.ttsVoice)
   const hasDeepSeekKey = useSettings((s) => Boolean(s.apiKey?.trim()))
   const profiles = useProviders((s) => s.profiles)
@@ -448,10 +465,10 @@ const ReadAloudPreferences = ({ openSpeech, openPlain }: SpeechNavigation) => {
   const voiceOptions = MIMO_PRESET_VOICES.map((voice) => ({
     value: voice.id,
     label: t('settingsRoleVoicePresetOption', {
-      name: voice.id,
-      kind: english ? voice.enLabel : voice.label,
+      name: presetDisplayName(voice.id, locale),
+      kind: t(voice.tone),
     }),
-    shortLabel: voice.id,
+    shortLabel: presetDisplayName(voice.id, locale),
   }))
   const plainVoice = (
     <>
@@ -560,7 +577,7 @@ const ReadAloudPreferences = ({ openSpeech, openPlain }: SpeechNavigation) => {
                 settingRow="value"
                 compactMenu
                 value={roleVoice.gemini.narrator}
-                options={geminiVoiceOptions(english)}
+                options={geminiVoiceOptions(t)}
                 onChange={(narrator) => saveRole({ gemini: { ...roleVoice.gemini, narrator } })}
               />
             ) : <Select
@@ -605,7 +622,7 @@ const ReadAloudPreferences = ({ openSpeech, openPlain }: SpeechNavigation) => {
                     settingRow="value"
                     compactMenu
                     value={roleVoice.gemini.extra}
-                    options={geminiVoiceOptions(english)}
+                    options={geminiVoiceOptions(t)}
                     onChange={(extra) => saveRole({ gemini: { ...roleVoice.gemini, extra } })}
                   />
                 ) : <Select

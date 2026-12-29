@@ -11,6 +11,8 @@
  * ⟦ ⟧ 是 U+27E6 / U+27E7：Markdown 不认识、正常文本不出现、输入法打不出来。
  */
 
+import type { TranslationKey } from '../../i18n/catalog.js'
+import type { Locale } from '../../i18n/locales.js'
 import type { GeminiVoice } from './geminiVoices.js'
 import { maskSpeechLinks } from './speechText.js'
 
@@ -25,15 +27,33 @@ export type MiMoPresetVoice =
   | 'Dean'
   | 'mimo_default'
 
-export const MIMO_PRESET_VOICES: ReadonlyArray<{ id: MiMoPresetVoice; label: string; enLabel: string }> = [
-  { id: '冰糖', label: '活泼少女 · 中文女声', enLabel: 'Bright · Chinese female' },
-  { id: '茉莉', label: '知性女声 · 中文女声', enLabel: 'Composed · Chinese female' },
-  { id: '苏打', label: '阳光少年 · 中文男声', enLabel: 'Youthful · Chinese male' },
-  { id: '白桦', label: '成熟沉稳 · 中文男声', enLabel: 'Steady · Chinese male' },
-  { id: 'Mia', label: '英文女声', enLabel: 'English female' },
-  { id: 'Chloe', label: '英文女声', enLabel: 'English female' },
-  { id: 'Milo', label: '英文男声', enLabel: 'English male' },
-  { id: 'Dean', label: '英文男声', enLabel: 'English male' },
+// The API and saved roles always keep MiMo's original identifiers. Only the
+// name shown in the picker or a role row is localized.
+const romanized: Partial<Record<MiMoPresetVoice, string>> = {
+  冰糖: 'Bingtang',
+  茉莉: 'Moli',
+  苏打: 'Suda',
+  白桦: 'Baihua',
+}
+export const presetDisplayName = (name: MiMoPresetVoice, locale: Locale) => {
+  if (locale === 'zh-CN') {
+    return name
+  }
+  if (locale === 'zh-TW') {
+    return name === '苏打' ? '蘇打' : name === '白桦' ? '白樺' : name
+  }
+  return romanized[name] ?? name
+}
+
+export const MIMO_PRESET_VOICES: ReadonlyArray<{ id: MiMoPresetVoice; tone: TranslationKey }> = [
+  { id: '冰糖', tone: 'mimoToneSugar' },
+  { id: '茉莉', tone: 'mimoToneJasmine' },
+  { id: '苏打', tone: 'mimoToneSoda' },
+  { id: '白桦', tone: 'mimoToneBirch' },
+  { id: 'Mia', tone: 'mimoToneFemale' },
+  { id: 'Chloe', tone: 'mimoToneFemale' },
+  { id: 'Milo', tone: 'mimoToneMale' },
+  { id: 'Dean', tone: 'mimoToneMale' },
 ]
 
 /**
@@ -117,22 +137,22 @@ const TAG_MAX_LENGTH = 400
 const FIELD_KEYS = new Map<string, string>(
   [
     ['新角色', 'new character', 'new role'],
-    ['说话人', 'speaker'],
+    ['说话人', '說話人', 'speaker'],
     ['角色', 'character', 'role'],
     ['角色名', 'character name', 'role name'],
-    ['别名', 'aliases', 'alias'],
-    ['声线', '性别', 'voice gender', 'gender'],
+    ['别名', '別名', 'aliases', 'alias'],
+    ['声线', '聲線', '性别', '性別', 'voice gender', 'gender'],
     ['音色', 'voice'],
     ['性格', 'nature', 'personality'],
     ['重要性', 'importance'],
-    ['语气', 'tone'],
+    ['语气', '語氣', 'tone'],
     ['_bare'],
   ].flatMap(([field, ...labels]) => [field, ...labels].map((label) => [label, field] as const))
 )
-const speakerLabel = /^(?:说话人|speaker)\s*[:：=＝]/i
+const speakerLabel = /^(?:说话人|說話人|speaker)\s*[:：=＝]/i
 // Only a speaker followed by voice metadata is a bare tag. Ordinary records
 // such as "姓名：张三 | 性别：男 | 部门：设计部" must survive verbatim.
-const declaration = /^(?:新角色|角色名?|说话人|new character|new role|speaker|character(?: name)?|role(?: name)?)\s*[:：=＝]/i
+const declaration = /^(?:新角色|角色名?|说话人|說話人|new character|new role|speaker|character(?: name)?|role(?: name)?)\s*[:：=＝]/i
 const looksLikeTagLine = (line: string) => {
   const text = line.trim()
   if (!text || text.length > TAG_MAX_LENGTH) { return false }
@@ -151,14 +171,16 @@ const looksLikeTagLine = (line: string) => {
     const label = part.slice(0, separator).trim().toLowerCase()
     const field = FIELD_KEYS.get(label)
     if (!field) { return false }
-    if (field === '音色' || field === '语气' || (field === '声线' && label !== '性别' && label !== 'gender') || field === '重要性') { voiced = true }
+    if (field === '音色' || field === '语气' || (field === '声线' && label !== '性别' && label !== '性別' && label !== 'gender') || field === '重要性') { voiced = true }
   }
   return voiced
 }
 const NARRATOR = '旁白'
 export const roleNameKey = (name: string) => {
   const key = name.normalize('NFKC').trim().toLowerCase()
-  return key === 'narrator' ? NARRATOR : key
+  return /^(?:narrator|ナレーター|해설자|내레이터|narrador|narradora|рассказчик|narrateur|narratrice|erzähler|erzählerin|narator|người (?:kể|dẫn) chuyện|الراوي|الراوية)$/.test(key)
+    ? NARRATOR
+    : key
 }
 const roleKey = roleNameKey
 const RANK: Record<RoleImportance, number> = { extra: 0, supporting: 1, lead: 2 }
@@ -172,6 +194,7 @@ const IMPORTANCE_WORDS: Record<string, RoleImportance> = {
   次要: 'supporting',
   配角: 'supporting',
   路人: 'extra',
+  龍套: 'extra',
   龙套: 'extra',
   lead: 'lead',
   'co-lead': 'lead',
@@ -188,18 +211,24 @@ const clean = (value: string | undefined) => value?.trim() ?? ''
 
 const voiceGenderField = (value: string | undefined): VoiceGender | undefined => {
   const field = clean(value).toLowerCase()
-  if (/^(女|女声|女性|female)$/.test(field)) {
+  if (/^(女|女[声聲]|女性|female)$/.test(field)) {
     return 'female'
   }
-  if (/^(男|男声|男性|male)$/.test(field)) {
+  if (/^(男|男[声聲]|男性|male)$/.test(field)) {
     return 'male'
   }
   return undefined
 }
 
 export const voiceGenderFromDescription = (value: string): VoiceGender | undefined => {
-  const female = /女声|女性|少女|\b(?:female|woman|girl)\b/i.test(value)
-  const male = /男声|男性|少年|\b(?:male|man|boy)\b/i.test(value)
+  // Use explicit voice terms only. In particular French "voix" being feminine is not a cue.
+  const text = value.normalize('NFKC').toLowerCase()
+  const female =
+    /女[声聲]|女性|少女|여성|여자|소녀|женск(?:ий|ая|ого|им|ую)|женщин[аы]|девушк[аи]|giọng(?: nói)? nữ|صوت (?:فتاة|امرأة|أنثوي)|أنثى/.test(text) ||
+    /\b(?:female|woman|girl|mujer|femenin[ao]|feminin[ao]|mulher|femme|féminin[e]?|weiblich(?:e|en|er|em)?|frau|perempuan|wanita)\b/.test(text)
+  const male =
+    /男[声聲]|男性|少年|남성|남자|소년|мужск(?:ой|ая|ого|им|ую)|мужчин[аы]|юнош[аи]|giọng(?: nói)? nam|صوت (?:رجل|شاب|ذكوري)|صوت ذكر/.test(text) ||
+    /\b(?:male|man|boy|hombre|masculin[ao]?|homem|homme|masculine|männlich(?:e|en|er|em)?|mann|laki-laki|pria)\b/.test(text)
   return female === male ? undefined : female ? 'female' : 'male'
 }
 
@@ -244,7 +273,7 @@ const declaredRoleVoice = (
 }
 
 /** 提示词让模型在没有别名时写「别名：无」「Aliases：none」，这些占位词不是真别名 */
-const NO_ALIAS = /^(无|没有|暂无|无别名|none|n\/a|na|-|—|–)$/i
+const NO_ALIAS = /^(无|無|没有|沒有|暂无|暫無|无别名|無別名|none|n\/a|na|-|—|–)$/i
 
 /** 把「别名：林妹妹、颦儿」拆成数组；去空、去重、去掉和主名相同的、去掉占位词 */
 export const splitAliases = (raw: string, name: string, limit = MAX_ROLE_ALIASES) => {
@@ -253,7 +282,7 @@ export const splitAliases = (raw: string, name: string, limit = MAX_ROLE_ALIASES
   }
   const seen = new Set([roleKey(name)])
   const out: string[] = []
-  for (const alias of raw.split(/[、,，;；/\r\n]+/)) {
+  for (const alias of raw.split(/[、,，،;؛；/\r\n]+/)) {
     const item = clean(alias)
     const key = roleKey(item)
     if (key && item.length <= MAX_ROLE_NAME && !item.includes('\0') && !seen.has(key) && !NO_ALIAS.test(item)) {
@@ -409,13 +438,13 @@ const scanMarks = (value: string, maskOpenCode = false): TagMark[] => {
     const closed = cursor < text.length && CLOSERS.has(text[cursor])
     const inner = text.slice(contentStart, cursor)
     const strong = STRONG_OPENERS.has(opener) && !/[｜|]/.test(inner) && (declaration.test(inner) ||
-      /^(?:语气|tone)\s*[:：=＝]/i.test(inner) ||
+      /^(?:语气|語氣|tone)\s*[:：=＝]/i.test(inner) ||
       (!text.slice(text.lastIndexOf('\n', index - 1) + 1, index).trim() &&
         /^[\p{L}\p{M}·. '\u2019-]{0,45}$/u.test(inner)))
     const speaker = speakerLabel.test(inner) && !/[｜|]/.test(inner)
     const hasFields = looksLikeTagLine(inner)
     if (!closed) {
-      if (strong || speaker || hasFields || /^(?:语气|tone)\s*[:：=＝]/i.test(inner)) {
+      if (strong || speaker || hasFields || /^(?:语气|語氣|tone)\s*[:：=＝]/i.test(inner)) {
         // A broken marker covers only its own line. Keep later prose and speakers.
         const lineStart = text.lastIndexOf('\n', index - 1) + 1
         const lineEnded = cursor === text.length || text[cursor] === '\n' || text[cursor] === '\r'

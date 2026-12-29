@@ -7,7 +7,8 @@ import {
   validRetainedRanges,
   type ContextRound,
 } from './contextCompression.js'
-import { rangesContain, retainedRetryRanges } from './contextSummaryDetails.js'
+import { selectionMatches } from './targetedCompression.js'
+import { rangesContain, retainedRetryRanges, subtractRoundRanges } from './contextSummaryDetails.js'
 import type {
   CompressionCheckpoint,
   CompressionRetainedReason,
@@ -16,7 +17,8 @@ import type {
 } from './types.js'
 
 type RetainedSource = NonNullable<CompressionCheckpoint['retainedSource']>
-type RetainedRetry = {
+export type RetainedRetry = {
+  selection?: CompressionCheckpoint['selection']
   rounds: ContextRound[]
   source: RetainedSource
   checkpoint?: CompressionCheckpoint
@@ -28,6 +30,9 @@ export const retainedCheckpointMatchesHistory = (
   prior: ContextSummary | undefined,
   checkpoint?: CompressionCheckpoint
 ) => {
+  if (checkpoint?.selection) {
+    return selectionMatches(rounds, prior, checkpoint)
+  }
   const source = checkpoint?.retainedSource
   if (
     !checkpoint ||
@@ -52,11 +57,10 @@ const knownRefusalsFrom = (
 ): ContextRoundRange[] => {
   const reasons = Array.isArray(checkpoint?.retainedReasons) ? checkpoint.retainedReasons : []
   const known = Array.isArray(checkpoint?.knownRefusals) ? checkpoint.knownRefusals : []
-  return mergeRetainedRanges(
-    [...reasons.filter((range) => range?.reason === 'refusal'), ...known].filter((range) =>
-      validRetainedRanges([range], 0, size)
-    )
+  const ranges = [...reasons.filter((range) => range?.reason === 'refusal'), ...known].filter(
+    (range) => validRetainedRanges([range], 0, size)
   )
+  return validRetainedRanges(ranges, 0, size) ? ranges : mergeRetainedRanges(ranges)
 }
 
 /** Use one contiguous span per click. Omitted or refusal-only ranges never enter the retry. */
@@ -65,7 +69,10 @@ export const retainedRetryWork = (
   prior: ContextSummary | undefined,
   checkpoint?: CompressionCheckpoint
 ): RetainedRetry | undefined => {
-  const saved = retainedCheckpointMatchesHistory(rounds, prior, checkpoint) ? checkpoint : undefined
+  const saved =
+    !checkpoint?.selection && retainedCheckpointMatchesHistory(rounds, prior, checkpoint)
+      ? checkpoint
+      : undefined
   const groups = mergeRetainedRanges(retainedRetryRanges(prior))
   const priorRange = saved?.retainedSource
   const priorRefusals = knownRefusalsFrom(saved, priorRange ? priorRange.end - priorRange.start : 0)
@@ -91,31 +98,6 @@ export const retainedRetryWork = (
     knownRefusals: next ? [] : priorRefusals,
   }
 }
-
-export const subtractRoundRanges = <T extends ContextRoundRange>(
-  ranges: T[],
-  cuts: ContextRoundRange[]
-): T[] =>
-  ranges.flatMap((range) => {
-    const pieces: T[] = []
-    let start = range.start
-    for (const cut of cuts) {
-      if (cut.end <= start) {
-        continue
-      }
-      if (cut.start >= range.end) {
-        break
-      }
-      if (cut.start > start) {
-        pieces.push({ ...range, start, end: cut.start })
-      }
-      start = cut.end
-    }
-    if (start < range.end) {
-      pieces.push({ ...range, start })
-    }
-    return pieces
-  })
 
 const moveRanges = (ranges: ContextRoundRange[], base: number) =>
   ranges.map(({ start, end }) => ({ start: start + base, end: end + base }))
@@ -176,29 +158,40 @@ export const contextSummaryForArchive = (
   summary: ContextSummary | undefined,
   rounds: ContextRound[]
 ) => {
-  if (!summary?.retainedReasons?.length && !summary?.supplements?.length) {
+  if (
+    !summary?.retainedReasons?.length &&
+    !summary?.supplements?.length &&
+    !summary?.deferredRanges?.length &&
+    !summary?.positioned
+  ) {
     return summary
   }
   if (!applicableSummary(summary, rounds)) {
     return undefined
   }
-  const { retainedReasons, supplements, ...base } = summary
+  const { retainedReasons, supplements, deferredRanges, positioned, ...base } = summary
   const legacyRanges = mergeRetainedRanges([
     ...(summary.retainedRanges ?? []),
     ...(supplements ?? []).flatMap((note) => note.ranges),
   ])
   return {
     ...base,
+    ...(deferredRanges?.length && { deferredRanges }),
+    ...(positioned && { positioned }),
     ...(supplements?.length && { historyEstimate: undefined }),
     retainedRanges: legacyRanges.length ? legacyRanges : undefined,
     signature: summarySignature(rounds, summary.coveredRounds, legacyRanges),
-    retainedContextDetails: {
-      version: 1,
-      signature: summary.signature,
-      historyEstimate: summary.historyEstimate,
-      retainedRanges: summary.retainedRanges,
-      retainedReasons,
-      supplements,
-    },
+    ...(retainedReasons?.length || supplements?.length
+      ? {
+          retainedContextDetails: {
+            version: 1,
+            signature: summary.signature,
+            historyEstimate: summary.historyEstimate,
+            retainedRanges: summary.retainedRanges,
+            retainedReasons,
+            supplements,
+          },
+        }
+      : {}),
   }
 }

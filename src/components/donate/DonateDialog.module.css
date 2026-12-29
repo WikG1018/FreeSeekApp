@@ -181,7 +181,7 @@
   display: grid;
   place-items: center;
   flex: none;
-  margin-left: auto;
+  margin-inline-start: auto;
   width: 17px;
   height: 17px;
   border: 1px solid var(--channel-stroke);
@@ -496,7 +496,7 @@
     margin-top: 0;
   }
   .note {
-    text-align: left;
+    text-align: start;
   }
   .status {
     grid-column: 1 / -1;

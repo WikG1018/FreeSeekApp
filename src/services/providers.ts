@@ -167,8 +167,13 @@ const deepseekModelLimits = {
 }
 const mimoModelLimits = { totalWindow: MIMO_V26_CONTEXT_WINDOW, outputLimit: MIMO_V26_OUTPUT_LIMIT }
 const glm53ModelLimits = { totalWindow: GLM_53_CONTEXT_WINDOW, outputLimit: GLM_53_OUTPUT_LIMIT }
-const isDeepSeekPresetModel = (profile: ProviderProfile, model: string) =>
-  profile.preset?.id === 'deepseek' && OFFICIAL_MODELS.some((id) => id === model)
+export const isOfficialPresetEndpoint = (profile: ProviderProfile) =>
+  profile.preset?.id === 'deepseek' &&
+  profile.protocol === 'openai' &&
+  /^https:\/\/api\.deepseek\.com(?::443)?(?:\/|$)/i.test(profile.url)
+
+export const isDeepSeekPresetModel = (profile: ProviderProfile, model: string) =>
+  isOfficialPresetEndpoint(profile) && OFFICIAL_MODELS.some((id) => id === model)
 
 const providerReferenceLimits = (profile: ProviderProfile, model: string) => {
   if (isDeepSeekPresetModel(profile, model)) {

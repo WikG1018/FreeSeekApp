@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { formatSize } from '../../services/attachments.js'
@@ -147,7 +148,7 @@ export const HistoryVaultSettings = ({
       ? [t('historyVaultCurrentSessions'), String(totalSessions)]
       : null,
     hasCopy && protectedOriginals !== null
-      ? [t('historyVaultOriginalCount'), protectedOriginals.toLocaleString('en-US')]
+      ? [t('historyVaultOriginalCount'), protectedOriginals.toLocaleString(displayLocale())]
       : null,
     hasCopy && protectedBytes !== null ? [t('historyVaultSize'), formatSize(protectedBytes)] : null,
   ].filter((item) => item !== null)

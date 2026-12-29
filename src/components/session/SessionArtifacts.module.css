@@ -90,7 +90,7 @@
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 13px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 

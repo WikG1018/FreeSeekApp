@@ -1,3 +1,4 @@
+import { displayLocale, decimalText } from '../../i18n/numbers.js'
 import { useEffect, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { beginDiagnosticOperation, diagnosticError } from '../../services/diagnostics/log.js'
@@ -84,15 +85,15 @@ const withinPeriod = (days: DayUsage[], period: Period) => {
   const start = localDayKey(day.getTime())
   return days.filter((item) => item.date >= start && item.date <= end)
 }
-const formatCost = (amount: number) => '¥' + amount.toFixed(amount > 0 && amount < 1 ? 4 : 2)
+const formatCost = (amount: number) => '¥' + decimalText(amount, amount > 0 && amount < 1 ? 4 : 2)
 const shortCount = (number: number) => {
   if (number >= 1_000_000_000) {
-    return `${Number((number / 1_000_000_000).toFixed(2))}B`
+    return `${decimalText(Number((number / 1_000_000_000).toFixed(2)))}B`
   }
   if (number >= 1_000_000) {
-    return `${Number((number / 1_000_000).toFixed(2))}M`
+    return `${decimalText(Number((number / 1_000_000).toFixed(2)))}M`
   }
-  return number >= 1000 ? `${Number((number / 1000).toFixed(1))}k` : String(number)
+  return number >= 1000 ? `${decimalText(Number((number / 1000).toFixed(1)))}k` : String(number)
 }
 
 const connectionName = (
@@ -140,11 +141,11 @@ const Overview = ({ totals }: { totals: UsageTotals }) => {
       <dl className={styles.overview} data-testid="model-usage-overview">
         <div>
           <dt>{t('usageModelTotalTokens')}</dt>
-          <dd title={tokens.toLocaleString()}>{shortCount(tokens)}</dd>
+          <dd title={tokens.toLocaleString(displayLocale())}>{shortCount(tokens)}</dd>
         </div>
         <div>
           <dt>{t('usageRequests')}</dt>
-          <dd title={totals.requests.toLocaleString()}>{shortCount(totals.requests)}</dd>
+          <dd title={totals.requests.toLocaleString(displayLocale())}>{shortCount(totals.requests)}</dd>
         </div>
         <div>
           <dt>{t('usageModelEstimatedCost')}</dt>
@@ -257,7 +258,7 @@ export const ModelUsagePage = ({
                       <IconChevronRightOutline14 />
                     </span>
                     <span className={styles.rowMeta}>
-                      {t('usageModelRequestCount', { count: totals.requests.toLocaleString() })}
+                      {t('usageModelRequestCount', { count: totals.requests.toLocaleString(displayLocale()) })}
                       <span aria-hidden="true">·</span>
                       {hasEstimate(totals) ? (
                         formatCost(totals.costCny)

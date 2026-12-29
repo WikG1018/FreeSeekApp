@@ -3,7 +3,7 @@ import type { WebSearchResult, WebSearchToolResultBlock } from './types.js'
 import { createId } from '../../utils/id.js'
 import { httpLink } from '../../utils/webUrl.js'
 import { sniffImageMime, normalizeImageFile } from '../image.js'
-import { logEvent } from '../diagnostics/log.js'
+import { logEvent, warnRecoveryFailure } from '../diagnostics/log.js'
 
 type LocalLink = {
   owners?: string[]
@@ -347,7 +347,7 @@ export async function readPicture(
     const preview = await renderSelection(valid, undefined, 560, signal)
     if (preview.size < 700 * 1024) {
       if (!signal.aborted) {
-        void storePreview(id, preview, epoch).catch(() => {})
+        void storePreview(id, preview, epoch).catch((error) => warnRecoveryFailure('storage', 'pictures.cache-write-failed', error))
       }
       if (!trimTimer) {
         trimTimer = window.setTimeout(() => {

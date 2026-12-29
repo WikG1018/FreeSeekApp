@@ -8,7 +8,7 @@ import { Select } from '../base/Select.js'
 import { SettingsDisclosure } from '../settings/SettingsDisclosure.js'
 import {
   DEFAULT_NARRATOR_VOICE, MAX_ROLE_ALIASES, MAX_ROLE_NAME, MAX_ROLE_TEXT, MIMO_PRESET_VOICES,
-  presetForGender, presetVoiceGender, roleNameKey, splitAliases, voiceGenderFromDescription,
+  presetDisplayName, presetForGender, presetVoiceGender, roleNameKey, splitAliases, voiceGenderFromDescription,
   type MiMoPresetVoice, type RoleImportance, type VoiceGender, type VoiceRole,
 } from '../../services/speech/roleMarkers.js'
 import { ApiError } from '../../services/api/errorTypes.js'
@@ -83,7 +83,7 @@ const useVoiceLayout = (layout: string) => {
 export const RoleVoiceDialog = ({ role, roles, profile, extraVoice, extrasShareVoice, onSave, onClose }: EditorProps) => {
   const t = useTranslate()
   const id = useId()
-  const english = useSettings((s) => s.locale === 'en-US')
+  const locale = useSettings((s) => s.locale)
   const settings = useSettings((s) => s.roleVoice)
   const gemini = settings.source === 'gemini' ? settings.gemini : null
   const [name, setName] = useState(role.name)
@@ -299,16 +299,16 @@ export const RoleVoiceDialog = ({ role, roles, profile, extraVoice, extrasShareV
   }
 
   const catalog = preset === 'mimo_default'
-    ? [...MIMO_PRESET_VOICES, { id: 'mimo_default' as const, label: '', enLabel: '' }]
+    ? [...MIMO_PRESET_VOICES, { id: 'mimo_default' as const, tone: null }]
     : MIMO_PRESET_VOICES
   const presets = catalog
     .filter((item) => !gender || presetVoiceGender(item.id) === gender)
     .map((item) => ({
       value: item.id,
-      label: item.id === 'mimo_default' ? t('roleVoiceDefaultPreset') : item.id,
-      detail: english ? item.enLabel : item.label,
+      label: item.id === 'mimo_default' ? t('roleVoiceDefaultPreset') : presetDisplayName(item.id, locale),
+      detail: item.tone ? t(item.tone) : undefined,
     }))
-  const googleOptions = gemini ? geminiVoiceOptions(english, gender) : []
+  const googleOptions = gemini ? geminiVoiceOptions(t, gender) : []
   const selectGender = (next?: VoiceGender) => {
     resetFeedback()
     setVoiceGender(next)
@@ -478,7 +478,7 @@ export const RoleVoiceDialog = ({ role, roles, profile, extraVoice, extrasShareV
             </div>
           )}
           {shared && <p className={styles.note}>{t('roleVoiceSharedEditHint', {
-            voice: presetForGender(extraVoice, voiceGender ?? presetVoiceGender(preset)),
+            voice: presetDisplayName(presetForGender(extraVoice, voiceGender ?? presetVoiceGender(preset)), locale),
           })}</p>}
           {gemini && role.voiceSample && <p className={styles.note}>{t('geminiVoiceEditHint')}</p>}
 

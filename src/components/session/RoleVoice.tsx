@@ -18,7 +18,7 @@ import { roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
 import { geminiCast } from '../../services/speech/geminiVoices.js'
 import { effectiveVoice, sortRoles, visibleRoleCount } from '../../services/speech/roleTable.js'
 import { stopReadAloud, toggleReadAloudPause, useReadAloud } from '../../services/speech/readAloud.js'
-import type { VoiceRole } from '../../services/speech/roleMarkers.js'
+import { presetDisplayName, type VoiceRole } from '../../services/speech/roleMarkers.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { ReadingBars } from '../messages/ReadingBars.js'
 import { RoleSpeechRecovery } from '../messages/RoleSpeechControls.js'
@@ -43,6 +43,7 @@ export const RoleVoiceButton = ({
   onEdit: (selection: RoleEdit) => void
 }) => {
   const t = useTranslate()
+  const locale = useSettings((state) => state.locale)
   const roleVoice = useSettings((state) => state.roleVoice)
   const profiles = useProviders((state) => state.profiles)
   const [showExtras, setShowExtras] = useState(editing?.extras ?? false)
@@ -102,7 +103,7 @@ export const RoleVoiceButton = ({
       ? t('roleVoiceDescriptionShort')
       : voice.preset === 'mimo_default'
         ? t('roleVoiceDefaultPreset')
-        : (voice.preset ?? roleVoice.extraVoice))
+        : presetDisplayName(voice.preset ?? roleVoice.extraVoice, locale))
     return (
       <VoiceRoleRow
         key={role.id}

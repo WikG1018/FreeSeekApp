@@ -2,7 +2,6 @@ package app.freeseek.chat;
 
 import android.Manifest;
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.job.JobInfo;
@@ -105,13 +104,14 @@ public final class AgentReminderService extends JobService {
         if (!WorkspaceFilesPlugin.token(session)
                 || preferences(this).getInt("job:" + session, 0) != params.getJobId()) return;
         boolean chinese = input.getBoolean("zh");
+        var ui = AppLanguage.forWork(this, chinese);
         if (notifications(this)) {
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 Notification.Builder builder;
                 if (Build.VERSION.SDK_INT >= 26) {
-                    manager.createNotificationChannel(new NotificationChannel(
-                            CHANNEL, chinese ? "Agent 任务提醒" : "Agent task reminders", NotificationManager.IMPORTANCE_DEFAULT));
+                    TaskNotifications.ensureChannel(manager, CHANNEL, ui.getString(R.string.fs_reminder_channel),
+                            NotificationManager.IMPORTANCE_DEFAULT, false);
                     builder = new Notification.Builder(this, CHANNEL);
                 } else {
                     builder = new Notification.Builder(this);
@@ -124,8 +124,8 @@ public final class AgentReminderService extends JobService {
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 Notification message = builder
                         .setSmallIcon(android.R.drawable.ic_dialog_info)
-                        .setContentTitle(chinese ? "可以继续 Agent 任务了" : "Your Agent task is ready to resume")
-                        .setContentText(chinese ? "点这里回到对话" : "Open the conversation")
+                        .setContentTitle(ui.getString(R.string.fs_reminder_ready))
+                        .setContentText(ui.getString(R.string.fs_reminder_open))
                         .setContentIntent(click).setAutoCancel(true).build();
                 manager.notify(params.getJobId(), message);
             }

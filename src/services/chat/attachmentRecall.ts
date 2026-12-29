@@ -1,3 +1,13 @@
+import { continueRequest, foldCommand } from '../language/commands.js'
+import {
+  extraReferences,
+  priorWord,
+  comparisonWord,
+  currentWord,
+  negativeFile,
+  exceptWord,
+  onlyWord,
+} from '../language/fileWords.js'
 import { ApiError } from '../api/errorTypes.js'
 import type { FileAttachment, UserMessage } from './types.js'
 
@@ -58,7 +68,7 @@ export const resolveHistoryFiles = (
   }
   let source = question
   let end = questions.length
-  while (end > 0 && !source.files.length && followsReference.test(source.content.trim())) {
+  while (end > 0 && !source.files.length && (followsReference.test(source.content.trim()) || continueRequest(source.content))) {
     source = questions[--end]
   }
   const current = new Set([...question.files, ...source.files].map((file) => normalize(file.name)))
@@ -83,7 +93,9 @@ export const resolveHistoryFiles = (
   const images = files.filter((file) => file.isImage)
   const documents = files.filter((file) => !file.isImage)
   const selected = new Set<FileAttachment>()
-  const resolve = (query: string, negative: boolean) => {
+  const resolve = (raw: string, negative: boolean) => {
+    const query = foldCommand(raw)
+    const references = extraReferences(query)
     const add = (file: FileAttachment) => {
       if (negative) {
         excluded.add(file.id)
@@ -97,11 +109,11 @@ export const resolveHistoryFiles = (
         add(file)
       }
     }
-    const previous =
+    const previous = priorWord.test(query) ||
       /之前|以前|历史|最早|最初|最开始|上次|上轮|上一个|开头|第一次发|本对话|这段聊天|earlier|previous|original|at the start|first uploaded/.test(
         query
       )
-    const compare =
+    const compare = comparisonWord.test(query) ||
       /对比|比对|核对|比较|区别|差异|\b(?:compare|contrast|against|difference)\b/.test(query)
     const priorReference =
       !source.files.length ||
@@ -109,9 +121,9 @@ export const resolveHistoryFiles = (
       negative ||
       (compare &&
         source.files.length === 1 &&
-        /新图|刚发|我发的|新文件|\b(?:new|this|current)\b/.test(query))
+        (currentWord.test(query) || /新图|刚发|我发的|新文件|\b(?:new|this|current)\b/.test(query)))
     if (!priorReference && compare && source.files.length === 1 && images.length &&
-        source.files[0].isImage && /第[1一]张|first (?:image|photo|picture)/.test(query)) {
+        source.files[0].isImage && (references.some(r=>r.kind==='image' && r.position===1) || /第[1一]张|first (?:image|photo|picture)/.test(query))) {
       throw new ApiError('protocol', { key: 'historyImageAmbiguous' })
     }
     if (priorReference) {
@@ -122,6 +134,9 @@ export const resolveHistoryFiles = (
             ? documents
             : files
 
+      for(const ref of references) {
+        if (ref.position!==0) {choose(candidates(ref.kind),ref.position<0?-1:ref.position-1)}
+      }
       for (const [, index, kind] of query.matchAll(
         /第\s*([零一二两三四五六七八九十\d]+)\s*(张(?:图片|照片|截图|图纸|图)?|[个份张]?\s*(?:附件|文件|文档|图片|照片|截图|图纸))/g
       )) {
@@ -179,7 +194,7 @@ export const resolveHistoryFiles = (
         }
       }
     }
-    for (const group of mentions(query, names)) {
+    for (const group of mentions(raw, names)) {
       if (!group.length) { continue }
       if (negative) {
         group.forEach(add)
@@ -199,12 +214,12 @@ export const resolveHistoryFiles = (
   // Scan exclusions before inclusions, including a negation after a filename.
   // A period within a filename is not an English sentence boundary.
   const clauses = normalize(source.content).replace(/’/g, "'").split(
-    /[,;。；！？!?\n]|\.(?=\s|$)|\b(?:and|but|then)\s+(?=(?:only )?(?:read|use|send|check|review|include|analyze)\b)|(?=(?:只|仅)(?:看|读|发|用|分析|检查|核对))/
+    /[,;،؛؟。；！？!?\n]|\.(?=\s|$)|\b(?:and|but|then)\s+(?=(?:only )?(?:read|use|send|check|review|include|analyze)\b)|(?=(?:只|仅)(?:看|读|发|用|分析|检查|核对))/
   )
   const positive: string[] = []
   let negativeList = false
   for (const clause of clauses) {
-    const negative = /不要|不必|不用|不再|不许|请勿|禁止|不得|不允许|没有要求|忽略|排除|无需|(?<!分|区|特|识|个|辨)别(?:再|用|发|看|读|上传|传|给|打开|引用|把)|除了|\b(?:ignore|skip|exclude|except|without|do not|don't|never)\b/.exec(clause)
+    const negative = negativeFile.exec(clause) ?? /請勿|不許|別再|不允許|無需|不要|不必|不用|不再|不许|请勿|禁止|不得|不允许|没有要求|忽略|排除|无需|(?<!分|区|特|识|个|辨)别(?:再|用|发|看|读|上传|传|给|打开|引用|把)|除了|\b(?:ignore|skip|exclude|except|without|do not|don't|never)\b/.exec(clause)
     if (!negative) {
       // A comma may delimit more names in the same exclusion list.
       if (negativeList && !/(?:只|仅|看|读|用|核对|发|传|分析|对比|比对|检查|所有|其他|其余|剩余|\b(?:read|use|check|compare|only|include|all|other|send)\b)/.test(clause)
@@ -221,7 +236,7 @@ export const resolveHistoryFiles = (
     const before = clause.slice(0, split)
     const after = clause.slice(split)
     // "read all except A" keeps the positive selector; "A 不要上传" excludes A.
-    if (split && /^(?:除了|排除|忽略|\b(?:except|without|exclude|ignore)\b)/.test(after)) {
+    if (split && (exceptWord.test(after) || /^(?:除了|排除|忽略|\b(?:except|without|exclude|ignore)\b)/.test(after))) {
       positive.push(before)
       resolve(after, true)
     } else {
@@ -229,7 +244,7 @@ export const resolveHistoryFiles = (
     }
   }
   const query = positive.join(', ')
-  const only = /(?:只|仅)(?:看|读|发|用|分析|检查|核对)|\bonly\b/.test(query)
+  const only = onlyWord.test(query) || /(?:只|仅)(?:看|读|发|用|分析|检查|核对)|\bonly\b/.test(foldCommand(query))
   if (recall || only) {
     resolve(query, false)
     if (only && (selected.size || [...mentions(query, names)].some(group => !group.length))) {

@@ -22,6 +22,7 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
           lastX: number
           time: number
           lastTime: number
+          sign: 1 | -1
           velocity: number
           width: number
           origin: number
@@ -36,11 +37,11 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
         return
       }
       if (x !== gesture.lastX) {
-        gesture.velocity = (x - gesture.lastX) / Math.max(1, now - gesture.lastTime)
+        gesture.velocity = gesture.sign * (x - gesture.lastX) / Math.max(1, now - gesture.lastTime)
         gesture.lastX = x
         gesture.lastTime = now
       }
-      const distance = x - gesture.x
+      const distance = gesture.sign * (x - gesture.x)
       gesture.progress = Math.max(0, Math.min(1, gesture.origin + distance / gesture.width))
     }
     const finish = (cancelled: boolean) => {
@@ -119,6 +120,7 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
         lastX: touch.clientX,
         time: performance.now(),
         lastTime: performance.now(),
+        sign: document.documentElement.dir === 'rtl' ? -1 : 1,
         velocity: 0,
         width: 0,
         origin: 0,
@@ -140,7 +142,7 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
         finish(true)
         return
       }
-      const dx = touch.clientX - gesture.x,
+      const dx = gesture.sign * (touch.clientX - gesture.x),
         dy = touch.clientY - gesture.y,
         now = performance.now()
       if (!gesture.dragging) {
@@ -161,8 +163,9 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
         }
         // A finger can catch either direction of a still moving drawer. Sample its
         // painted edge once at horizontal lock, before disabling the transition.
-        const { right, width } = drawer.getBoundingClientRect()
-        const shown = right - frame.getBoundingClientRect().left
+        const { left, right, width } = drawer.getBoundingClientRect()
+        const bounds = frame.getBoundingClientRect()
+        const shown = gesture.sign === 1 ? right - bounds.left : bounds.right - left
         if (!width || (dx > 0 ? shown >= width - 0.5 : shown <= 0.5)) {
           gesture = undefined
           return
@@ -176,8 +179,8 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
       event.preventDefault()
       recordPosition(touch.clientX, now)
       const progress = gesture.progress
-      main.style.transform = `translateX(${40 * progress}px)`
-      drawer.style.transform = `translateX(${100 * (progress - 1)}%)`
+      main.style.transform = `translateX(${40 * gesture.sign * progress}px)`
+      drawer.style.transform = `translateX(${100 * gesture.sign * (progress - 1)}%)`
       mask.style.opacity = String(progress)
     }
     const end = (event: TouchEvent) => {

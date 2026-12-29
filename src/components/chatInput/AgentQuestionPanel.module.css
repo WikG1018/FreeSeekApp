@@ -9,8 +9,7 @@
   overscroll-behavior: contain;
   border: 1px solid var(--fs-line);
   border-radius: 18px;
-  background: var(--fs-settings-canvas);
-  box-shadow: var(--fs-floating-shadow);
+  background: var(--fs-settings-surface);
   color: var(--dsw-alias-label-primary);
   font-size: 14px;
   line-height: 1.45;
@@ -59,7 +58,7 @@
 
 .choices {
   display: grid;
-  gap: 6px;
+  gap: 0;
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -93,10 +92,8 @@
   min-height: 44px;
   box-sizing: border-box;
   gap: 9px;
-  padding: 7px 9px;
-  border: 1px solid var(--fs-line);
-  border-radius: 11px;
-  background: var(--fs-settings-surface);
+  padding: 7px 3px;
+  border-radius: 8px;
   overflow-wrap: anywhere;
   transition:
     background-color var(--fs-duration-fast) var(--fs-ease-out),
@@ -125,8 +122,8 @@
 }
 
 .choice input:checked + .choiceBody {
-  background: var(--fs-accent-wash);
-  border-color: var(--fs-accent-line);
+  color: var(--fs-accent-text);
+  font-weight: 500;
 }
 
 .choice input:checked + .choiceBody .check {

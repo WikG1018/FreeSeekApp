@@ -458,7 +458,6 @@ This stable release brings together changes since public version 3.0.0, covering
 ### A note from the author
 - For the past days I have been working on one thing: making FreeSeek usable on a computer and on an iPhone. Both finally work: Windows now has a real installer, and iPhone needs no signing at all.
 - FreeSeek has no paid tier, no membership and no in-app purchases. You bring your own API key, and features and limits depend only on that key. I do not earn anything from your usage.
-- This project has always been a labour of love. If it helps you, you can buy me a coffee with "Support the developer" at the bottom of the sidebar. Not donating changes nothing about the app.
 - One thing to be clear about: the "Top up API" button opens the official DeepSeek top-up page. The money goes to DeepSeek and has nothing to do with me.
 
 ### Interface and input

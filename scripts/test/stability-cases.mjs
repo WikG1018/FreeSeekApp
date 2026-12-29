@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { unzipSync, strFromU8 } from 'fflate'
+import { runPhotoResendCases } from './photo-resend-cases.mjs'
 
 export const runStabilityCases = async ({ run, behavior, uploads, maxActive, root }) => {
+  await runPhotoResendCases({ run, behavior, uploads })
   await run('usage overview checks revisions and reuses unchanged conversations across prices and model rankings', async page => {
     const result = await page.evaluate(async () => {
       const { db, usage, fixtures: f } = window.__audit

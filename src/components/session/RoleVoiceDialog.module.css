@@ -242,7 +242,7 @@
 
 .tools {
   gap: 10px;
-  margin-left: auto;
+  margin-inline-start: auto;
   justify-content: flex-end;
   flex-wrap: wrap;
 }

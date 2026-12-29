@@ -1,3 +1,4 @@
+import { configureWindowsSigning } from './windows-signing.mjs'
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,10 +27,8 @@ try {
     })
   )
 
-  // Signing is explicit for this app. Do not use a certificate set up for another project.
-  process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
-  delete process.env.CSC_LINK
-  delete process.env.WIN_CSC_LINK
+  const signing = await configureWindowsSigning(root, process.env)
+  if (!signing) console.warn('FreeSeek signing is not configured. This Windows build will be unsigned.')
   await build({
     projectDir: stage,
     targets: Platform.WINDOWS.createTarget(['nsis'], Arch.x64),
@@ -39,6 +38,7 @@ try {
       productName: 'FreeSeek',
       electronVersion: metadata.devDependencies.electron,
       npmRebuild: false,
+      forceCodeSigning: signing,
       publish: null,
       directories: { output: path.join(work, 'windows') },
       extraResources: [{ from: path.join(root, 'assets/windows-classic.ico'), to: 'windows-classic.ico' }],
@@ -47,6 +47,8 @@ try {
         '!desktop/agentHost.cjs', '!desktop/agentWorker.cjs',
       ],
       win: {
+        signExecutable: signing,
+        signtoolOptions: { signingHashAlgorithms: ['sha256'] },
         icon: path.join(root, 'assets/windows-icon.png'),
         artifactName: 'freeseek-v${version}-windows-x64-setup.${ext}',
       },

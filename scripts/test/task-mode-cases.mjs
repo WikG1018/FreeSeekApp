@@ -1132,8 +1132,9 @@ export const runTaskModeCases = async (run) => {
       )
       await page.getByTestId('agent-trace-toggle').click()
       const activity = page.getByTestId('agent-trace')
-      await activity.getByRole('button', { name: '读取 8 次', exact: true }).click()
-      const read = activity.getByRole('button', { name: '读取记录', exact: true }).first()
+      const reads = activity.getByTestId('agent-inline-tools')
+      assert.equal(await reads.count(),8)
+      const read = reads.first().getByRole('button').first()
       await read.click()
       await activity.getByRole('link', { name: '打开原网页', exact: true }).first().waitFor()
       assert.match(await activity.locator('pre').first().textContent(), /产品文档/)
@@ -1349,6 +1350,8 @@ export const runTaskModeCases = async (run) => {
         .getByTestId('agent-live-step')
         .getByText(/查找公开资料/)
         .waitFor()
+      assert.equal(await page.getByTestId('agent-live-step').count(),1)
+      assert.equal(await page.getByTestId('agent-inline-tools').count(),0)
       const result = await page.evaluate(async () => {
         const a = window.__audit
         const id = a.store.useChatStore.getState().activeId
@@ -1451,7 +1454,9 @@ export const runTaskModeCases = async (run) => {
       })
       const reply = page.locator('[data-message-id="response"]')
       const thinking = reply.getByTestId('agent-thinking').getByRole('button')
-      assert.equal(await thinking.count(), 0)
+      assert.equal(await thinking.count(), 1)
+      await reply.getByTestId('agent-trace-toggle').click()
+      await reply.getByTestId('agent-trace').waitFor({state:'detached'})
       // A sidebar result can point at model narration inside the collapsed activity history.
       await page.evaluate(() => window.__audit.store.selectSession('agent-visible', 'response'))
       await thinking.waitFor()
@@ -1463,12 +1468,11 @@ export const runTaskModeCases = async (run) => {
       await tools.getByText('CHANGELOG.md', { exact: false }).waitFor()
       assert.deepEqual(
         await tools
-          .locator('[data-status]')
           .evaluateAll((rows) => rows.map((row) => row.dataset.status)),
         ['done']
       )
       assert.ok(order.indexOf('我先核对更新记录。') < order.indexOf('CHANGELOG.md'))
-      assert.ok(order.indexOf('已核对更新记录，问题列表待补。') < order.indexOf('本轮轨迹'))
+      assert.match(order,/CHANGELOG\.md[\s\S]*已核对更新记录，问题列表待补。/)
       assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
       await reply.getByTestId('agent-action-error').waitFor()
       const progress = reply.getByTestId('agent-run-details')
@@ -1479,7 +1483,7 @@ export const runTaskModeCases = async (run) => {
         await criteria.evaluateAll((rows) => rows.map((row) => row.dataset.status)),
         ['todo', 'done']
       )
-      await tools.getByRole('button', { name: '读取记录', exact: true }).click()
+      await tools.getByRole('button', { name: /CHANGELOG\.md/ }).click()
       await tools.getByText('第 1–20 行', { exact: false }).waitFor()
       await tools.getByText('这是本次读取保存的文字。', { exact: true }).waitFor()
       await thinking.click()

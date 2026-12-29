@@ -1,4 +1,5 @@
 import type { AssistantMessage, Message, Session } from './types.js'
+import { readableReply } from './readableReply.js'
 
 // Some official histories end on an unanswered question. Preserve it as a
 // stopped turn when another user question follows, including older saved chats.
@@ -46,17 +47,26 @@ export const normalizeSession = (session: Session): Session => restoreUnanswered
       }
 )
 
-const visiblePaths = new WeakMap<Message[], { rootId: string | null; path: Message[] }>()
+const visiblePaths = new WeakMap<
+  Message[],
+  { rootId: string | null | undefined; path: Message[] }
+>()
+const present = (message: Message) =>
+  message.role === 'assistant' ? readableReply(message) : message
 
 /** 展示内容与请求上下文共用当前选中的分支路径。消息有改动时会生成新的数组。 */
-export const getVisibleMessages = (session: Pick<Session, 'messages' | 'rootMessageId'>): Message[] => {
+export const getVisibleMessages = (
+  session: Pick<Session, 'messages' | 'rootMessageId'>
+): Message[] => {
   const { messages, rootMessageId } = session
-  if (rootMessageId === undefined) {
-    return messages
-  }
   const cached = visiblePaths.get(messages)
-  if (cached?.rootId === rootMessageId) {
+  if (cached && cached.rootId === rootMessageId) {
     return cached.path
+  }
+  if (rootMessageId === undefined) {
+    const path = messages.some((item) => present(item) !== item) ? messages.map(present) : messages
+    visiblePaths.set(messages, { rootId: rootMessageId, path })
+    return path
   }
   const byId = new Map(messages.map((message) => [message.id, message]))
   const path: Message[] = []
@@ -66,7 +76,7 @@ export const getVisibleMessages = (session: Pick<Session, 'messages' | 'rootMess
     if (!message) {
       break
     }
-    path.push(message)
+    path.push(present(message))
     byId.delete(id)
     id = message.selectedChildId ?? null
   }
@@ -141,12 +151,12 @@ export const replaceReplyBody = (session: Session, reply: AssistantMessage): Ses
   }
   const cachedPath = visiblePaths.get(session.messages)
   if (cachedPath && cachedPath.rootId === session.rootMessageId) {
-    const visibleIndex = cachedPath.path.lastIndexOf(old)
+    const visibleIndex = cachedPath.path.lastIndexOf(present(old))
     if (visibleIndex < 0) {
       visiblePaths.set(messages, cachedPath)
     } else {
       const path = cachedPath.path.slice()
-      path[visibleIndex] = replacement
+      path[visibleIndex] = readableReply(replacement)
       visiblePaths.set(messages, { rootId: cachedPath.rootId, path })
     }
   }

@@ -153,6 +153,9 @@ export const PhoneAssistSetting = () => {
           }
         }}
       />
+      {permission?.vision === false && (
+        <p className={styles.hint}>{t('agentPhoneTextOnly')}</p>
+      )}
       {on && (
         <SwitchRow
           label={t('agentPhoneAutomatic')}

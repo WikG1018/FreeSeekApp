@@ -19,23 +19,21 @@ final class LiveTaskProgress {
     static final long REFRESH_INTERVAL_MS = 750L;
 
     enum Phase {
-        WAITING("等待中", "Waiting", "正在等待模型", "Waiting for the model"),
-        THINKING("思考中", "Think", "模型正在思考", "Model is thinking"),
-        ATTACHMENTS("读附件", "Files", "正在准备附件", "Preparing attachments"),
-        COMPRESSING("压缩中", "Context", "正在压缩聊天历史", "Compressing chat history"),
-        SEARCHING("查资料", "Search", "正在搜索资料", "Searching for information"),
-        READING("阅读中", "Read", "正在读取资料", "Reading sources"),
-        WORKING("执行中", "Running", "正在执行任务", "Working on the task"),
-        SAVING("保存中", "Saving", "正在保存成果", "Saving the result"),
-        WRITING("生成中", "Writing", "正在生成回复", "Writing the reply");
+        WAITING(R.string.fs_waiting, R.string.fs_live_waiting),
+        THINKING(R.string.fs_thinking, R.string.fs_live_thinking),
+        ATTACHMENTS(R.string.fs_attachments, R.string.fs_live_attachments),
+        COMPRESSING(R.string.fs_compressing, R.string.fs_live_compressing),
+        SEARCHING(R.string.fs_searching, R.string.fs_live_searching),
+        READING(R.string.fs_reading, R.string.fs_live_reading),
+        WORKING(R.string.fs_working, R.string.fs_live_working),
+        SAVING(R.string.fs_saving, R.string.fs_live_saving),
+        WRITING(R.string.fs_writing, R.string.fs_live_writing);
 
-        final String shortZh, shortEn, detailZh, detailEn;
+        final int chip, detail;
 
-        Phase(String shortZh, String shortEn, String detailZh, String detailEn) {
-            this.shortZh = shortZh;
-            this.shortEn = shortEn;
-            this.detailZh = detailZh;
-            this.detailEn = detailEn;
+        Phase(int chip, int detail) {
+            this.chip = chip;
+            this.detail = detail;
         }
 
         static Phase fromWire(String key) {
@@ -63,15 +61,13 @@ final class LiveTaskProgress {
 
         State withPhase(Phase next) { return new State(next, step, total); }
 
-        String chip(boolean chinese) {
-            return step > 0 ? step + "/" + total : (chinese ? phase.shortZh : phase.shortEn);
+        String chip(android.content.res.Resources ui) {
+            return step > 0 ? step + "/" + total : ui.getString(phase.chip);
         }
 
-        String detail(boolean chinese) {
-            String action = chinese ? phase.detailZh : phase.detailEn;
-            if (step == 0) return action;
-            return chinese ? "第 " + step + "/" + total + " 步 · " + action
-                : "Step " + step + " of " + total + " · " + action;
+        String detail(android.content.res.Resources ui) {
+            String action = ui.getString(phase.detail);
+            return step == 0 ? action : ui.getString(R.string.fs_live_steps, step, total, action);
         }
     }
 
@@ -113,16 +109,16 @@ final class LiveTaskProgress {
     }
 
     static void decorate(Context context, Notification.Builder builder, State state,
-                         boolean chinese, String workId, boolean goal) {
+                         android.content.res.Resources ui, String workId, boolean goal) {
         if (!supported()) return;
         String owner = goal ? GOAL : REPLY;
         Intent dismiss = new Intent(context, DismissReceiver.class)
             .setData(Uri.parse("freeseek-progress:" + owner + ":" + workId))
             .putExtra("owner", owner)
             .putExtra("work", workId);
-        builder.setContentText(state.detail(chinese))
+        builder.setContentText(state.detail(ui))
             .setStyle(new Notification.ProgressStyle().setProgressIndeterminate(true))
-            .setShortCriticalText(state.chip(chinese))
+            .setShortCriticalText(state.chip(ui))
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setRequestPromotedOngoing(true)
             .setDeleteIntent(PendingIntent.getBroadcast(context, 0, dismiss, PendingIntent.FLAG_IMMUTABLE));

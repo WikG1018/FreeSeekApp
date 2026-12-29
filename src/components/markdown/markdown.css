@@ -125,7 +125,7 @@
 .ds-markdown ul,
 .ds-markdown ol {
   margin: 16px 0;
-  padding-left: 18px;
+  padding-inline-start: 18px;
 }
 .ds-markdown li:not(:first-child) {
   margin-top: 6px;
@@ -139,7 +139,7 @@
   list-style: none;
 }
 .ds-markdown ul > .ds-markdown-task-list-item > .ds-markdown-task-checkbox {
-  margin-left: -18px;
+  margin-inline-start: -18px;
 }
 .ds-markdown .ds-markdown-task-list-item > .ds-markdown-task-checkbox {
   color: var(--dsw-alias-label-secondary);
@@ -151,7 +151,7 @@
 .ds-markdown ul ol,
 .ds-markdown ol ol {
   list-style-position: inside;
-  padding-left: 0;
+  padding-inline-start: 0;
   li p {
     display: inline;
   }
@@ -166,9 +166,9 @@
 }
 
 .ds-markdown blockquote {
-  border-left: 2px solid var(--dsw-alias-label-caption);
+  border-inline-start: 2px solid var(--dsw-alias-label-caption);
   margin: 16px 0 0;
-  padding-left: 14px;
+  padding-inline-start: 14px;
 }
 
 .ds-markdown table {
@@ -188,7 +188,7 @@
   min-width: 68px;
 }
 .ds-markdown th:first-child {
-  padding-left: 0;
+  padding-inline-start: 0;
 }
 .ds-markdown td {
   padding: 10px 16px;
@@ -200,11 +200,11 @@
   vertical-align: top;
 }
 .ds-markdown td:first-child {
-  padding-left: 0;
+  padding-inline-start: 0;
 }
 .ds-markdown td:last-child,
 .ds-markdown th:last-child {
-  padding-right: 0;
+  padding-inline-end: 0;
 }
 
 .ds-markdown pre {
@@ -458,4 +458,15 @@
 }
 .ds-markdown-group > .ds-markdown-paragraph:first-child {
   margin-top: 16px !important;
+}
+
+/* Keep source code and formulae readable in right-to-left conversations. */
+.ds-markdown pre,
+.ds-markdown code,
+.ds-markdown .katex {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.ds-markdown .ds-markdown-paragraph {
+  unicode-bidi: plaintext;
 }

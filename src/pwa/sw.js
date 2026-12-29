@@ -1,7 +1,9 @@
 /* Offline shell for the web app. Each deployment path has its own cache. */
 const BUILD = '__FREESEEK_WEB_BUILD__'
 const STARTUP_FILES = /* FreeSeek startup assets */ []
+const LANGUAGE_PACKS = /* FreeSeek language packs */ {}
 const scope = new URL(self.registration.scope)
+const languageKey = new URL('./__active_language__', scope).href
 const prefix = 'freeseek-shell-v2:' + scope.href + '|'
 const cacheName = prefix + BUILD
 const shell = scope.href
@@ -33,6 +35,14 @@ self.addEventListener('install', (event) => {
         throw error
       }
       await Promise.all(icons.map((path) => cache.add(stagedRequest(path)).catch(() => undefined)))
+      // Staging an update must not evict a user's offline language.
+      const previous = (await previousCaches()).slice(-1)[0]
+      if (previous) {
+        const saved = await lookup(languageKey, previous)
+        if (saved) {
+          await cacheLanguage(await saved.text()).catch(() => undefined)
+        }
+      }
       await self.skipWaiting()
     })()
   )
@@ -66,6 +76,9 @@ self.addEventListener('message', (event) => {
       event.ports[0].postMessage({ version, files: STARTUP_FILES })
     })())
   }
+  if (event.data && event.data.type === 'freeseek-language') {
+    event.waitUntil(cacheLanguage(event.data.locale).catch(() => undefined))
+  }
   if (event.data === 'skip-waiting') {
     event.waitUntil(self.skipWaiting())
   }
@@ -97,6 +110,24 @@ const network = async (request) => {
     response,
     saved: cacheable(response) ? save(request, response.clone()) : undefined,
   }
+}
+
+// Only fetch compiler-emitted names. No URLs or app data are accepted from a tab.
+const cacheLanguage = async (locale) => {
+  if (typeof locale !== 'string') {return}
+  const cache = await caches.open(cacheName)
+  if (locale === 'zh-CN' || locale === 'en-US') {
+    await cache.delete(languageKey)
+    return
+  }
+  if (!Object.prototype.hasOwnProperty.call(LANGUAGE_PACKS, locale)) {return}
+  await save(languageKey, new Response(locale))
+  await Promise.all(LANGUAGE_PACKS[locale].map(async (file) => {
+    const request = new Request(new URL(file, scope), {credentials: 'omit'})
+    if (await lookup(request)) {return}
+    const {saved} = await network(request)
+    await saved
+  }))
 }
 
 const navigate = async (request) => {

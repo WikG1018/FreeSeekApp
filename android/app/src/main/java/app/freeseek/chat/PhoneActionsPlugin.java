@@ -1,5 +1,6 @@
 package app.freeseek.chat;
 
+import android.content.res.Resources;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -41,27 +42,27 @@ public final class PhoneActionsPlugin extends Plugin {
         return text;
     }
 
-    static Proposal describe(JSONObject input, boolean zh) {
+    static Proposal describe(JSONObject input, Resources words) {
         String action = input.optString("action");
         switch (action) {
             case "open_app":
-                return new Proposal(null, zh ? "打开应用" : "Open app",
+                return new Proposal(null, words.getString(R.string.fs_open_app),
                     field(input, "text", 60));
             case "map": {
                 String place = field(input, "text", 200);
                 return new Proposal(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place))),
-                    zh ? "在地图中搜索" : "Search in Maps", place);
+                    words.getString(R.string.fs_map), place);
             }
             case "dial": {
                 String number = field(input, "text", 24);
                 if (!number.matches("\\+?[0-9]{3,20}")) throw new IllegalArgumentException();
                 return new Proposal(new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)),
-                    zh ? "打开拨号盘" : "Open dialer", number);
+                    words.getString(R.string.fs_dial), number);
             }
             case "share_text": {
                 String text = field(input, "text", 2000);
                 Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-                return new Proposal(Intent.createChooser(send, null), zh ? "选择应用分享文字" : "Share text via…", text);
+                return new Proposal(Intent.createChooser(send, null), words.getString(R.string.fs_share_text), text);
             }
             case "calendar": {
                 String title = field(input, "text", 100);
@@ -72,16 +73,17 @@ public final class PhoneActionsPlugin extends Plugin {
                     .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
                     .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start + 60_000L * minutes)
                     .putExtra(CalendarContract.Events.TITLE, title);
-                return new Proposal(edit, zh ? "在日历中拟新建日程" : "Draft calendar event",
-                    title + "\n" + java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(start))
-                    + " · " + minutes + (zh ? " 分钟" : " min"));
+                return new Proposal(edit, words.getString(R.string.fs_event),
+                    title + "\n" + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
+                        words.getConfiguration().getLocales().get(0)).format(new java.util.Date(start))
+                    + " · " + words.getString(R.string.fs_minutes, minutes));
             }
             case "alarm": {
                 int hour = input.optInt("hour", -1), minute = input.optInt("minute", -1);
                 if (hour < 0 || hour > 23 || minute < 0 || minute > 59) throw new IllegalArgumentException();
                 return new Proposal(new Intent(AlarmClock.ACTION_SET_ALARM)
                     .putExtra(AlarmClock.EXTRA_HOUR, hour).putExtra(AlarmClock.EXTRA_MINUTES, minute)
-                    .putExtra(AlarmClock.EXTRA_SKIP_UI, false), zh ? "设置闹钟" : "Set alarm",
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, false), words.getString(R.string.fs_alarm),
                     String.format(Locale.ROOT, "%02d:%02d", hour, minute));
             }
             case "timer": {
@@ -89,23 +91,23 @@ public final class PhoneActionsPlugin extends Plugin {
                 if (seconds < 1 || seconds > 86400) throw new IllegalArgumentException();
                 return new Proposal(new Intent(AlarmClock.ACTION_SET_TIMER)
                     .putExtra(AlarmClock.EXTRA_LENGTH, seconds).putExtra(AlarmClock.EXTRA_SKIP_UI, false),
-                    zh ? "设置倒计时" : "Set timer", seconds + (zh ? " 秒" : " seconds"));
+                    words.getString(R.string.fs_timer), words.getString(R.string.fs_seconds, seconds));
             }
             case "bluetooth":
-                return new Proposal(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS), zh ? "打开蓝牙设置" : "Open Bluetooth settings", "");
+                return new Proposal(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS), words.getString(R.string.fs_bluetooth), "");
             case "display":
-                return new Proposal(new Intent(Settings.ACTION_DISPLAY_SETTINGS), zh ? "打开显示设置" : "Open display settings", "");
+                return new Proposal(new Intent(Settings.ACTION_DISPLAY_SETTINGS), words.getString(R.string.fs_display), "");
             case "sound":
-                return new Proposal(new Intent(Settings.ACTION_SOUND_SETTINGS), zh ? "打开声音设置" : "Open sound settings", "");
+                return new Proposal(new Intent(Settings.ACTION_SOUND_SETTINGS), words.getString(R.string.fs_sound), "");
             case "sms_draft": {
                 String to = field(input, "number", 24);
                 if (!to.matches("\\+?[0-9]{3,20}")) throw new IllegalArgumentException();
                 String text = field(input, "text", 1000);
                 return new Proposal(new Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", to, null))
-                    .putExtra("sms_body", text), zh ? "填写短信草稿" : "Draft a text message", to + "\n\n" + text);
+                    .putExtra("sms_body", text), words.getString(R.string.fs_sms), to + "\n\n" + text);
             }
             case "wifi":
-                return new Proposal(new Intent(Settings.ACTION_WIFI_SETTINGS), zh ? "打开 Wi-Fi 设置" : "Open Wi-Fi settings", "");
+                return new Proposal(new Intent(Settings.ACTION_WIFI_SETTINGS), words.getString(R.string.fs_wifi), "");
             default:
                 throw new IllegalArgumentException();
         }
@@ -159,6 +161,10 @@ public final class PhoneActionsPlugin extends Plugin {
         prompt = builder.setOnCancelListener(dialog -> finish("cancelled")).create();
         prompt.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         prompt.show();
+        if (prompt.getWindow() != null) {
+            prompt.getWindow().getDecorView().setLayoutDirection(
+                AppLanguage.current(getContext()).getConfiguration().getLayoutDirection());
+        }
         prompt.getWindow().getDecorView().setFilterTouchesWhenObscured(true);
         int ink = AppearancePlugin.themeColor(getActivity(), R.attr.freeseekLaunchInk, R.color.freeseek_launch_ink);
         int surface = AppearancePlugin.themeColor(getActivity(), android.R.attr.windowBackground, R.color.freeseek_launch_surface);
@@ -370,28 +376,22 @@ public final class PhoneActionsPlugin extends Plugin {
                             run.run();
                             return;
                         }
-                        String preview = flow != null ? itinerary.preview(zh) :
-                            (zh ? "打开「" + labels[index] + "」" : "Open “" + labels[index] + "”") + "\n\n";
-                        String scope = assist
-                            ? (zh ? "此对话可打开你点名的应用、识别页面、跳过广告、关闭推广、搜索、翻页并按要求打开指定详情。可识图时，页面截图会发给当前模型。权限和登录由你处理。"
-                                : "This chat can open apps you name, recognize screens, skip ads, dismiss promotions, search, scroll and open details on request. Screenshots go to the current vision model when supported. You handle sign-in and permissions.")
-                            : (zh ? "本对话以后可以直接打开你点名的应用，不会操作里面的内容。"
-                                : "This chat can open apps you name without asking again. It cannot interact inside them.");
+                        var words = AppLanguage.forWork(getContext(), zh);
+                        String preview = flow != null ? itinerary.preview(words)
+                            : words.getString(R.string.fs_open_named, labels[index]) + "\n\n";
+                        String scope = words.getString(assist ? R.string.fs_assist_scope : R.string.fs_open_scope);
                         if (read) {
                             String model = call.getString("readerLabel", "").replaceAll("[\\p{Cc}\\p{Cf}]", "");
                             if (reader.isEmpty() || model.isEmpty() || model.length() > 160) { finish("invalid"); return; }
-                            String material = useVision(call) ? (zh ? "窗口截图、标题和摘录" : "window screenshots, titles and excerpts") :
-                                (zh ? "标题和摘录" : "titles and excerpts");
-                            scope = zh ? "会在上面列出的应用中搜索和翻页。阅读时会把" + material + "发给 " + model +
-                                "，可能包含个人信息，使用模型会消耗额度。\n\n仅限本对话中列出的应用和该模型。可在跨应用协助里撤销。"
-                                : "FreeSeek will search and scroll in the listed apps. Reading sends " + material + " to " + model +
-                                " for selection and summary. This may include personal information and use your API quota.\n\nOnly for this chat, listed apps and model. Revoke in Cross-app assistance.";
+                            String material = words.getString(useVision(call)
+                                ? R.string.fs_window_data : R.string.fs_snippets);
+                            scope = words.getString(R.string.fs_read_scope, material, model);
                         }
-                        show(builder().setTitle(read ? (zh ? "允许读取并整理内容？" : "Allow reading and summarizing?") :
-                            (zh ? "允许这个对话操作手机？" : "Allow this chat to use your phone?"))
+                        show(builder().setTitle(words.getString(read
+                            ? R.string.fs_read_title : R.string.fs_phone_title_question))
                             .setMessage(preview + scope)
-                            .setNegativeButton(zh ? "取消" : "Cancel", (dialog, which) -> finish("cancelled"))
-                            .setPositiveButton(zh ? "允许此对话" : "Allow this chat", (dialog, which) -> {
+                            .setNegativeButton(words.getString(R.string.fs_cancel), (dialog, which) -> finish("cancelled"))
+                            .setPositiveButton(words.getString(R.string.fs_allow_chat), (dialog, which) -> {
                                 if (pending != call || !active()) return;
                                 if (read) {
                                     for (var stop : itinerary.stops) {
@@ -418,21 +418,21 @@ public final class PhoneActionsPlugin extends Plugin {
             pending = call;
             try {
                 boolean zh = Boolean.TRUE.equals(call.getBoolean("chinese", false));
-                String cancel = zh ? "取消" : "Cancel";
+                var words = AppLanguage.forWork(getContext(), zh);
+                String cancel = words.getString(R.string.fs_cancel);
                 ui.postDelayed(timeout, 120000);
                 if (Boolean.TRUE.equals(call.getBoolean("assist", false))) {
                     var flow = PhoneFlow.parse(call.getObject("input"));
                     connect(call, flow, zh, 0);
                     return;
                 }
-                Proposal item = describe(call.getObject("input"), zh);
+                Proposal item = describe(call.getObject("input"), words);
                 if (item.intent() == null) { resolveApp(call, item.preview(), null, zh); return; }
                 show(builder().setTitle(item.title())
                     .setMessage(item.preview() + (item.preview().isEmpty() ? "" : "\n\n") +
-                        (zh ? "由 Agent 提议。请核对本次操作，确认后交给系统处理。" :
-                              "Requested by Agent. Check this action before handing it to Android."))
+                        words.getString(R.string.fs_proposed))
                     .setNegativeButton(cancel, (dialog, which) -> finish("cancelled"))
-                    .setPositiveButton(zh ? "允许这一次" : "Allow once", (dialog, which) -> launch(item.intent())));
+                    .setPositiveButton(words.getString(R.string.fs_allow_once), (dialog, which) -> launch(item.intent())));
             } catch (RuntimeException error) { finish("invalid"); }
         });
     }

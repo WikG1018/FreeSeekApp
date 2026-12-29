@@ -1,5 +1,5 @@
 /**
- * 允许上传的文件扩展名清单；不含 heic / heif。
+ * 允许选择的文件扩展名。HEIC / HEIF 由支持解码的设备转换后上传。
  */
 export const ACCEPT_FILE_EXTS: string[] = [
   'wxml',
@@ -17,6 +17,8 @@ export const ACCEPT_FILE_EXTS: string[] = [
   'png',
   'jpg',
   'jpeg',
+  'heic',
+  'heif',
   'svg',
   'svgz',
   'bmp',

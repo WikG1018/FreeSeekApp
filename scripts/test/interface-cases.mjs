@@ -432,11 +432,14 @@ export const runInterfaceCases = async ({ run }) => {
     const radio = name => page.getByRole('radio', { name, exact: true })
     const toggle = name => page.getByRole('switch', { name, exact: true })
     const size = radio('特大')
-    const english = radio('English')
+    const chooseEnglish = async () => {
+      await page.getByRole('button',{name:'界面语言',exact:true}).click()
+      await page.getByRole('option',{name:/^English/}).click()
+    }
     await size.click()
-    await english.click()
+    await chooseEnglish()
     assert.equal(await size.isChecked(), false)
-    assert.equal(await english.isChecked(), false)
+    assert.equal(await page.evaluate(()=>window.__audit.settings.useSettings.getState().locale), 'zh-CN')
     assert.equal(await page.getByText(/设置未保存，已保留原值/).count(), 2)
     await page.evaluate(() => window.__audit.settingsDialog.openSettings('chat'))
     const switches = [toggle('显示用量与费用'), toggle('自动生成聊天摘要')]
@@ -451,7 +454,7 @@ export const runInterfaceCases = async ({ run }) => {
     }
     await page.evaluate(() => window.__audit.settingsDialog.openSettings('appearance'))
     await size.click()
-    await english.click()
+    await chooseEnglish()
     await page.reload()
     await page.waitForFunction(() => !!window.__audit?.settings)
     assert.deepEqual(await page.evaluate(() => {
@@ -1516,6 +1519,35 @@ export const runInterfaceCases = async ({ run }) => {
       await page.waitForFunction(() => !window.__audit.settingsDialog.hasSettingsOpen())
     }
   )
+
+  await run('keeping edits never redirects input from a newly focused field to the previous one', async page => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(() => window.__audit.settingsDialog.openSettings('personas'))
+    await page.getByRole('button', { name: /新建人设/ }).click()
+    const name = page.locator('#persona-name')
+    const prompt = page.locator('#persona-prompt')
+    await name.fill('写作伙伴')
+    await page.keyboard.press('Escape')
+    const keep = page.getByRole('button', { name: '继续编辑', exact: true })
+    // Select the next input after unmount but before the browser's next paint.
+    await keep.evaluate(button => new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        if (button.isConnected) return
+        observer.disconnect()
+        document.querySelector('#persona-prompt').focus()
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+      button.click()
+    }))
+    await page.keyboard.insertText('分成两段。')
+    assert.equal(await name.inputValue(), '写作伙伴')
+    assert.equal(await prompt.inputValue(), '分成两段。')
+    assert.equal(await page.getByRole('button', { name: '保存', exact: true }).isEnabled(), true)
+    await page.keyboard.press('Escape')
+    await keep.click()
+    await page.waitForFunction(() => document.activeElement?.id === 'persona-prompt')
+  })
 
   await run(
     'wide settings retains the same editor on resize and appearance controls, empty pricing and persona navigation are reachable',

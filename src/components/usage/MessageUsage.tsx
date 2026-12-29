@@ -1,3 +1,4 @@
+import { decimalText } from '../../i18n/numbers.js'
 import { containsCredential, useAssistantLibrary } from '../../services/assistants/library.js'
 import { selectSession } from '../../services/chat/store.js'
 import { openMemoryEditor } from '../settings/MemoryDialogs.js'
@@ -67,12 +68,12 @@ const useRevealUsage = (expanded: boolean) => {
   return panel
 }
 const compactNumber = (value: number, locale: string) =>
-  value >= 10000 ? (value / 1000).toFixed(1) + 'k' : value.toLocaleString(locale)
+  value >= 10000 ? decimalText(value / 1000, 1) + 'k' : value.toLocaleString(locale)
 
 const formatDuration = (elapsedMs: number, t: ReturnType<typeof useTranslate>) => {
   const seconds = Math.floor(elapsedMs / 1000)
   if (seconds < 60) {
-    return t('usageReplySeconds', { seconds: seconds || (elapsedMs / 1000).toFixed(1) })
+    return t('usageReplySeconds', { seconds: seconds || decimalText(elapsedMs / 1000, 1) })
   }
   const minutes = Math.floor(seconds / 60)
   return minutes >= 60
@@ -113,7 +114,7 @@ export const MessageUsage = ({
   const total = input + detail.output
   const priced = hasUsageEstimate(detail)
   const cost = priced
-    ? '¥' + detail.costCny.toFixed(5)
+    ? '¥' + decimalText(detail.costCny, 5)
     : hasUsage
       ? t('usageUnpriced')
       : unavailable

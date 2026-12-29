@@ -31,15 +31,24 @@ export const useSettingsLeave = (dirty: boolean, options: {
     return () => document.removeEventListener('focusout', track, true)
   }, [dirty])
   const [pending, setPending] = useState<Action | null>(null)
+  // Restore during dismissal. A deferred focus can steal the first keystroke
+  // from a different field selected immediately after "Keep editing".
+  const restoreField = useRef<HTMLElement>()
+  useLayoutEffect(() => {
+    const field = restoreField.current
+    restoreField.current = undefined
+    if (pending || !field?.isConnected || field.closest('[inert]')) {
+      return
+    }
+    const active = document.activeElement
+    if (!active || active === document.body || active === document.documentElement) {
+      field.focus({ preventScroll: true })
+    }
+  }, [pending])
   const keep = () => {
     logEvent('ui', 'settings.keep-editing')
+    restoreField.current = lastField.current
     setPending(null)
-    const field = lastField.current
-    if (field) {
-      requestAnimationFrame(() => {
-        if (field.isConnected && !field.closest('[inert]')) { field.focus({ preventScroll: true }) }
-      })
-    }
   }
   const request = (action: Action) => {
     if (dirty) {

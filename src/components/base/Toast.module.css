@@ -32,7 +32,7 @@
 /* 带图标时图标在左、文字左对齐，整体仍居中 */
 .error {
   display: flex;
-  text-align: left;
+  text-align: start;
 }
 
 .icon {

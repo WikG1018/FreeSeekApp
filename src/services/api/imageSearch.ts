@@ -1,3 +1,11 @@
+import { foldCommand } from '../language/commands.js'
+import { extraReferences } from '../language/fileWords.js'
+import { imagesDisabled, searchDisabled } from '../language/searchIntent.js'
+import {
+  asksForDetails,
+  asksForComparison,
+  internationalPictureRequest,
+} from '../language/pictureWords.js'
 import { create } from 'zustand'
 import { thirdPartySearchKey, useSettings } from '../settings.js'
 import { supportsOfficialChatExtensions } from './types.js'
@@ -20,8 +28,10 @@ export function imageOrdinals(text: string) {
     const n = numberIndex(value)
     result.add(n >= 1 && n <= 50 ? n : -1)
   }
-  if (!/第|图|image|picture|photo/iu.test(text)) { return [] }
-  const s = text.normalize('NFKC')
+  const s = foldCommand(text)
+  for (const ref of extraReferences(s)) {
+    if (ref.kind === 'image' && ref.position >= 0) { add(String(ref.position)) }
+  }
   for (const m of s.matchAll(/第\s*([零一二两三四五六七八九十百\d]+(?:\s*[、,和及]\s*[零一二两三四五六七八九十百\d]+)*)\s*(?:张|幅|个图)|图\s*#?(\d+)(?!\d)|\b(?:images?|pictures?|photos?)\s*#?(\d+(?:\s*(?:,|and|&)\s*#?\d+)*)/giu)) {
     const group = m[1] ?? m[2] ?? m[3]
     for (const n of group.match(/[零一二两三四五六七八九十百\d]+/g) ?? []) { add(n) }
@@ -29,26 +39,13 @@ export function imageOrdinals(text: string) {
   return [...result]
 }
 export const imageOrdinal = (s: string) => imageOrdinals(s)[0] ?? 0
-export const noNetwork = (s: string) =>
-  /(?:别|不要|无需|不用|不许|不允许|禁止|不必|请勿|不能|不得|不)\s*(?:(?:再|去|给我|帮我|尝试|主动|另外|自动|使用|进行|在网上|用|图片|图像|以图|网络|智能|反向)\s*){0,5}(?:联网|上网|网搜|搜索|搜|查图|找图|找.{0,20}(?:图片|照片|实拍|同款|相似))|(?:do not|don['’]t|without|no|never)\s+(?:use\s+|using\s+)?(?:reverse\s+)?(?:(?:image|picture|photo|online)\s+)?(?:search|brows|web|internet|going online)/iu.test(s)
-
-// A prior consent to search with an image cannot override this turn’s text-only scope.
-export const textOnlyPictures = (s: string) =>
-  /(?:别|不要|无需|不用|不许|不允许|禁止|不必|请勿|不能|不再|不得)[^。！？,，;；\n]{0,16}(?:上传|发送|传给|发给|提交|分享|使用|用)[^。！？,，;；\n]{0,10}(?:图|照片|相片|原件|附件)|(?:图|照片|相片|附件)[^。！？,，;；\n]{0,6}(?:别|不要|禁止|请勿|不允许)(?:上传|发送|发给)|(?:只用|仅用|按|仅按|只按|只根据|仅根据)(?:文字|文本)(?:找|搜|查)|(?:do not|don['’]t|without|never|no)\s+(?:upload(?:ing)?|send(?:ing)?|shar(?:e|ing)|us(?:e|ing))\b[^,;.!\n]{0,35}\b(?:photos?|images?|pictures?|attachments?|files?|originals?)\b|text[- ]only/iu.test(s)
+export const noNetwork = searchDisabled
+export const textOnlyPictures = imagesDisabled
 
 export type PictureIntent = { query: string; count: number; explain: boolean; index: number }
 export function pictureIntent(text: string, hasImage: boolean): PictureIntent | undefined {
-  if (
-    !text ||
-    text.length > 10000 ||
-    !/[图款张片照拍纸幅似找搜此看址源处样色]|image|photo|picture|similar|colou?r|wallpaper|match|original|source/iu.test(
-      text
-    ) ||
-    noNetwork(text)
-  ) {
-    return
-  }
-  const q = text.replace(/`[^`]*`|“[^”]*”|「[^」]*」|"[^"]*"|^>.*$/gmu, ' ').trim()
+  if (!text || text.length > 10000 || noNetwork(text)) {return}
+  const q = foldCommand(text.replace(/`[^`]*`|“[^”]*”|「[^」]*」|"[^"]*"|^>.*$/gmu, ' ').trim())
   if (
     !q ||
     (/(?:图片|照片|相片|截图|图像|图)(?:中|内|里|上)(?:的|有|是|藏|写|画|显示)|(?:看|分析|描述|解读|识别|解释|评价|处理|裁剪|修改|检查|上传|编辑|压缩)(?:一下|看)?(?:这|那|该)?(?:[张个幅])?(?:图片|照片|图像|截图)|(?:图|照片)里找|(?:in|from) (?:this|the) (?:photo|picture|image)/iu.test(
@@ -76,6 +73,7 @@ export function pictureIntent(text: string, hasImage: boolean): PictureIntent | 
   if (
     !byImage &&
     !explicit &&
+    !internationalPictureRequest(q,hasImage) &&
     !(hasImage && index && /黑色|白色|其他颜色|同款|相似|其他款|other colou?rs/iu.test(q))
   ) {
     return
@@ -103,7 +101,7 @@ export function pictureIntent(text: string, hasImage: boolean): PictureIntent | 
       /^(?:同款|搜图|相似图片|类似的|相似的|以图搜图|原图|出处|来源)[。！!？?]*$/u.test(query)
         ? ''
         : query || text.trim(),
-    explain:
+    explain: asksForDetails.test(q) || asksForComparison.test(q) ||
       /比较|对比|分析|说明|尺寸|价格|多少钱|型号|介绍|解释|总结|推荐理由|差异|compare|explain|price|differences?/iu.test(
         q
       ),

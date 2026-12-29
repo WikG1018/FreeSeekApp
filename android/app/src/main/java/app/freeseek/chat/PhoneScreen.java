@@ -258,12 +258,15 @@ final class PhoneScreen implements AutoCloseable {
             suppressImage = true;
             return;
         }
-        if (SECRET.matcher(desc).find() || SECRET.matcher(label).find() || PhoneFlow.privateText(hint)
-            || PAYMENT.matcher(label).matches() || PAYMENT.matcher(desc).matches()
+        String safeDesc = PhoneFlow.safetyText(desc);
+        String safeLabel = PhoneFlow.safetyText(label);
+        String safeHint = PhoneFlow.safetyText(hint);
+        if (SECRET.matcher(safeDesc).find() || SECRET.matcher(safeLabel).find() || PhoneFlow.privateLabel(safeHint)
+            || PAYMENT.matcher(safeLabel).matches() || PAYMENT.matcher(safeDesc).matches()
             || ((node.isEditable() || node.isCheckable() || node.isClickable() || has(node, AccessibilityNodeInfo.ACTION_SET_TEXT))
-                && (PhoneFlow.privateText(desc) || PhoneFlow.privateText(label)))) {
-            block(node, VERIFICATION.matcher(label).find() || VERIFICATION.matcher(desc).find()
-                || VERIFICATION.matcher(hint).find() ? "verification" : "private-control");
+                && (PhoneFlow.privateLabel(safeDesc) || PhoneFlow.privateLabel(safeLabel)))) {
+            block(node, VERIFICATION.matcher(safeLabel).find() || VERIFICATION.matcher(safeDesc).find()
+                || VERIFICATION.matcher(safeHint).find() ? "verification" : "private-control");
             return;
         }
         if (reading != null) {

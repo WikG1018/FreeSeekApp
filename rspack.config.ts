@@ -131,23 +131,49 @@ export const createConfig = ({
               stage: rspack.Compilation.PROCESS_ASSETS_STAGE_REPORT,
             },
             () => {
+              const template = compilation.getAsset('index.html')
+              if (template) {
+                const translations = JSON.stringify(JSON.parse(readFileSync(
+                  path.resolve(root, 'src/i18n/startup.json'), 'utf8'
+                ))).replaceAll('<', '\\u003c')
+                const source = template.source.source().toString()
+                const content = source.replace('/* FreeSeek startup translations */ {}', () => translations)
+                if (source === content) { throw new Error('Missing startup translations in the page template') }
+                compilation.updateAsset('index.html', new rspack.sources.RawSource(content))
+              }
               const htmlAsset = !dev && compilation.getAsset('index.html')
+              if (!dev && !htmlAsset) {throw new Error('Cannot protect the missing entry page')}
               if (htmlAsset) {
                 const html = htmlAsset.source.source().toString().replace(/\r\n?/g, '\n')
-                const runtimeHashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map(
-                  ([, script]) => "'sha256-" + createHash('sha256').update(script).digest('base64') + "'"
-                )
+                // The HTML plugin normalizes self-closing tags. Match the emitted markup, not the template.
+                const charset = /<meta\s+charset=["']utf-8["']\s*\/?>/i.exec(html)
+                if (!charset || charset.index > html.search(/<script\b/i) || /Content-Security-Policy/i.test(html)) {
+                  throw new Error('Missing or ambiguous CSP insertion point in index.html')
+                }
+                const runtimeHashes = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
+                  .filter(([, attrs]) => !/\bsrc\s*=/i.test(attrs))
+                  .map(([, , script]) => "'sha256-" + createHash('sha256').update(script).digest('base64') + "'")
                 const policy = [
+                  "default-src 'self'",
                   "base-uri 'none'",
                   "object-src 'none'",
                   "form-action 'none'",
                   ["script-src 'self' 'wasm-unsafe-eval'", ...runtimeHashes].join(' '),
+                  "script-src-attr 'none'",
+                  "style-src 'self' 'unsafe-inline'",
+                  "img-src 'self' https: http: data: blob:",
+                  "media-src 'self' https: http: data: blob:",
+                  "font-src 'self' data: blob:",
                   "worker-src 'self' blob:",
+                  "frame-src 'self' blob:",
+                  // User-defined APIs, local inference services and document workers.
+                  "connect-src 'self' https: http: blob: data:",
                 ].join('; ')
-                compilation.updateAsset('index.html', new rspack.sources.RawSource(html.replace(
-                  '<meta charset="utf-8" />',
-                  '<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="' + policy + '" />'
-                )))
+                const offset = charset.index + charset[0].length
+                const tag = '<meta http-equiv="Content-Security-Policy" content="' + policy + '" />'
+                compilation.updateAsset('index.html', new rspack.sources.RawSource(
+                  html.slice(0, offset) + '\n    ' + tag + html.slice(offset)
+                ))
               }
               const entry = compilation.entrypoints.get('main')?.getFiles() ?? []
               // Offline startup needs the optional compatibility group and its split dependencies.
@@ -159,8 +185,16 @@ export const createConfig = ({
               const worker = !dev && compilation.getAsset('sw.js')
               if (worker) {
                 const source = readFileSync(path.resolve(root, 'src/pwa/sw.js'), 'utf8')
+                const languageFiles = Object.fromEntries(
+                  [...compilation.namedChunkGroups]
+                    .filter(([name]) => name.startsWith('locale-'))
+                    .map(([name, group]) => [
+                      name.slice('locale-'.length),
+                      group.getFiles().filter((name) => /\.(?:js|css)$/.test(name)),
+                    ])
+                )
                 const build = createHash('sha256')
-                  .update(JSON.stringify({ version, files, source }))
+                  .update(JSON.stringify({ version, files, source, languageFiles }))
                   .update(compilation.getAsset('index.html')?.source.source().toString() ?? '')
                   .digest('hex')
                   .slice(0, 16)
@@ -170,6 +204,7 @@ export const createConfig = ({
                     source
                       .replace("'__FREESEEK_WEB_BUILD__'", JSON.stringify(build))
                       .replace('/* FreeSeek startup assets */ []', JSON.stringify(files))
+                      .replace('/* FreeSeek language packs */ {}', JSON.stringify(languageFiles))
                   )
                 )
               }

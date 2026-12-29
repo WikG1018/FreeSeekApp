@@ -4,7 +4,7 @@ const { EventEmitter } = require('node:events')
 const { setImmediate: turn } = require('node:timers/promises')
 const { protectWindowClose } = require('../../desktop/closeGuard.cjs')
 
-const fixture = () => {
+const fixture = (language = true) => {
   const ipc = new EventEmitter()
   const window = new EventEmitter()
   const requests = []
@@ -34,7 +34,7 @@ const fixture = () => {
       return { response: choice }
     },
   }
-  protectWindowClose(window, ipc, dialog, () => true, { record() {} })
+  protectWindowClose(window, ipc, dialog, () => language, { record() {} })
   const main = { sender: renderer, senderFrame: frame }
   ipc.emit('freeseek:close-ready', main)
   return {
@@ -99,4 +99,32 @@ test('a silent renderer cannot auto-close the window after timeout', async t => 
   window.close()
   reply(requests[1].id, true)
   assert.equal(window.isDestroyed(), true)
+})
+test('desktop prompts support every app language without changing the default close action', async () => {
+  const { supportedLanguage, systemLanguage, labelsFor } = require('../../desktop/language.cjs')
+  const languages = require('../../desktop/languages.json')
+  assert.equal(systemLanguage('zh-Hant-HK'), 'zh-TW')
+  assert.equal(systemLanguage('zh-Hans-TW'), 'zh-CN')
+  assert.equal(systemLanguage('pt-PT'), 'pt-BR')
+  assert.equal(systemLanguage('in_ID'), 'id-ID')
+  assert.equal(systemLanguage('en-AU'), 'en-US')
+  assert.equal(systemLanguage('bad'), 'en-US')
+  for (const bad of [null, true, 'constructor', '__proto__', '../languages']) {
+    assert.equal(supportedLanguage(bad),false)
+  }
+  for (const [locale,labels] of Object.entries(languages)) {
+    assert.deepEqual(Object.keys(labels), Object.keys(languages['en-US']))
+    assert.equal(supportedLanguage(locale),true)
+    assert.equal(labelsFor(locale),labels)
+    const { window, requests, warnings, reply } = fixture(locale)
+    window.close()
+    reply(requests[0].id,'draft-attachments')
+    await turn()
+    assert.equal(warnings[0].message,labels.attachments)
+    assert.equal(warnings[0].defaultId,0)
+    assert.equal(warnings[0].buttons[0],labels.returnToApp)
+    assert.equal(window.isDestroyed(),false)
+    window.close()
+    reply(requests[1].id,true)
+  }
 })

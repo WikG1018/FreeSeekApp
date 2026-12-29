@@ -135,11 +135,25 @@ body ::selection {
  */
 .app-scaler {
   position: fixed;
-  inset: 0;
+  inset: 0 auto auto 0;
   width: calc(100% / var(--fs-ui-scale, 1));
   height: calc(100% / var(--fs-ui-scale, 1));
   transform: scale(var(--fs-ui-scale, 1));
   transform-origin: top left;
+}
+
+:root[dir='rtl'] {
+  --fs-inline-sign: -1;
+}
+:root[dir='rtl'] svg[data-flow-icon] {
+  /* Mirror after disclosure rotations so an expanded chevron still points down. */
+  scale: -1 1;
+}
+input[type='url'],
+input[type='email'],
+input[type='tel'] {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 /* Keep the physical Windows controls outside the app's independent text scale.
@@ -162,6 +176,7 @@ body ::selection {
   display: none;
 }
 .fs-window-caption {
+  direction: ltr;
   position: fixed;
   z-index: 2147482999;
   inset: 0 0 auto;
@@ -219,8 +234,12 @@ body ::selection {
   inset: 0 auto 0 0;
   box-sizing: border-box;
   background: var(--dsw-specific-sidebar-fill);
-  border-right: 1px solid var(--dsw-alias-border-l1);
+  border-inline-end: 1px solid var(--dsw-alias-border-l1);
   width: calc(var(--fs-desktop-rail-width) * var(--fs-ui-scale, 1));
+}
+:root[dir='rtl'] .fs-window-caption::before {
+  direction: rtl;
+  inset: 0 0 0 auto;
 }
 .fs-window-caption:has(+ .app-scaler [data-sider-viewport]:not(#mobile-sider)) span {
   display: none;

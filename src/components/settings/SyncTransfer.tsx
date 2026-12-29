@@ -34,6 +34,7 @@ const errors: Record<SyncErrorCode, TranslationKey> = {
   SYNC_TIMEOUT: 'syncTimeout',
   SYNC_CLOSED: 'syncClosed',
   SYNC_NETWORK: 'syncNetwork',
+  SYNC_DIRECT_PROXY: 'syncDirectProxy',
   SYNC_TOO_LARGE: 'syncTooLarge',
   SYNC_PROTOCOL: 'syncProtocol',
   SYNC_SECRET: 'syncSecret',

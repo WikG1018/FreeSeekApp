@@ -88,7 +88,7 @@
 .rates th:first-child {
   width: 53%;
   padding-left: 12px;
-  text-align: left;
+  text-align: start;
   overflow-wrap: break-word;
 }
 
@@ -133,7 +133,7 @@
   font: inherit;
   font-size: 16px;
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  text-align: end;
   appearance: textfield;
   transition: border-color var(--fs-duration-fast) var(--fs-ease-out);
 }

@@ -1,3 +1,5 @@
+import { asksForLinks, asksForDetails } from '../language/pictureWords.js'
+import { foldCommand } from '../language/commands.js'
 import { translate } from '../../i18n/index.js'
 import { ApiError } from '../api/errorTypes.js'
 import {
@@ -64,8 +66,8 @@ export function photoReference(
   if (!indices.length || pictureIntent(text, true)) {
     return
   }
-  const linksOnly = /(?:链接|网址|来源|出处|link|url|source)/iu.test(text)
-  if (!linksOnly && !/(?:解释|介绍|描述|说说|分析|explain|describe)/iu.test(text)) {
+  const linksOnly = asksForLinks.test(text) || /(?:链接|网址|来源|出处|link|url|source)/iu.test(foldCommand(text))
+  if (!linksOnly && !asksForDetails.test(text) && !/(?:解释|介绍|描述|说说|分析|explain|describe)/iu.test(foldCommand(text))) {
     return
   }
   const images = buildReplyView(last, false).images

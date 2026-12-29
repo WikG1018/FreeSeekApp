@@ -52,7 +52,7 @@
   display: flex;
   flex-shrink: 0;
   gap: 8px;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 /* 新对话圆键：44 玻璃圆 */
@@ -177,7 +177,7 @@
   color: inherit;
   font: inherit;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
   min-height: 42px;
   border-radius: 12px;
   user-select: none;

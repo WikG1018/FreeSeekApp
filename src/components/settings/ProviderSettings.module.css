@@ -453,7 +453,7 @@
   border: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  text-align: left;
+  text-align: start;
   font: inherit;
   font-size: 14px;
 }
@@ -471,7 +471,7 @@
   overflow: hidden;
   color: var(--fs-secondary-text);
   font-size: 13px;
-  text-align: right;
+  text-align: end;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;

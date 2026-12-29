@@ -8,7 +8,7 @@ import { useSettings } from '../settings.js'
 import { loadSession, recordCompressionProgress } from '../chat/db.js'
 import type { CompressionCharge, UserMessage } from '../chat/types.js'
 import { createId } from '../../utils/id.js'
-import { diagnosticError, logEvent } from '../diagnostics/log.js'
+import { diagnosticError, logEvent, warnRecoveryFailure } from '../diagnostics/log.js'
 import { resolveConnection, type Connection, type ConnectionRef } from '../providers.js'
 import { customReasoning, disabledReasoning } from '../reasoning.js'
 import {
@@ -336,7 +336,7 @@ const wake = (delay = 4200) => {
     void drain()
       .catch(async (error) => {
         logEvent('chat', 'assistant.memory-maintenance.failed', diagnosticError(error), 'warn')
-        await memoryResult('failed').catch(() => {})
+        await memoryResult('failed').catch((error) => warnRecoveryFailure('storage', 'assistant.record-result-failed', error))
       })
       .finally(() => {
         running = false
@@ -353,7 +353,7 @@ export function cancelLearning(sessionId: string) {
     active.controller.abort()
   }
   usageHandlers.delete(sessionId)
-  void dropMemoryJobs(sessionId).catch(() => {})
+  void dropMemoryJobs(sessionId).catch((error) => warnRecoveryFailure('storage', 'assistant.cancel-jobs-failed', error))
 }
 export function resumeLearning(blocked: (id: string) => boolean) {
   busy = blocked
@@ -367,7 +367,7 @@ export function resumeLearning(blocked: (id: string) => boolean) {
   }
   useSettings.subscribe((s, old) => {
     if (s.apiKey !== old.apiKey && useAssistantLibrary.getState().data.jobs.length) {
-      void clearPendingHints().catch(() => {})
+      void clearPendingHints().catch((error) => warnRecoveryFailure('storage', 'assistant.clear-hints-failed', error))
     }
   })
   document.addEventListener('visibilitychange', resume)
@@ -432,6 +432,10 @@ async function drain() {
   const stale: string[] = []
   const groups = new Map<string, PendingMemory[]>()
   for (const hint of hints) {
+    if (!canSendMemory(library, hint.connection, hint.sessionId)) {
+      stale.push(hint.id)
+      continue
+    }
     const group = groups.get(hint.sessionId) ?? []
     group.push(hint)
     groups.set(hint.sessionId, group)

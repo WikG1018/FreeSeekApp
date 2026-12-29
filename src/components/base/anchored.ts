@@ -76,13 +76,14 @@ const alignLeft = (
   alignOffset: number,
   bounds: ReturnType<typeof safeViewport>
 ) => {
+  const rtl = document.documentElement.dir === 'rtl'
   const natural =
     align === 'center'
       ? anchor.left + (anchor.width - width) / 2
-      : align === 'end'
+      : (align === 'end') !== rtl
         ? anchor.right - width
         : anchor.left
-  return Math.max(bounds.left, Math.min(natural + alignOffset, bounds.right - width))
+  return Math.max(bounds.left, Math.min(natural + (rtl ? -alignOffset : alignOffset), bounds.right - width))
 }
 
 /** 只有一侧放得下时用那一侧；两侧都放得下用优先侧；都放不下时退到空间更大的一侧 */
@@ -243,7 +244,9 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     const left = alignLeft(rect, panelWidth, align, alignOffset, bounds)
     const pointer =
       pointToAnchor && !overlap && (resolved === 'top' || typeof pointToAnchor === 'string')
-    const pointerTarget = pointToAnchor === 'end' ? rect.right - 20 : rect.left + rect.width / 2
+    const pointerTarget = pointToAnchor === 'end'
+      ? document.documentElement.dir === 'rtl' ? rect.left + 20 : rect.right - 20
+      : rect.left + rect.width / 2
     applyPosition({
       top: Math.max(bounds.top, Math.min(natural, bounds.bottom - height)) / scale,
       left: left / scale,

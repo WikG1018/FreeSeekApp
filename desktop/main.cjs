@@ -7,6 +7,7 @@ const { registerOfficePreview } = require('./officePreview.cjs')
 const { registerPublicWeb } = require('./publicWeb.cjs')
 const { registerSyncTransport } = require('./syncTransport.cjs')
 const { createDesktopDiagnostics } = require('./diagnostics.cjs')
+const { supportedLanguage, systemLanguage } = require('./language.cjs')
 const { createAppMenu } = require('./appMenu.cjs')
 const { protectWindowClose } = require('./closeGuard.cjs')
 const { restoreWindowState, rememberWindowState, MIN_WIDTH, MIN_HEIGHT } = require('./windowState.cjs')
@@ -19,7 +20,7 @@ const goalSmoke = !app.isPackaged && process.env.FREESEEK_GOAL_SMOKE === '1'
 const assets = path.join(__dirname, '..', 'dist')
 const allowedAssets =
   /^(?:index\.html|startup-(?:mark|classic)\.png|web-version\.json|LICENSE|static\/[\w./~-]+)$/
-let mainWindow, agentHost, diagnostics, menuChinese
+let mainWindow, agentHost, diagnostics, menuLocale
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -215,7 +216,7 @@ const createWindow = () => {
     mainWindow = null
   })
   agentHost?.attach(mainWindow)
-  protectWindowClose(mainWindow, ipcMain, dialog, () => menuChinese, diagnostics)
+  protectWindowClose(mainWindow, ipcMain, dialog, () => menuLocale, diagnostics)
   void mainWindow.loadURL(HOME).catch(() => {})
 }
 
@@ -276,16 +277,16 @@ if (app.requestSingleInstanceLock()) {
         if (!isMainFrame(event)) throw new Error('Diagnostics require the app window')
         return diagnostics.snapshot()
       })
-      const setLanguage = (chinese) => {
-        if (menuChinese !== chinese) {
-          menuChinese = chinese
-          Menu.setApplicationMenu(createAppMenu(() => mainWindow, chinese))
+      const setLanguage = (locale) => {
+        if (menuLocale !== locale) {
+          menuLocale = locale
+          Menu.setApplicationMenu(createAppMenu(() => mainWindow, locale))
         }
       }
-      setLanguage(app.getLocale().toLowerCase().startsWith('zh'))
+      setLanguage(systemLanguage(app.getLocale()))
       ipcMain.on('freeseek:desktop-menu-locale', (event, locale) => {
-        if (isMainFrame(event) && (locale === 'zh-CN' || locale === 'en-US')) {
-          setLanguage(locale === 'zh-CN')
+        if (isMainFrame(event) && supportedLanguage(locale)) {
+          setLanguage(locale)
         }
       })
       registerOutputShare(isMainFrame)

@@ -1,5 +1,7 @@
 package app.freeseek.chat;
 
+import android.content.res.Resources;
+import java.text.Normalizer;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
@@ -31,7 +33,19 @@ final class PhoneFlow {
         this.expand = expand;
     }
 
-    static boolean privateText(String text) { return PRIVATE.matcher(text).find(); }
+    private static final Pattern INVISIBLE = Pattern.compile("[\\p{Cf}\\uFE00-\\uFE0F]");
+    private static final Pattern BETWEEN_HAN = Pattern.compile("(?<=[\\u3400-\\u9fff])[\\s\\p{Z}]+(?=[\\u3400-\\u9fff])");
+
+    // Only use canonical text for safety decisions, never to change what the user typed.
+    static String safetyText(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String value = Normalizer.normalize(text, Normalizer.Form.NFKC);
+        value = INVISIBLE.matcher(value).replaceAll("");
+        return BETWEEN_HAN.matcher(value).replaceAll("").trim();
+    }
+
+    static boolean privateText(String text) { return privateLabel(safetyText(text)); }
+    static boolean privateLabel(String normalized) { return PRIVATE.matcher(normalized).find(); }
 
     static boolean restricted(String packageName, String label) {
         String pkg = packageName.toLowerCase(Locale.ROOT);
@@ -41,7 +55,7 @@ final class PhoneFlow {
             || pkg.contains("permissioncontroller") || pkg.contains("packageinstaller")) return true;
         // Normal app IDs often start with com.android or com.google.android.
         return UNSAFE_PACKAGE.matcher(pkg.replaceFirst("^com\\.(?:google\\.)?android\\.", "")).find()
-            || label.matches(".*(银行|钱包|支付宝|支付|验证器|密码|系统设置|手机管家|安全中心).*");
+            || safetyText(label).matches("(?is).*(银行|钱包|支付宝|支付|验证器|密码|系统设置|手机管家|安全中心|\\b(bank|banking|payments?|wallet|authenticator|password manager|system settings)\\b).*");
     }
 
     private static String field(JSONObject args, String key, int limit) {
@@ -93,17 +107,16 @@ final class PhoneFlow {
         return new PhoneFlow(mode, app, query, selected, pages, up, true, false, readCount);
     }
 
-    String preview(boolean zh) {
-        String direction = up ? (zh ? "向上" : "up") : (zh ? "向下" : "down");
-        if (mode.equals("scroll")) return zh ? direction + "翻 " + pages + " 页" : "Scroll " + direction + " by " + pages + " pages";
-        String what = mode.equals("search") ? (zh ? "搜索「" + query + "」" : "Search for “" + query + "”") : "";
-        if (readCount > 0) return what + (zh ? "，读取" + (target.isEmpty() ? "最多 " + readCount + " 篇相关内容" : "「" + target + "」") :
-            ", read " + (target.isEmpty() ? "up to " + readCount + " matching items" : "“" + target + "”"));
+    String preview(Resources words) {
+        String direction = words.getString(up ? R.string.fs_up : R.string.fs_down);
+        if (mode.equals("scroll")) return words.getString(R.string.fs_scroll, direction, pages);
+        String what = mode.equals("search") ? words.getString(R.string.fs_search_term, query) : "";
+        String separator = what.isEmpty() ? "" : "\n";
+        if (readCount > 0) return what + separator + (target.isEmpty()
+            ? words.getString(R.string.fs_read_matches, readCount)
+            : words.getString(R.string.fs_read_target, target));
         if (target.isEmpty()) return what;
-        return what + (what.isEmpty() ? "" : "\n") +
-            (zh ? direction + "查找「" + target + "」，最多翻 " + pages + " 页" :
-                "Look for “" + target + "” · up to " + pages + " pages " + direction) +
-            (!openDetail ? "" : zh ? (expand ? "，打开详情并展开正文" : "，打开详情")
-                : (expand ? ", open details and expand text" : ", open details"));
+        return what + separator + words.getString(R.string.fs_find_target, direction, target, pages) +
+            (!openDetail ? "" : "\n" + words.getString(expand ? R.string.fs_expand : R.string.fs_details));
     }
 }

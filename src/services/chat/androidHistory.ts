@@ -2,7 +2,7 @@ import { registerPlugin } from '@capacitor/core'
 import type { IDBPDatabase } from 'idb'
 import { blobBase64 } from '../../utils/blobBase64.js'
 import { createId } from '../../utils/id.js'
-import { diagnosticError, logEvent } from '../diagnostics/log.js'
+import { diagnosticError, logEvent, warnRecoveryFailure } from '../diagnostics/log.js'
 import { useHistoryMigration } from './historyMigration.js'
 import type { ChatDB } from './db.js'
 
@@ -325,7 +325,7 @@ class ChatTransaction {
       void this.chain
         .then(async () => {
           if (this.error) {
-            await request({ op: 'rollback', tx: this.id }).catch(() => {})
+            await request({ op: 'rollback', tx: this.id }).catch((error) => warnRecoveryFailure('storage', 'history.sqlite-rollback-failed', error))
             throw this.error
           }
           await request({ op: 'commit', tx: this.id })
@@ -760,7 +760,7 @@ export const openAndroidHistory = async (
         return database
       } catch (error) {
         if (startedCopy) {
-          await request({ op: 'rollback', tx }).catch(() => {})
+          await request({ op: 'rollback', tx }).catch((error) => warnRecoveryFailure('storage', 'history.sqlite-rollback-failed', error))
           // Lost bridge acknowledgement: ask SQLite which side actually committed.
           // No answer is never permission to write to the old store.
           const failedStage = stage

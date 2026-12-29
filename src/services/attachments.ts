@@ -68,11 +68,8 @@ export const validateFiles = (files: File[], currentCount: number): TranslationM
   return null
 }
 
-/**
- * 上传失败在附件上显示的文案：与设计稿状态对应的用具体原因，其余统一「上传失败」。
- * 服务端原文多为英文且较长，不直接展示。
- */
-export const describeUploadError = (error: unknown): TranslationMessage => {
+/** Keep thumbnail text compact. The durable chat notice also explains what to do next. */
+export const describeUploadError = (error: unknown, inChat = false): TranslationMessage => {
   if (error instanceof ImageDecodeTimeoutError) {
     return { key: 'uploadImageDecodeTimeout' }
   }
@@ -85,8 +82,18 @@ export const describeUploadError = (error: unknown): TranslationMessage => {
   if (error && typeof error === 'object' && 'localMessage' in error && error.localMessage) {
     return error.localMessage as TranslationMessage
   }
-  if (getUploadErrorInfo(error)?.code === 'parseFailed') {
+  const detail = getUploadErrorInfo(error)
+  if (detail?.code === 'parseFailed') {
     return { key: 'uploadParseFailed' }
+  }
+  if (inChat && detail?.code === 'fileCountLimit') {
+    return { key: 'uploadCountExceeded' }
+  }
+  if (inChat && detail?.code === 'storageLimit') {
+    return { key: 'uploadStorageExceeded' }
+  }
+  if (error instanceof Error && ['NotReadableError', 'NotFoundError'].includes(error.name)) {
+    return { key: inChat ? 'uploadLocalReadFailed' : 'uploadSourceUnavailable' }
   }
   // 逐类给出可操作的原因；一律「上传失败」会让用户以为是文件问题，实际可能是 Key 或网络
   switch (classifyApiError(error)) {
@@ -112,6 +119,14 @@ export const describeUploadError = (error: unknown): TranslationMessage => {
     default:
       break
   }
+  if (inChat) {
+    if (error instanceof ApiError && error.status && error.status >= 400) {
+      return error.status === 403
+        ? { key: 'uploadDenied' }
+        : { key: 'uploadRejected', params: { status: error.status } }
+    }
+    return { key: 'uploadPrepareFailed' }
+  }
   return { key: 'uploadFileStatusFailed' }
 }
 
@@ -129,7 +144,7 @@ export const onUploadNotice = (listener: NoticeListener) => {
 /** 删除已上传文件的接口文档 */
 const DELETE_FILE_DOCS_URL = 'https://api-docs.deepseek.com/api/delete-file'
 
-/** 文件数或存储空间达到上限：附件上只放得下「上传失败」，原因另用 toast 说明并引导删除旧文件 */
+/** The toast links to the provider's instructions. The reply keeps the explanation after it fades. */
 export const describeUploadQuota = (error: unknown): LinkedMessage | undefined => {
   const info = getUploadErrorInfo(error)
   const link = { key: 'uploadDeleteFiles', href: DELETE_FILE_DOCS_URL } as const

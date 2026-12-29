@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { memo, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
@@ -253,7 +254,7 @@ export const ContextUsage = memo(function ContextUsage({
                   {percentText !== null && <strong>{percentText}</strong>}
                   {t('contextUsageEstimated')}
                 </span>
-                <span title={limit?.toLocaleString()}>
+                <span title={limit?.toLocaleString(displayLocale())}>
                   {limit
                     ? t('contextUsageFraction', {
                         count: formatContextTokens(history),
@@ -328,11 +329,11 @@ export const ContextUsage = memo(function ContextUsage({
                     <p>
                       {requestLimit > 0
                         ? t('contextUsageReportedCounts', {
-                            count: requestCount.toLocaleString(),
-                            limit: requestLimit.toLocaleString(),
+                            count: requestCount.toLocaleString(displayLocale()),
+                            limit: requestLimit.toLocaleString(displayLocale()),
                           })
                         : t('contextUsageReportedRequest', {
-                            count: requestCount.toLocaleString(),
+                            count: requestCount.toLocaleString(displayLocale()),
                           })}
                     </p>
                   ) : (
@@ -346,7 +347,7 @@ export const ContextUsage = memo(function ContextUsage({
                   )}
                   {!requestCount && requestLimit > 0 && (
                     <p>
-                      {t('contextUsageReportedLimit', { limit: requestLimit.toLocaleString() })}
+                      {t('contextUsageReportedLimit', { limit: requestLimit.toLocaleString(displayLocale()) })}
                     </p>
                   )}
                   {requestDocs > 0 && documentLimit > 0 && (

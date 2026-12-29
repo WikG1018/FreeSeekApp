@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict'
 
 export const runDiagnosticRetentionCases = async (run) => {
+  await run('diagnostic recovery warnings keep the first cause without raw content or a flood of retries', async (page) => {
+    const entries = await page.evaluate(async () => {
+      const { diagnostics } = window.__audit
+      const error = new Error('ENOSPC PRIVATE_PROMPT_CANARY https://private.invalid/PRIVATE_MEDIA_CANARY')
+      for (let n = 0; n < 100; n++) {
+        diagnostics.warnRecoveryFailure('storage', 'fixture.write-failure', n ? new Error('retry') : error)
+      }
+      diagnostics.warnRecoveryFailure('chat', 'fixture.progress-failure', new Error('PRIVATE_PROGRESS_CANARY'))
+      return (await diagnostics.readDiagnosticLogs()).events.filter(({ event }) => event.startsWith('fixture.'))
+    })
+    assert.equal(entries.length, 2)
+    assert.equal(entries.find(({ event }) => event === 'fixture.write-failure')?.details.reason, 'no-space')
+    assert.ok(entries.every(({ level }) => level === 'warn'))
+    assert.doesNotMatch(JSON.stringify(entries), /PRIVATE_|private\.invalid|CANARY/)
+  })
+
   await run(
     'Android keeps the recovery prompt when its checkpoint says history existed but the native read is delayed',
     async (page) => {

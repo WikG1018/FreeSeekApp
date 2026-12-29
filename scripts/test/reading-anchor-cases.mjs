@@ -70,11 +70,17 @@ export const runReadingAnchorCases = async (run) => {
         button.click()
         await Promise.resolve()
         const body = document.getElementById(button.getAttribute('aria-controls'))
+        // Activity now opens into compact rows. Expand the long note to exercise the same large resize.
+        const note = body.querySelector('[data-kind="text"] > button')
+        if (note) {
+          note.click()
+          await Promise.resolve()
+        }
         const panel = body.closest('[data-testid="agent-trace"]') ? body.parentElement : body
         do {
           await frame()
           positions.push(top())
-        } while (panel.getAnimations().length && positions.length < 90)
+        } while ((panel.getAnimations().length || note?.parentElement.querySelector('[id]')?.getAnimations().length) && positions.length < 90)
         await frame()
         positions.push(top())
         return { positions, height: panel.offsetHeight, expanded: button.getAttribute('aria-expanded') }

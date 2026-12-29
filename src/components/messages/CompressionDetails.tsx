@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
@@ -26,6 +27,8 @@ import {
   type CompressionReceipt,
 } from '../../services/chat/store.js'
 import type { ContextSummary, Session } from '../../services/chat/types.js'
+import { CompressionRange } from './CompressionRange.js'
+import { turnCount, type CompressionChoice } from '../../services/chat/targetedCompression.js'
 import { Button } from '../base/Button.js'
 import { showToast } from '../base/toastState.js'
 import { openProviderModelSettings } from '../settings/settingsDialogState.js'
@@ -52,7 +55,7 @@ export function CompressionDetails({
 }: {
   retried?: CompressionReceipt['retried']
   session: Session
-  generate: () => Promise<void>
+  generate: (choice?: CompressionChoice) => Promise<void>
   close: () => void
   failed: boolean
   stoppedReply: boolean
@@ -66,6 +69,7 @@ export function CompressionDetails({
   const [restoring, setRestoring] = useState(false)
   const [restoreError, setRestoreError] = useState(false)
   const [reading, setReading] = useState(false)
+  const [choice, setChoice] = useState<Exclude<CompressionChoice, { kind: 'repair' }>>()
   const [showEstimate, setShowEstimate] = useState(false)
   // Reuse the saved state during generation. Rebuilding a long compression plan for
   // every streamed token blocks input on slower phones.
@@ -91,9 +95,14 @@ export function CompressionDetails({
   const turns = (count: number) =>
     t(count === 1 ? 'compressionTurn' : 'compressionTurns', { count })
   const reasons = (saved ? saved.retainedReasons : checkpoint?.retainedReasons) ?? []
-  const unknown = kept - reasons.reduce((n, r) => n + r.end - r.start, 0)
+  const unknown = kept - turnCount(reasons) - turnCount(saved?.deferredRanges)
+  const canRepair = !choice && !plan.resumingSelection && plan.repairRounds > 0 && !stoppedReply
+  const single = turnCount(plan.declined) - plan.repairRounds
   const notes = Object.entries(retentionMessages).flatMap(([reason, key]) => {
     const n = reasons.reduce((n, r) => n + (r.reason === reason ? r.end - r.start : 0), 0)
+    if (reason === 'refusal' && plan.repairRounds > 0) {
+      return [t('compressionDeclinedGroups', { count: turns(turnCount(plan.declined)) })]
+    }
     return n ? [t(key, { count: turns(n) })] : []
   })
   if (unknown > 0) {
@@ -101,7 +110,7 @@ export function CompressionDetails({
   }
   const { retryGroup: retry, model } = plan
   const count = retry ? retry.end - retry.start : 0
-  const actionable = plan.available && plan.saves
+  const actionable = Boolean(choice) || (plan.available && plan.saves)
   const queue = useChatStore((s) => s.sendQueues.get(id))
   const useExisting = stoppedReply && !busy && canSendPendingWithContext(session, queue)
   const queueBusy = !!(queue?.working || queue?.editing)
@@ -159,21 +168,48 @@ export function CompressionDetails({
     }
     return t('compressionHelp')
   }
-  const hint = message()
-  const action = stoppedReply
-    ? t('compressionResume')
-    : retry
-      ? t('compressionRetrySome', { count: turns(count) })
-      : failed || checkpoint
-        ? t('compressionResume')
-        : saved
-          ? t('compressionMore')
-          : t('compressionGenerate')
+  const hint = canRepair || choice || plan.resumingSelection ? null : message()
+  const action = choice
+    ? t('compressionRangeStart')
+    : plan.resumingSelection
+      ? t('compressionResumeSelection')
+      : canRepair && !retry
+        ? t('compressionNewTurns')
+        : stoppedReply
+          ? t('compressionResume')
+          : retry
+            ? t('compressionRetrySome', { count: turns(count) })
+            : failed || checkpoint
+              ? t('compressionResume')
+              : saved
+                ? t('compressionMore')
+                : t('compressionGenerate')
   return (
     <div className={styles.panel}>
       {plan.failure && <p className={styles.issue}>{t(plan.failure.key, plan.failure.params)}</p>}
       {hint && (!plan.failure || saved) && <p>{hint}</p>}
-      {checkpoint && (
+      {saved && !failed && !stoppedReply && !choice && !plan.resumingSelection && (
+        <strong>{t('compressionSavedCount', { count: compressedRoundCount(saved) })}</strong>
+      )}
+      {canRepair && <p>{t('compressionRepairHint', { count: plan.repairRounds })}</p>}
+      {!!single && !choice && !canRepair && !failed && !hint && (
+        <p>{t('compressionKeptSingle', { count: single })}</p>
+      )}
+      {!busy &&
+        !queueBusy &&
+        !stoppedReply &&
+        !plan.failure &&
+        !plan.resumingSelection &&
+        !!rounds.length && (
+          <CompressionRange
+            rounds={rounds}
+            prior={saved}
+            declined={plan.declined}
+            value={choice}
+            onChange={setChoice}
+          />
+        )}
+      {checkpoint && !canRepair && !choice && (
         <small>
           {t('compressionProgressSaved', {
             processedRounds: checkpoint.processedRounds ?? 0,
@@ -183,16 +219,20 @@ export function CompressionDetails({
           })}
         </small>
       )}
-      {(actionable || stoppedReply) && (
-        <small>
-          {t(
-            retry && !stoppedReply && !failed
-              ? 'compressionRetryCost'
-              : saved
-                ? 'compressionChargeHint'
-                : 'compressionStartCost'
-          )}
-        </small>
+      {canRepair || choice ? (
+        <small>{t('compressionRangeCost')}</small>
+      ) : (
+        (actionable || stoppedReply) && (
+          <small>
+            {t(
+              retry && !stoppedReply && !failed
+                ? 'compressionRetryCost'
+                : saved
+                  ? 'compressionChargeHint'
+                  : 'compressionStartCost'
+            )}
+          </small>
+        )
       )}
       <div className={styles.actions}>
         {useExisting && (
@@ -220,11 +260,22 @@ export function CompressionDetails({
         {(actionable || stoppedReply) && (
           <Button
             size="s"
-            variant={saved ? 'outlined' : 'primary'}
+            variant={
+              canRepair || (saved && !choice && !plan.resumingSelection) ? 'outlined' : 'primary'
+            }
             disabled={busy || queueBusy}
-            onClick={() => (stoppedReply ? resumeSendQueue(id, 'compress') : void generate())}
+            onClick={() => (stoppedReply ? resumeSendQueue(id, 'compress') : void generate(choice))}
           >
             {action}
+          </Button>
+        )}
+        {canRepair && (
+          <Button
+            size="s"
+            disabled={busy || queueBusy}
+            onClick={() => void generate({ kind: 'repair' })}
+          >
+            {t('compressionRepair')}
           </Button>
         )}
       </div>
@@ -241,7 +292,7 @@ export function CompressionDetails({
             <small key={note}>{note}</small>
           ))}
           {saved && showEstimate && <CompressionEstimate rounds={rounds} saved={saved} />}
-          {retry && !stoppedReply && (
+          {retry && !stoppedReply && !choice && (
             <small>
               {t('compressionRetainedRetryHint', {
                 range: t(count === 1 ? 'compressionTurnRange' : 'compressionTurnsRange', {
@@ -260,7 +311,7 @@ export function CompressionDetails({
                 </strong>
                 <small>
                   {t(model.estimated ? 'compressionWindowEstimated' : 'compressionWindowKnown', {
-                    tokens: model.windowTokens.toLocaleString(),
+                    tokens: model.windowTokens.toLocaleString(displayLocale()),
                   })}
                 </small>
               </div>
@@ -308,28 +359,30 @@ function CompressionEstimate({ rounds, saved }: { rounds: ContextRound[]; saved:
     <div className={styles.estimate}>
       <strong>
         {original > summary
-          ? t('compressionSavedTokens', { count: (original - summary).toLocaleString() })
+          ? t('compressionSavedTokens', { count: (original - summary).toLocaleString(displayLocale()) })
           : t('compressionNoSavingsNow')}
       </strong>
       <dl>
         <dt>{t('compressionOriginalSize', { count: turns(compressed) })}</dt>
-        <dd>{original.toLocaleString()}</dd>
+        <dd>{original.toLocaleString(displayLocale())}</dd>
         <dt>{t('compressionSummarySize')}</dt>
-        <dd>{summary.toLocaleString()}</dd>
+        <dd>{summary.toLocaleString(displayLocale())}</dd>
         {retained > 0 && (
           <>
             <dt>{t('compressionKeptSize', { count: turns(saved.coveredRounds - compressed) })}</dt>
-            <dd>{retained.toLocaleString()}</dd>
+            <dd>{retained.toLocaleString(displayLocale())}</dd>
           </>
         )}
         {recent > 0 && (
           <>
-            <dt>{t('compressionRecentSize', { count: turns(rounds.length - saved.coveredRounds) })}</dt>
-            <dd>{recent.toLocaleString()}</dd>
+            <dt>
+              {t('compressionRecentSize', { count: turns(rounds.length - saved.coveredRounds) })}
+            </dt>
+            <dd>{recent.toLocaleString(displayLocale())}</dd>
           </>
         )}
         <dt>{t('compressionCurrentSize')}</dt>
-        <dd>{total.toLocaleString()}</dd>
+        <dd>{total.toLocaleString(displayLocale())}</dd>
       </dl>
     </div>
   )
@@ -406,7 +459,7 @@ function SummaryReader({
               <small>
                 {t('compressionRecoveredTurns', {
                   ranges: note.ranges.map(formatSummaryRoundRange).join(', '),
-                  date: new Date(note.firstAt).toLocaleDateString(),
+                  date: new Date(note.firstAt).toLocaleDateString(displayLocale()),
                 })}
               </small>
               {note.text}

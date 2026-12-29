@@ -1,6 +1,6 @@
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { localizePersona, PersonaError, type Persona } from '../../services/personas.js'
-import type { Locale } from '../../services/settings.js'
+import { locales } from '../../i18n/locales.js'
 import styles from './PersonaManager.module.css'
 
 const errors: Record<PersonaError['reason'], TranslationKey> = {
@@ -36,7 +36,8 @@ export const matchesSnapshot = (p: Persona, snapshot: Pick<Persona, 'name' | 'pr
   if (!snapshot) {
     return p.id === 'builtin-default'
   }
-  return (['zh-CN', 'en-US'] as Locale[]).some((locale) => {
+  if (p.name === snapshot.name && p.prompt === snapshot.prompt) { return true }
+  return Object.hasOwn(summaries, p.id) && locales.some((locale) => {
     const entry = localizePersona(p, locale)
     return entry.name === snapshot.name && entry.prompt === snapshot.prompt
   })

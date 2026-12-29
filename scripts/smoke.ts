@@ -1,11 +1,22 @@
 /**
  * 核心逻辑冒烟测试：对话接续的上下文注入。
- * 运行：npx -y tsx scripts/smoke.ts
- * reply.ts 是纯函数模块（仅 type imports），可在 Node 中直接执行。
+ * 运行：pnpm test:smoke
  */
 import assert from 'node:assert/strict'
-import { getContextRounds, toRequestMessages } from '../src/services/chat/reply.ts'
+import { registerHooks } from 'node:module'
 import type { AssistantMessage, Message, UserMessage } from '../src/services/chat/types.ts'
+
+// Mirror the app's .js → .ts source resolution for the pure reply helpers in Node.
+const typescript = registerHooks({
+  resolve(specifier, context, next) {
+    if (/^\.{1,2}\//.test(specifier) && specifier.endsWith('.js')) {
+      return next(specifier.slice(0, -3) + '.ts', context)
+    }
+    return next(specifier, context)
+  },
+})
+const { getContextRounds, toRequestMessages } = await import('../src/services/chat/reply.ts')
+typescript.deregister()
 
 const user = (id: string, content: string): UserMessage => ({
   id,
@@ -77,4 +88,18 @@ assert.equal(mixed.length, 3, '剔除后只剩一对继承轮次 + 提问')
 assert.equal(userText(mixed[0]), '好继承问题')
 assert.equal(assistantText(mixed[1]), '好继承回答')
 
-console.log('smoke: all 4 cases passed ✓')
+// --- 用例 5：继承旧会话时不能把泄露的搜索请求当作答复再次发给模型 ---
+const markup = '<｜｜DSML｜｜calls><｜｜DSML｜｜invoke name="freeseek_web_search">internal</｜｜DSML｜｜invoke></｜｜DSML｜｜calls>'
+const old = [
+  user('u1', '旧问题'),
+  reply('a1', markup),
+  user('u2', '新问题'),
+  reply('a2', '保留' + markup + '正文'),
+]
+const repaired = toRequestMessages([], question, undefined, false, undefined, old)
+assert.equal(repaired.length, 3)
+assert.equal(assistantText(repaired[1]), '保留正文')
+const original = old[1].role === 'assistant' ? old[1].blocks[0] : undefined
+assert.equal(original?.type === 'text' && original.text, markup)
+
+console.log('smoke: all 5 cases passed ✓')

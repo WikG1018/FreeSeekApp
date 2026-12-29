@@ -29,6 +29,46 @@ export const pdfRetryFixture = (kind) => {
 }
 
 export const runOfficialTurnCases = async (run) => {
+  for (const kind of ['plain', 'scan']) {
+    await run('DeepSeek preset reads a local PDF without leaking a file ID: ' + kind, async (page) => {
+      await page.evaluate(() => {
+        const a = window.__audit
+        const model = 'deepseek-flash'
+        const profile = a.providers.saveProvider({
+          ...a.providers.emptyProfile(), name: '独立连接', url: 'https://api.deepseek.com',
+          apiKey: 'fixture', protocol: 'openai', preset: { id: 'deepseek', access: 'api' },
+          model, models: [model],
+        }, true)
+        a.providers.selectModel({ providerId: profile.id, model })
+        a.settings.setSearch(false)
+        const ordinary = window.fetch
+        window.__presetPdf = []
+        window.fetch = async (url, init) => {
+          if (String(url) !== 'https://api.deepseek.com/chat/completions') return ordinary(url, init)
+          const body = JSON.parse(init.body)
+          const input = JSON.stringify(body.messages)
+          window.__presetPdf.push({
+            text: input.includes('Expected PDF text 830152'),
+            image: input.includes('data:image/jpeg;base64,'),
+            foreignId: /local:pdf:|"file_id"|"file_data"/.test(input),
+          })
+          return new Response('data: {"choices":[{"delta":{"content":"附件已读"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            {headers: {'Content-Type':'text/event-stream'}})
+        }
+      })
+      const composer = page.getByTestId('chat-composer')
+      await composer.locator('input[type="file"][accept*=".pdf"]').setInputFiles({
+        name:'测试资料.pdf', mimeType:'application/pdf', buffer:pdfRetryFixture(kind),
+      })
+      await composer.locator('textarea').fill('请读这份资料')
+      await composer.getByRole('button', {name:'发送',exact:true}).click()
+      await page.getByText('附件已读', {exact:true}).waitFor()
+      const stats = await page.evaluate(() => window.__presetPdf)
+      assert.equal(stats.length, 1)
+      assert.equal(stats[0].foreignId,false)
+      assert.equal(kind === 'plain' ? stats[0].text : stats[0].image,true)
+    })
+  }
   await run('DeepSeek preset repairs a single-turn rejection with the original input', async (page) => {
     const result = await page.evaluate(async () => {
       const a = window.__audit

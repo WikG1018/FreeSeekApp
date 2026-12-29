@@ -111,6 +111,7 @@ type Library = {
   automatic: boolean
   automaticVersion?: 1 | 2
   automaticExcludedProviders?: string[]
+  automaticAllowedConnections?: string[]
   memories: MemoryNote[]
   suggestions: MemorySuggestion[]
   activity: MemoryActivity[]
@@ -768,26 +769,41 @@ export const allowsMemory = (grant: MemoryGrant, connection: string, sessionId: 
 export const usesAutomaticMemory = (library: Library) =>
   library.automaticVersion === 2 && library.enabled && library.automatic
 
-// The provider ID stays stable across edits to its address or key.
-export const setAutomaticMemoryProvider = (id: string, enabled: boolean) =>
+// A profile keeps its id after the URL or credentials change. Consent must not follow it.
+// Older versions only tracked opt-outs. An absent opt-out is not proof of consent.
+export const automaticConnectionAllowed = (library: Library, connection: string) => {
+  const id = connection.split(':', 1)[0]
+  if (library.automaticExcludedProviders?.includes(id)) {return false}
+  return id === 'deepseek' || Boolean(library.automaticAllowedConnections?.includes(connection))
+}
+
+export const setAutomaticMemoryProvider = (id: string, enabled: boolean, revision?: string) =>
   change((current) => {
+    if (id !== 'deepseek' && (!revision || !id || id.includes(':'))) {
+      throw new Error('Missing provider revision')
+    }
     const excluded = new Set(current.automaticExcludedProviders ?? [])
+    const allowed = (current.automaticAllowedConnections ?? []).filter(
+      (key) => !key.startsWith(id + ':')
+    )
     if (enabled) {
       excluded.delete(id)
+      if (id !== 'deepseek') {allowed.push(id + ':' + revision)}
     } else {
       excluded.add(id)
     }
-    return {
+    const next = {
       ...current,
-      jobs: current.jobs.filter((j) => !excluded.has(j.connection.split(':')[0])),
       automaticExcludedProviders: [...excluded],
+      automaticAllowedConnections: allowed,
     }
+    return { ...next, jobs: current.jobs.filter((job) => automaticConnectionAllowed(next, job.connection)) }
   })
 
 export const canSendMemory = (library: Library, connection: string, sessionId: string) =>
   library.enabled &&
   (usesAutomaticMemory(library)
-    ? !library.automaticExcludedProviders?.includes(connection.split(':', 1)[0])
+    ? automaticConnectionAllowed(library, connection)
     : library.grants.some((grant) => allowsMemory(grant, connection, sessionId)))
 
 export const allowMemory = (grant: MemoryGrant) =>

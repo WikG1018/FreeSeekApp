@@ -19,6 +19,17 @@ import okhttp3.ResponseBody;
 import org.junit.Test;
 
 public class SyncTransportTest {
+    @Test public void directConnectionHintIsOnlyForCloudNetworkFailuresWithAConfiguredProxy() {
+        for (String code : new String[]{"SYNC_TIMEOUT", "SYNC_NETWORK"}) {
+            assertEquals("SYNC_DIRECT_PROXY", SyncTransportPlugin.directFailure(code, true, true));
+            assertEquals(code, SyncTransportPlugin.directFailure(code, true, false));
+            assertEquals(code, SyncTransportPlugin.directFailure(code, false, true));
+        }
+        for (String code : new String[]{"SYNC_AUTH", "SYNC_PASSWORD", "SYNC_PROTOCOL", "SYNC_CLOSED", "SYNC_PERMISSION"}) {
+            assertEquals(code, SyncTransportPlugin.directFailure(code, true, true));
+        }
+    }
+
     private static final String ROOT = "https://storage.example.test:8443/dav/user/";
     private static final String NAME = "0123456789abcdef0123456789abcdef.fs";
     private static final String BLOCK = "data/" + NAME.substring(0, 32) + NAME;

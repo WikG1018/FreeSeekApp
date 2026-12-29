@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { revokePictures } from '../../services/api/imageSearch.js'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
@@ -788,8 +789,8 @@ export const ProviderModelPage = ({
           label={t('providerModelContextLabel')}
           fieldLabel={t('providerContextTokens')}
           value={context}
-          summary={context ? Number(context).toLocaleString()
-            : defaultContext ? t('providerDefaultTokens', { tokens: defaultContext.toLocaleString() })
+          summary={context ? Number(context).toLocaleString(displayLocale())
+            : defaultContext ? t('providerDefaultTokens', { tokens: defaultContext.toLocaleString(displayLocale()) })
               : t('providerNotSet')}
           placeholder={defaultContext ? String(defaultContext) : t('providerContextUnset')}
           min={512}
@@ -803,8 +804,8 @@ export const ProviderModelPage = ({
           value={output}
           summary={
             output
-              ? Number(output).toLocaleString()
-              : t('providerDefaultTokens', { tokens: parameters.maxOutputTokens.toLocaleString() })
+              ? Number(output).toLocaleString(displayLocale())
+              : t('providerDefaultTokens', { tokens: parameters.maxOutputTokens.toLocaleString(displayLocale()) })
           }
           placeholder={String(parameters.maxOutputTokens)}
           min={16}
@@ -1248,7 +1249,6 @@ export const ProviderSpeechPage = ({ onDone, plain = false }: { onDone: () => vo
   const missingGoogle = form.gemini.providerId && !geminiProfiles.some((p) => p.id === form.gemini.providerId)
   const removingKey = google && !form.gemini.providerId && !form.gemini.apiKey.trim() &&
     Boolean(settings.gemini.apiKey)
-  const english = useSettings((state) => state.locale === 'en-US')
   const geminiVoice = plain ? form.gemini.voice : form.gemini.narrator
   const characterVoice = geminiVoice === 'Aoede' ? 'Sulafat' : 'Aoede'
   const endpoint = speechEndpoint(form.custom.url)
@@ -1432,7 +1432,7 @@ export const ProviderSpeechPage = ({ onDone, plain = false }: { onDone: () => vo
               settingRow="value"
               compactMenu
               value={geminiVoice}
-              options={geminiVoiceOptions(english)}
+              options={geminiVoiceOptions(t)}
               onChange={(voice) => patchGemini(plain ? { voice } : { narrator: voice })}
             />
             {!plain && (

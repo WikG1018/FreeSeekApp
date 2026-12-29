@@ -289,6 +289,20 @@ public class SyncTransportPlugin extends Plugin {
         call.resolve(response);
     }
 
+    private boolean systemProxyConfigured() {
+        try {
+            ConnectivityManager network = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            return network != null && network.getDefaultProxy() != null;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    static String directFailure(String code, boolean cloud, boolean proxy) {
+        return cloud && proxy && ("SYNC_NETWORK".equals(code) || "SYNC_TIMEOUT".equals(code))
+            ? "SYNC_DIRECT_PROXY" : code;
+    }
+
     private void run(PluginCall call, Job job) {
         try {
             io.execute(() -> {
@@ -301,6 +315,13 @@ public class SyncTransportPlugin extends Plugin {
                         : error instanceof SyncFailure failure ? failure.code
                         : error instanceof SecurityException ? "SYNC_PERMISSION"
                         : error instanceof InterruptedIOException ? "SYNC_TIMEOUT" : "SYNC_NETWORK";
+                    if (job.dav != null && error instanceof java.io.IOException
+                            && !(error instanceof SyncFailure)) {
+                        code = directFailure(code, true, systemProxyConfigured());
+                        if ("SYNC_DIRECT_PROXY".equals(code)) {
+                            DiagnosticsLog.warn(getContext(), "storage", "sync.dav-direct-failed", new JSObject());
+                        }
+                    }
                     if (!"SYNC_BUSY".equals(code)) job.stop(code);
                     call.reject(code, code);
                 }

@@ -33,7 +33,7 @@
   border: 0;
   background: transparent;
   font: inherit;
-  text-align: left;
+  text-align: start;
   display: flex;
   align-items: center;
   gap: 8px;

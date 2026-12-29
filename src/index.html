@@ -104,10 +104,30 @@
         if(root.getAttribute('data-fs-icon')==='classic')mark.src='./startup-classic.png';
         var restoring=false;
         var ios=/iPhone|iPad|iPod/.test(navigator.userAgent||'');
-        var zh=(navigator.language||'zh').toLowerCase().indexOf('zh')===0;
-        try{var saved=localStorage.getItem('freeseek:locale');if(saved){zh=saved==='zh-CN';}}catch(ignore){}
-        function label(chinese,english){return zh?chinese:english;}
-        document.getElementById('fs-startup-retry').textContent=label('重新启动','Restart');exportButton.textContent=label('导出启动诊断','Export startup diagnostics');
+        var startupStrings=/* FreeSeek startup translations */ {};
+        function match(tag){
+          var code=String(tag||'').toLowerCase().replace(/_/g,'-'),base=code.split('-')[0],locale;
+          if(base==='zh'){return !/-hans\b/.test(code)&&/-(hant|tw|hk|mo)\b/.test(code)?'zh-TW':'zh-CN';}
+          if(base==='en'){return 'en-US';}
+          if(base==='in'){base='id';}
+          for(locale in startupStrings){
+            if(Object.prototype.hasOwnProperty.call(startupStrings,locale)&&locale.split('-')[0]===base){return locale;}
+          }
+        }
+        function language(){
+          var lang,other=navigator.languages||[],i;
+          try{lang=match(localStorage.getItem('freeseek:locale'));}catch(ignore){}
+          lang=lang||match(navigator.language);
+          for(i=0;!lang&&i<other.length;i++){lang=match(other[i]);}
+          return lang||'en-US';
+        }
+        var lang=language();
+        root.lang=lang;root.dir=lang==='ar'?'rtl':'ltr';
+        function label(key,chinese,english){
+          var locale=root.lang||lang;
+          return locale==='zh-CN'?chinese:(startupStrings[locale]&&startupStrings[locale][key])||english;
+        }
+        document.getElementById('fs-startup-retry').textContent=label('restart','重新启动','Restart');exportButton.textContent=label('export','导出启动诊断','Export startup diagnostics');
         function waitingForApp(){return state==='starting'||state==='loading';}
         function notifyRestored(){
           var native=window.Capacitor;
@@ -132,7 +152,7 @@
         function noteSlow(){
           if(!waitingForApp()){return;}
           if(!slowHint){return;}
-          slowHint.textContent=label('正在加载…\n网络较慢时可能需要多等一会儿。','Loading…\nThis can take a while on a slow connection.');
+          slowHint.textContent=label('loading','正在加载…\n网络较慢时可能需要多等一会儿。','Loading…\nThis can take a while on a slow connection.');
           slowHint.style.display='block';
         }
         function markPaintable(){
@@ -150,17 +170,18 @@
           if(slowHint){slowHint.style.display='none';}
           if(resource){var basename=String(resource).split('/').pop().split('?')[0];if(/^[\w-]{1,64}\.[a-f0-9]{8}\.(js|css)$/.test(basename)){report.script=basename;}}
           panel.removeAttribute('data-handoff');root.removeAttribute('data-fs-startup-home');root.setAttribute('data-fs-starting','');
-          panel.style.display='flex';panel.style.removeProperty('visibility');mark.style.display='none';failure.style.display='block';title.textContent=label(phase==='render'?'FreeSeek 界面显示异常':'FreeSeek 未能启动',phase==='render'?'FreeSeek could not display this screen':'FreeSeek could not start');
+          panel.style.display='flex';panel.style.removeProperty('visibility');mark.style.display='none';failure.style.display='block';title.textContent=phase==='render'?label('failedRender','FreeSeek 界面显示异常','FreeSeek could not display this screen'):label('failedStart','FreeSeek 未能启动','FreeSeek could not start');
           description.textContent=phase==='storage'
-            ? label('读取本地聊天记录超时。请重试，或导出启动诊断。','Loading local chats timed out. Restart or export startup diagnostics.')
+            ? label('storage','读取本地聊天记录超时。请重试，或导出启动诊断。','Loading local chats timed out. Restart or export startup diagnostics.')
             : ios
-              ? label('网络较慢或连接中断。请检查网络后点「重新启动」；如果一直打不开，请导出启动诊断反馈。','Slow or interrupted connection. Check your network and retry. If it keeps failing, export startup diagnostics.')
-              : label('请先重试；仍无法打开时，导出诊断包反馈问题，并在系统设置或应用商店更新 Android 系统 WebView 或 Chrome。','Try restarting. If this continues, export diagnostics and update Android System WebView or Chrome through system settings or your app store.');
+              ? label('network','网络较慢或连接中断。请检查网络后点「重新启动」；如果一直打不开，请导出启动诊断反馈。','Slow or interrupted connection. Check your network and retry. If it keeps failing, export startup diagnostics.')
+              : label('error','请先重试；仍无法打开时，导出诊断包反馈问题，并在系统设置或应用商店更新 Android 系统 WebView 或 Chrome。','Try restarting. If this continues, export diagnostics and update Android System WebView or Chrome through system settings or your app store.');
           var meta=document.querySelector('meta[name="application-version"]'),match=/Chrome\/([\d.]+)/.exec(navigator.userAgent);
           document.getElementById('fs-startup-version').textContent='FreeSeek '+(meta?meta.content:'—')+' · WebView '+(match?match[1]:'—')+' · '+report.errorName;
           notifyRestored();
         }
         window.__FreeSeekStartup={
+          label:label,
           step:function(name){
             if(state==='failed'||typeof name!=='string'||name.length>40){return;}
             step=name;
@@ -173,10 +194,10 @@
             if(!waitingForApp()){notifyRestored();return;}
             setTimeout(function(){
               if(!waitingForApp()||!slowHint){return;}
-              slowHint.textContent=label('正在恢复界面…','Restoring…');
+              slowHint.textContent=label('restore','正在恢复界面…','Restoring…');
               slowHint.style.display='block';
             },500);
-            return label('zh','en');
+            return label('restore','正在恢复界面…','Restoring…');
           },
           mounted:function(){
             if(state!=='starting'){return;}
@@ -213,13 +234,13 @@
         });
         document.getElementById('fs-startup-retry').onclick=function(){location.reload();};
         exportButton.onclick=function(){
-          if(exportButton.disabled){return;}exportButton.disabled=true;feedback.textContent=label('请选择保存位置…','Choose a save location…');
+          if(exportButton.disabled){return;}exportButton.disabled=true;feedback.textContent=label('choose','请选择保存位置…','Choose a save location…');
           var native=window.Capacitor;
           function finished(message){exportButton.disabled=false;feedback.textContent=message;}
           if(native&&typeof native.nativePromise==='function'){
-            native.nativePromise('Diagnostics','exportStartup',report).then(function(result){finished(result&&result.saved?label('诊断包已保存','Diagnostics saved'):label('已取消保存，可再次导出','Save cancelled. You can try again.'));},function(){finished(label('导出未完成，请重试并截图此页。','Could not export. Please retry and capture this screen.'));});
+            native.nativePromise('Diagnostics','exportStartup',report).then(function(result){finished(result&&result.saved?label('saved','诊断包已保存','Diagnostics saved'):label('cancelled','已取消保存，可再次导出','Save cancelled. You can try again.'));},function(){finished(label('failedExport','导出未完成，请重试并截图此页。','Could not export. Please retry and capture this screen.'));});
           }else{
-            var blob=new Blob([JSON.stringify({diagnostic_mode:'startup',report:report,webview:navigator.userAgent},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='freeseek-startup-diagnostics.json';link.click();setTimeout(function(){URL.revokeObjectURL(url);},10000);finished(label('已导出启动诊断','Startup diagnostics exported'));
+            var blob=new Blob([JSON.stringify({diagnostic_mode:'startup',report:report,webview:navigator.userAgent},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='freeseek-startup-diagnostics.json';link.click();setTimeout(function(){URL.revokeObjectURL(url);},10000);finished(label('exported','已导出启动诊断','Startup diagnostics exported'));
           }
         };
         // 慢网络下首屏要下主包 + 应用块（约 500 KB），7 秒只提示、不判死；60 秒才认定失败。
@@ -256,11 +277,7 @@
       // 原生壳（Android/Windows）与 file:// 页面一律跳过，避免缓存住旧安装包。
       (function(){
         var HINT_KEY='freeseek:install-hint';
-        var zh=(function(){
-          try{var saved=localStorage.getItem('freeseek:locale');if(saved){return saved==='zh-CN';}}catch(ignore){}
-          return (navigator.language||'zh').toLowerCase().indexOf('zh')===0;
-        }());
-        function label(chinese,english){return zh?chinese:english;}
+        var label=window.__FreeSeekStartup.label;
         function isNative(){
           try{return !!(window.Capacitor&&typeof window.Capacitor.isNativePlatform==='function'&&window.Capacitor.isNativePlatform());}catch(ignore){return false;}
         }
@@ -290,9 +307,9 @@
           if(!ipadOS||!safari||isStandalone()||isNative()||window.top!==window.self){return;}
           try{if(localStorage.getItem(HINT_KEY)==='seen'){return;}}catch(ignore){return;}
 
-          title.textContent=label('把 FreeSeek 添加到主屏幕','Add FreeSeek to your Home Screen');
-          body.textContent=label('点 Safari 底部的「分享」，选择「添加到主屏幕」。之后它会像 App 一样全屏打开，本地记录也不容易被系统清理。','Tap Share in Safari, then Add to Home Screen. It then opens full screen like an app, and iOS is less likely to clear local data.');
-          dismiss.textContent=label('知道了','Got it');
+          title.textContent=label('add','把 FreeSeek 添加到主屏幕','Add FreeSeek to your Home Screen');
+          body.textContent=label('install','点 Safari 底部的「分享」，选择「添加到主屏幕」。之后它会像 App 一样全屏打开，本地记录也不容易被系统清理。','Tap Share in Safari, then Add to Home Screen. It then opens full screen like an app, and iOS is less likely to clear local data.');
+          dismiss.textContent=label('dismiss','知道了','Got it');
 
           // 首次使用须知等弹窗盖在最上层：引导只在没有弹窗时出现，弹窗打开后再收起，
           // 避免两块浮层叠在一起（须知关闭后会立刻接下一屏向导，所以按状态持续检查）。

@@ -59,7 +59,7 @@
   line-height: 1.45;
 }
 .current .value {
-  margin-left: auto;
+  margin-inline-start: auto;
   font-size: 0.875rem;
 }
 .value > span:last-child {

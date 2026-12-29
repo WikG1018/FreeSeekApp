@@ -3,7 +3,7 @@ import clsx from 'clsx'
 import { httpLink } from '../../utils/openExternal.js'
 import { watchUiMotion } from '../../utils/uiMotion.js'
 import { useDisclosureMotion } from './useDisclosureMotion.js'
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,
   IconBrowseWarningOutline16,
@@ -36,17 +36,10 @@ import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { replyActivityPhase } from '../../services/chat/activity.js'
-import { unresolvedTaskSteps } from '../../services/tasks/runState.js'
 import { ReplyActivity } from './ReplyActivity.js'
 import { ThoughtPreview } from './ThoughtPreview.js'
 import { useToolApprovals } from '../../services/tasks/extensions.js'
-import {
-  AgentInlineToolSteps,
-  AgentProcessAction,
-  AgentRunDetails,
-  agentActionSummary,
-  agentToolDuration,
-} from './AssistantTask.js'
+import { AgentTimeline } from './AgentTimeline.js'
 import styles from './ReplyArea.module.css'
 import './thinking.markdown.css'
 
@@ -132,6 +125,8 @@ export const ReplyArea = memo(function ReplyArea({
   hasResponse,
   agent,
   children,
+  recovery,
+  recoveryNotice,
   revealTrace = false,
   activityPaused = false,
   voiceControl,
@@ -143,6 +138,8 @@ export const ReplyArea = memo(function ReplyArea({
   hasResponse: boolean
   agent?: { sessionId: string; current: boolean; busy: boolean; quickRecovery: boolean }
   children?: ReactNode
+  recovery?: ReactNode
+  recoveryNotice?: string
   revealTrace?: boolean
   activityPaused?: boolean
   voiceControl?: ReactNode
@@ -150,19 +147,13 @@ export const ReplyArea = memo(function ReplyArea({
 }) {
   const t = useTranslate()
   const agentMode = Boolean(agent)
-  const task = message.task
-  const unfinished = useMemo(
-    () => (task?.steps ? unresolvedTaskSteps(task.steps) : []),
-    [task?.steps]
-  )
   const needsApproval = useToolApprovals(
     (state) =>
       !!agent?.current &&
       streaming &&
       state.requests.some((request) => request.sessionId === agent.sessionId)
   )
-  const revealMatch = agentMode && revealTrace && view.steps.some((step) => step.type === 'text')
-  const [open, setOpen] = useState(revealMatch)
+  const [open, setOpen] = useState(false)
   const id = useId()
   const area = useRef<HTMLDivElement>(null)
   const live = streaming && !activityPaused
@@ -171,12 +162,10 @@ export const ReplyArea = memo(function ReplyArea({
   const writing = streaming && (hasResponse || phase === 'replyActivityAnswer')
   const disclosure = useDisclosureMotion(open, writing && !agentMode)
   useEffect(() => {
-    if (revealMatch) {
-      setOpen(true)
-    } else if (writing && !agentMode) {
+    if (writing && !agentMode) {
       setOpen(false)
     }
-  }, [writing, agentMode, revealMatch])
+  }, [writing, agentMode])
   useEffect(() => {
     const element = area.current
     if (!live || !element) {
@@ -200,160 +189,24 @@ export const ReplyArea = memo(function ReplyArea({
     }
   }, [live, agentMode])
   if (agent) {
-    const run = task?.run
-    const active = live && (!run || run.status === 'running' || run.status === 'planning')
-    const last = visibleSteps.at(-1)
-    const activeThought =
-      active && last?.type === 'thinking' && phase === 'agentThinkingActive' ? last : undefined
-    const note =
-      !hasResponse && (active || !task?.artifacts.length)
-        ? visibleSteps.findLast((step) => step.type === 'text' && !step.deliveryUnverified)
-        : undefined
-    const working = active
-      ? task?.steps.findLast((step) => step.status === 'working' && step.kind !== 'clarification')
-      : undefined
-    const batch = active ? task?.readBatch : undefined
-    const readings = batch ? task?.steps.filter(step => batch.ids.includes(step.id)) : undefined
-    // Keep the attempts in the trace when the reply already shows a reconnect prompt.
-    const failed = agent.quickRecovery && task?.run?.reason === 'runtime-offline'
-      ? undefined
-      : unfinished.filter(step => !batch?.ids.includes(step.id)).at(-1)
-    const history: Step[] = []
-    for (const step of visibleSteps) {
-      if (step === activeThought || step === note) {
-        continue
-      }
-      if (step.type !== 'agent-steps') {
-        history.push(step)
-        continue
-      }
-      const steps = step.steps.filter(
-        (item) => item.kind !== 'clarification' && item.id !== working?.id && item.id !== failed?.id && !batch?.ids.includes(item.id)
-      )
-      if (steps.length) {
-        history.push({ ...step, steps })
-      }
-    }
-    const earlierTools = history.flatMap((step) => step.type === 'agent-steps' ? step.steps : [])
-    const actions = agentActionSummary(earlierTools, t)
-    const showBody = open || disclosure.leaving
-    const measured = showBody ? earlierTools.filter((step) => step.elapsedMs !== undefined) : []
-    const thinkingSeconds = showBody && history.filter((step) => step.type === 'thinking').length > 1
-      ? getTotalThinkingSeconds(history)
-      : null
-    const durations = new Map<string, number>()
-    for (const item of measured) {
-      const group = item.parallelGroup ?? item.id
-      durations.set(group, Math.max(durations.get(group) ?? 0, item.elapsedMs ?? 0))
-    }
-    const toolDuration = measured.length
-      ? agentToolDuration([...durations.values()].reduce((sum, ms) => sum + ms, 0), t)
-      : null
-    const details =
-      task && (run || task.warning || task.artifactSyncPending) ? (
-        <AgentRunDetails
-          task={task}
-          sessionId={agent.sessionId}
-          replyId={message.id}
-          current={agent.current}
-          busy={agent.busy}
-          streaming={active}
-          quickRecovery={agent.quickRecovery}
-        />
-      ) : undefined
-    const renderStep = (step: Step, index: number) => {
-      if (step.type === 'thinking') {
-        return <AgentThinking key={step.key} step={step} message={message} />
-      }
-      if (step.type === 'agent-steps') {
-        return <AgentInlineToolSteps key={step.key} steps={step.steps} />
-      }
-      if (step.type === 'text') {
-        return (
-          <Markdown
-            key={step.key}
-            className="ds-assistant-message-main-content"
-            content={step.markdown}
-            loading={false}
-            cacheKey={message.id + '-' + step.key}
-            disableLink={false}
-            sources={view.sources}
-            stabilizeLinks
-          />
-        )
-      }
-      return (
-        <StepItem
-          key={stepKey(step, index)}
-          step={step}
-          message={message}
-          sources={view.sources}
-          streaming={streaming}
-          isLast={index === visibleSteps.length - 1}
-        />
-      )
-    }
-    const traceTitle = active && earlierTools.length
-      ? t(earlierTools.length === 1 ? 'agentPreviousAction' : 'agentPreviousActions', { count: earlierTools.length })
-      : t(active && !history.length ? 'agentRunDetails' : 'agentTrace')
-    const showAction = active && !activeThought && (phase !== 'replyActivityAnswer' || !hasResponse)
-    const showTrace = history.length > 0 || (!!details && !showAction)
     return (
       <div ref={area} className={styles.agentArea}>
-        {note && renderStep(note, history.length)}
-        <AgentThinking step={activeThought} message={message} current />
-        <ProgressSlot handoff={hasResponse}>
-          {showAction ? (
-            <AgentProcessAction step={working} phase={phase} batch={batch} readings={readings}>
-              {!showTrace && details}
-            </AgentProcessAction>
-          ) : null}
-        </ProgressSlot>
+        <AgentTimeline
+          key={message.id}
+          agent={agent}
+          message={message}
+          view={view}
+          phase={phase}
+          live={live}
+          hasResponse={hasResponse}
+          revealTrace={revealTrace}
+          recovery={recovery}
+          recoveryNotice={recoveryNotice}
+          renderWeb={(step) => (
+            <StepItem step={step} message={message} sources={view.sources} streaming={live} isLast />
+          )}
+        />
         {children}
-        {failed && <AgentProcessAction key={failed.id} step={failed} phase={phase} failed />}
-        {showTrace && (
-          <div className={styles.trace}>
-            <button
-              type="button"
-              className={styles.traceToggle}
-              data-testid="agent-trace-toggle"
-              data-reading-toggle=""
-              aria-expanded={open}
-              aria-controls={open ? id : undefined}
-              onClick={() => {
-                disclosure.prepareToggle(true)
-                setOpen((value) => !value)
-              }}
-            >
-              <IconChevronRightOutline14 />
-              <span>{traceTitle}</span>
-              {!open && actions && <span className={styles.traceSummary}>{actions}</span>}
-            </button>
-            <div ref={disclosure.panel} aria-hidden={disclosure.leaving || undefined}>
-              {showBody && (
-                <div
-                  id={id}
-                  className={styles.traceBody}
-                  data-testid="agent-trace"
-                  role="region"
-                  aria-label={traceTitle}
-                  tabIndex={0}
-                >
-                  {(thinkingSeconds !== null || toolDuration) && (
-                    <div className={styles.traceTiming}>
-                      {thinkingSeconds !== null && (
-                        <span>{t('agentTraceThinkingTime', { seconds: thinkingSeconds })}</span>
-                      )}
-                      {toolDuration && <span>{t('agentTraceToolTime', { duration: toolDuration })}</span>}
-                    </div>
-                  )}
-                  {history.map(renderStep)}
-                  {details}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
       </div>
     )
   }
@@ -441,74 +294,6 @@ export const ReplyArea = memo(function ReplyArea({
     </div>
   )
 })
-
-const AgentThinking = ({
-  step,
-  message,
-  current = false,
-}: {
-  step?: ThinkingStep
-  message: AssistantMessage
-  current?: boolean
-}) => {
-  const t = useTranslate()
-  const [expanded, setExpanded] = useState<string>()
-  const open = !!step && expanded === step.key
-  const active = current && !!step
-  const id = useId()
-  const disclosure = useDisclosureMotion(open, !step)
-  const duration = step && !active ? getTotalThinkingSeconds([step]) : null
-  const title = active
-    ? t('agentThinkingActive')
-    : duration === null
-      ? t('agentThinking')
-      : t('agentThinkingTime', { seconds: duration })
-  return (
-    <div
-      className={styles.agentThinking}
-      data-testid={step ? 'agent-thinking' : undefined}
-      data-live={active || undefined}
-    >
-      {step && <button
-        type="button"
-        className={styles.agentThinkingToggle}
-        data-reading-toggle=""
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        onClick={() => {
-          disclosure.prepareToggle(true)
-          setExpanded(open ? undefined : step.key)
-        }}
-      >
-        <span className={styles.agentThinkingIcon} aria-hidden="true">
-          <IconThinkOutline16 />
-        </span>
-        <span className={styles.agentThinkingText} role={active ? 'status' : undefined}>
-          {title}
-        </span>
-        <span className={styles.thoughtChevron} aria-hidden="true">
-          <IconChevronRightOutline14 />
-        </span>
-      </button>}
-      <div ref={disclosure.panel} id={id} className={styles.agentThoughtPanel} aria-hidden={disclosure.leaving || undefined}>
-        {current && <ThoughtPreview step={step} show={active && !open} close={!step} />}
-        {step && (open || disclosure.leaving) && (
-          <div className={styles.agentThinkingBody}>
-            <Markdown
-              className="ds-think-content"
-              content={step.blocks.map((block) => block.thinking).join('')}
-              loading={active}
-              cacheKey={message.id + '-' + step.key}
-              disableLink
-              revealText={active}
-              revealInitial={false}
-            />
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
 
 const stepKey = (step: Step, index: number) => ('key' in step ? step.key : `${step.type}-${index}`)
 

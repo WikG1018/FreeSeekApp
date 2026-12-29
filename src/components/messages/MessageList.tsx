@@ -414,7 +414,7 @@ export const MessageList = ({
       const inset = Number.parseFloat(padding.scrollPaddingTop) || 0
       // 短回复先把本轮提问放在顶栏下方。offsetTop 使用布局坐标，不受字体缩放和入场动画影响。
       const questionStart = Math.max(0, question.offsetTop - inset)
-      const naturalHeight = content.offsetHeight - turn.space
+      const naturalHeight = content.offsetHeight
       const viewportHeight = scroll.clientHeight
       const space = Math.max(0, questionStart + viewportHeight - naturalHeight)
       const replyStart = turn.follow ? Math.max(0, reply.offsetTop - inset) : 0
@@ -581,7 +581,9 @@ export const MessageList = ({
       return
     }
     const observer = new ResizeObserver(syncScroll)
-    observer.observe(content)
+    // The column owns the header and composer padding. Observe those insets too,
+    // but keep the adjustable reading space outside the measured element.
+    observer.observe(content, { box: 'border-box' })
     observer.observe(scroll)
     return () => observer.disconnect()
   }, [isMobile, syncScroll])
@@ -950,8 +952,8 @@ export const MessageList = ({
               {t('loadLaterMessages', { count: allMessages.length - visibleEnd })}
             </button>
           )}
-          <div ref={readingSpaceRef} aria-hidden="true" />
         </div>
+        <div ref={readingSpaceRef} aria-hidden="true" />
       </div>
       <div className={styles.announcement} data-testid="reply-announcement" role="status" aria-atomic="true">
         {replyAnnouncement?.sessionId === session.id

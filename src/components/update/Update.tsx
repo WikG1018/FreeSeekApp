@@ -1,3 +1,4 @@
+import { isChinese } from '../../i18n/locales.js'
 import { useEffect, useState } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { useTranslate } from '../../i18n/index.js'
@@ -151,7 +152,7 @@ export const UpdateDialog = ({
   }, [from, target])
   const history = loaded?.from === from && loaded.target === target ? loaded.history : undefined
   const currentNotes =
-    locale === 'en-US' && __CURRENT_RELEASE_NOTES_EN__
+    !isChinese(locale) && __CURRENT_RELEASE_NOTES_EN__
       ? __CURRENT_RELEASE_NOTES_EN__
       : __CURRENT_RELEASE_NOTES__
   const info = installed ? { version: from, notes: currentNotes } : release

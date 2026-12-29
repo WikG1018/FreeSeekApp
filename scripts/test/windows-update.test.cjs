@@ -200,3 +200,23 @@ test('Windows only hands the verified installer to the system', async (t) => {
   await new Promise((resolve) => setTimeout(resolve, 140))
   assert.equal(activated.at(-1), 'quit')
 })
+
+test('FreeSeek Windows signing is explicit, scoped and fails closed on partial configuration', async (t) => {
+  const { configureWindowsSigning } = await import('../windows-signing.mjs')
+  const env = { CSC_LINK: 'unrelated', WIN_CSC_LINK: 'other', CSC_KEY_PASSWORD: 'synthetic' }
+  assert.equal(await configureWindowsSigning(process.cwd(), env), false)
+  assert.deepEqual(env, { CSC_IDENTITY_AUTO_DISCOVERY: 'false' })
+  await assert.rejects(configureWindowsSigning(process.cwd(), { FREESEEK_WINDOWS_CERT_FILE: 'relative.pfx' }))
+  await assert.rejects(configureWindowsSigning(process.cwd(), { FREESEEK_WINDOWS_CERT_PASSWORD: 'incomplete' }))
+  const { folder, updates } = await testFolder(t)
+  const file = path.join(updates, 'fixture.pfx')
+  await writeFile(file, 'not a real certificate')
+  const optedIn = { FREESEEK_WINDOWS_CERT_FILE: file, FREESEEK_WINDOWS_CERT_PASSWORD: 'fixture' }
+  await assert.rejects(configureWindowsSigning(folder, { ...optedIn }), /outside the project/)
+  assert.equal(await configureWindowsSigning(process.cwd(), optedIn), true)
+  assert.deepEqual(optedIn, {
+    CSC_IDENTITY_AUTO_DISCOVERY: 'false',
+    WIN_CSC_LINK: await require('node:fs/promises').realpath(file),
+    WIN_CSC_KEY_PASSWORD: 'fixture',
+  })
+})

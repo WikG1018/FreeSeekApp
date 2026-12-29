@@ -371,6 +371,10 @@ public class AndroidCompatibilityTest {
         try {
             awaitTrue(activity, "!!document.getElementById('root') && document.getElementById('root').childElementCount > 0 && document.getElementById('fs-startup').style.display === 'none'");
             assertEquals("true", evaluate(activity, "typeof Blob.prototype.stream==='function' && typeof Array.prototype.toReversed==='function' && typeof Object.hasOwn==='function' && typeof AbortSignal.prototype.throwIfAborted==='function'"));
+            assertEquals("Unexpected inline script in the packaged page", "false",
+                evaluate(activity, "(function(){var s=document.createElement('script');" +
+                    "s.textContent='window.__unapprovedScriptRan=true';document.head.appendChild(s);" +
+                    "s.remove();return !!window.__unapprovedScriptRan;})()"));
             evaluate(activity, "window.__nativeCheck=null; Promise.all([" +
                 "Capacitor.nativePromise('Diagnostics','snapshot',{})," +
                 "Capacitor.nativePromise('MicPermission','check',{})," +

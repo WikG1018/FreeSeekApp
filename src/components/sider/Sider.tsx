@@ -428,7 +428,7 @@ export const Sider = ({
             <SupportMark />
           </span>
           <span className={styles.settingsLabel} aria-hidden="true">
-            <span>{t('donateTitle')}</span>
+            <span>{t('siderSupportTitle')}</span>
             <span>{t('donateSmallTip')}</span>
             <span>{t('donateSupport')}</span>
           </span>

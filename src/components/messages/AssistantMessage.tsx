@@ -39,7 +39,6 @@ import { useReplyView } from './useReplyView.js'
 import {
   AgentOutputs,
   AgentRuntimePrompt,
-  AgentRunRecovery,
   hasRunRecovery,
 } from './AssistantTask.js'
 import { AgentPlanDraft, AgentExecutionPlan, hasExecutionPlan } from './AgentExecutionPlan.js'
@@ -291,6 +290,10 @@ export const AssistantMessage = memo(function AssistantMessage({
               streaming={streaming}
               hasResponse={!!responseText}
               agent={{ sessionId, current, busy, quickRecovery }}
+              recovery={current && !busy && run?.reason === 'waiting-runtime' && task?.pendingRuntime ? (
+                <AgentRuntimePrompt job={task.pendingRuntime} sessionId={sessionId} replyId={message.id} />
+              ) : undefined}
+              recoveryNotice={timeoutNotice ? notice?.text : undefined}
               revealTrace={revealTrace}
               activityPaused={!!compressing}
             >
@@ -343,17 +346,6 @@ export const AssistantMessage = memo(function AssistantMessage({
             ? <AgentPlanDraft task={task} sessionId={sessionId} replyId={message.id} /> : null
       )}
       {!refused && !current && run?.question && <p>{run.question}</p>}
-      {!refused && current && !busy && run?.reason === 'waiting-runtime' && task?.pendingRuntime && (
-        <AgentRuntimePrompt job={task.pendingRuntime} sessionId={sessionId} replyId={message.id} />
-      )}
-      {!refused && quickRecovery && task && (
-        <AgentRunRecovery
-          task={task}
-          sessionId={sessionId}
-          replyId={message.id}
-          notice={timeoutNotice && notice ? notice.text : undefined}
-        />
-      )}
       {quickRecovery && timeoutNotice ? null : notice?.presentation === 'response' ? (
         <Markdown
           className="ds-assistant-message-main-content"

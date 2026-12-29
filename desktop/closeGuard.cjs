@@ -1,6 +1,7 @@
+const { labelsFor } = require('./language.cjs')
 // Only an explicit close of this window can ask the renderer to flush a snapshot.
 // A late result must not close a window the user chose to keep open.
-const protectWindowClose = (window, ipc, dialog, chinese, diagnostics) => {
+const protectWindowClose = (window, ipc, dialog, language, diagnostics) => {
   const renderer = window.webContents
   let ready = false
   let closing = false
@@ -18,22 +19,16 @@ const protectWindowClose = (window, ipc, dialog, chinese, diagnostics) => {
     serial++
     if (saved !== true) {
       diagnostics.record('desktop.close-save-unconfirmed', {}, 'warn')
-      const zh = chinese()
+      const text = labelsFor(language())
       const draftRisk = saved === 'draft-attachments' || saved === 'draft-unsaved'
       const choice = await dialog.showMessageBox(window, {
         type: 'warning',
         title: 'FreeSeek',
-        message: zh ? '最近的聊天可能还没保存好' : 'Your latest messages may not be saved',
-        detail: zh ? '现在退出可能会丢失刚收到的内容。可以先返回应用，稍后再试。' :
-          'Closing now could lose part of the reply. Return to FreeSeek and try again in a moment.',
-        ...(draftRisk && {
-          message: saved === 'draft-attachments'
-            ? (zh ? '草稿里还有未发送的附件' : 'Your drafts include unsent attachments')
-            : (zh ? '有草稿文字还没保存' : 'Some draft text could not be saved'),
-          detail: zh ? '现在退出会丢失未保存的草稿内容。可以先返回应用，发送或另存这些内容。'
-            : 'Unsaved draft content will be lost on exit. Return to FreeSeek to send or save it first.',
-        }),
-        buttons: zh ? ['返回应用', '仍然退出'] : ['Return to FreeSeek', 'Exit anyway'],
+        message: draftRisk
+          ? (saved === 'draft-attachments' ? text.attachments : text.drafts)
+          : text.closeWarning,
+        detail: draftRisk ? text.draftDetail : text.closeDetail,
+        buttons: [text.returnToApp, text.exitAnyway],
         defaultId: 0,
         cancelId: 0,
       }).catch(() => ({ response: 0 }))

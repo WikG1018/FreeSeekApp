@@ -15,12 +15,11 @@
   justify-content: center;
 }
 .agentDockRow {
-  --project-slot: clamp(64px, 19%, 104px);
-  display: grid;
-  grid-template-columns: var(--project-slot) minmax(0, 1fr) var(--project-slot);
+  display: flex;
   align-items: center;
+  justify-content: center;
   min-width: 0;
-  column-gap: 4px;
+  column-gap: 7px;
 }
 .toolApproval {
   display: grid;
@@ -49,18 +48,16 @@
   flex-wrap: wrap;
   gap: 6px;
 }
-.agentDockRow .progressRow {
-  grid-column: 2;
-  min-width: 0;
-}
 .agentDockRow > :first-child:not(.progressRow) {
-  grid-column: 1;
-  justify-self: start;
-  max-width: 100%;
+  flex-shrink: 0;
+  max-width: min(32%, 104px);
 }
 .agentDockRow > :first-child:only-child:not(.progressRow) {
-  grid-column: 1 / -1;
+  margin-inline-end: auto;
   max-width: min(146px, 44%);
+}
+:global([data-legacy-spacing]) .agentDockRow > * + * {
+  margin-inline-start: 7px;
 }
 .toolbar {
   display: flex;
@@ -116,7 +113,7 @@
   width: 14px;
   height: 14px;
   flex: none;
-  margin-right: 5px;
+  margin-inline-end: 5px;
 }
 .toolFace > span {
   min-width: 0;
@@ -141,13 +138,13 @@
 }
 .effortChevron {
   display: inline-flex;
-  margin-left: 3px;
+  margin-inline-start: 3px;
   flex: none;
 }
 .effortChevron svg {
   width: 12px;
   height: 12px;
-  margin-right: 0;
+  margin-inline-end: 0;
   transition: transform var(--fs-duration-quick) var(--fs-ease-out);
 }
 .tool[aria-expanded='true'] .effortChevron svg {
@@ -172,10 +169,10 @@
   padding-inline: 4px;
 }
 .toolbar[data-dense] .toolFace svg {
-  margin-right: 3px;
+  margin-inline-end: 3px;
 }
 .toolbar[data-dense] .effortChevron svg {
-  margin-right: 0;
+  margin-inline-end: 0;
 }
 .toolbar[data-compact='icon-search'] .searchLabel {
   display: none;
@@ -195,7 +192,7 @@
   font-size: 12px;
 }
 .toolbar[data-compact='icon-search'] [data-toolbar-control='mode'] .effortChevron {
-  margin-left: 1px;
+  margin-inline-start: 1px;
 }
 .toolbar[data-compact='icon-search'] [data-toolbar-control='mode'] .effortChevron svg {
   width: 10px;
@@ -208,11 +205,11 @@
 }
 .toolbar[data-compact='icon-search'] [data-toolbar-control='effort'] .toolFace > svg {
   width: 12px;
-  margin-right: 2px;
+  margin-inline-end: 2px;
 }
 .toolbar[data-compact='icon-search'] .modelTrigger svg {
   width: 10px;
-  margin-left: 2px;
+  margin-inline-start: 2px;
 }
 .toolbar[data-compact='stack'] {
   flex-wrap: wrap;
@@ -281,7 +278,7 @@
   border-radius: 12px;
   color: var(--fs-accent-text);
   font-weight: 600;
-  text-align: left;
+  text-align: start;
 }
 .modelSurface {
   position: absolute;
@@ -312,7 +309,7 @@
   flex: none;
   width: 13px;
   height: 13px;
-  margin-left: 3px;
+  margin-inline-start: 3px;
   transition: transform var(--fs-duration-quick) var(--fs-ease-out);
 }
 .modelTrigger[aria-expanded='true'] svg {
@@ -537,8 +534,8 @@ button:disabled .modelReason {
 /* When the draft now fits, turn the lower toolbar into inline controls as it folds. */
 .surfaceSlot[data-expanded][data-editor-inline] .textareaWrapper {
   --action: var(--compact-action-width, 44px);
-  margin: var(--inline-gap, 0px) calc(2 * var(--action) + 3px)
-    var(--inline-gap, 0px) calc(var(--action) + 3px);
+  margin-block: var(--inline-gap, 0px);
+  margin-inline: calc(var(--action) + 3px) calc(2 * var(--action) + 3px);
   transition: margin var(--editor-fold);
 }
 .surfaceSlot[data-editor-inline='single'] {
@@ -557,7 +554,7 @@ button:disabled .modelReason {
 .editorScrollbar {
   position: absolute;
   top: 0;
-  right: 5px;
+  inset-inline-end: 5px;
   bottom: 0;
   width: 3px;
   border-radius: 3px;
@@ -788,7 +785,7 @@ button:disabled .modelReason {
     padding-right: 6px;
   }
   .toolFace svg {
-    margin-right: 3px;
+    margin-inline-end: 3px;
   }
   .toolbar[data-compact='both'] .toolFace {
     padding-inline: 3px;

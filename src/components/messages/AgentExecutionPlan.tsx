@@ -210,7 +210,7 @@ export const AgentPlanDraft = ({
       data-testid={review ? 'agent-plan-review' : 'agent-plan-archive'}
     >
       {review && <strong className={styles.planPromptHeading}>{t('agentPlanDecision')}</strong>}
-      <details className={styles.planDraft}>
+      <details className={styles.planDraft} open={review}>
         <summary>{t(task.plan.length === 1 ? 'agentSingleStepDraft' : 'agentPlanDraftSummary', { count: task.plan.length, revision })}</summary>
         <ol>
           {task.plan.map((step, i) => (

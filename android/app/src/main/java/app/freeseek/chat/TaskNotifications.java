@@ -111,14 +111,26 @@ final class TaskNotifications {
         return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
     }
 
+    /** Updating a localized channel name must preserve user choices, especially mute and importance. */
+    static void ensureChannel(NotificationManager manager, String channel, String label, int importance, boolean noBadge) {
+        if (Build.VERSION.SDK_INT < 26 || manager == null) return;
+        NotificationChannel config = manager.getNotificationChannel(channel);
+        if (config == null) {
+            config = new NotificationChannel(channel, label, importance);
+            config.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+            if (noBadge) config.setShowBadge(false);
+        } else if (!label.contentEquals(config.getName())) {
+            config.setName(label);
+        } else {
+            return;
+        }
+        manager.createNotificationChannel(config);
+    }
+
     static Notification.Builder builder(Context context, String channel, String label, int importance) {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
-            if (manager != null && manager.getNotificationChannel(channel) == null) {
-                NotificationChannel config = new NotificationChannel(channel, label, importance);
-                config.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
-                manager.createNotificationChannel(config);
-            }
+            ensureChannel(manager, channel, label, importance, false);
             return new Notification.Builder(context, channel);
         }
         return new Notification.Builder(context);
@@ -134,14 +146,15 @@ final class TaskNotifications {
         }
         try {
             boolean done = "completed".equals(outcome);
-            String title = chinese
-                ? (done ? (agent ? "Agent 任务已完成" : "回复已完成") : (agent ? "Agent 任务需要查看" : "回复需要查看"))
-                : (done ? (agent ? "Agent task complete" : "Reply ready") : (agent ? "Agent task needs attention" : "Reply needs attention"));
-            Notification notice = builder(context, RESULTS, chinese ? "回复与任务结果" : "Replies and task results",
+            var ui = AppLanguage.forWork(context, chinese);
+            String title = ui.getString(done
+                ? (agent ? R.string.fs_task_ready : R.string.fs_reply_ready)
+                : (agent ? R.string.fs_task_attention : R.string.fs_reply_attention));
+            Notification notice = builder(context, RESULTS, ui.getString(R.string.fs_result_channel),
                 NotificationManager.IMPORTANCE_DEFAULT)
                 .setSmallIcon(AppIcons.notification(context))
                 .setContentTitle(title)
-                .setContentText(chinese ? "点这里回到原对话" : "Tap to return to the conversation")
+                .setContentText(ui.getString(R.string.fs_result_open))
                 .setContentIntent(open(context, session, "result"))
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setAutoCancel(true)

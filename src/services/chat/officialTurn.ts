@@ -1,3 +1,4 @@
+import { pdfParts } from './pdfParts.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import { apiSingleUserTurnCounts } from '../api/knownErrors.js'
 import { documentTextFallback, isPdfAttachment, type ProviderMessage, type ProviderPart } from '../api/providerContent.js'
@@ -12,7 +13,7 @@ import {
 } from '../api/types.js'
 import { logEvent } from '../diagnostics/log.js'
 import { localPdfRef } from '../attachments.js'
-import { OFFICIAL_CONTEXT_WINDOW, type ProviderProfile } from '../providers.js'
+import { isOfficialPresetEndpoint, OFFICIAL_CONTEXT_WINDOW, type ProviderProfile } from '../providers.js'
 import { createId } from '../../utils/id.js'
 import { estimatedTokens } from './contextCompression.js'
 import type { FileAttachment } from './types.js'
@@ -83,37 +84,6 @@ const packets = <T extends UserContentPart | ProviderPart>(parts: T[], budget: n
     groups.push(group)
   }
   return groups
-}
-
-const pdfParts = async (
-  file: FileAttachment,
-  blob: Blob,
-  signal: AbortSignal,
-  images: boolean,
-  imageLimit: number
-) => {
-  const { readPDFForChat, DocumentPreviewError } = await import('../tasks/documentPreview.js')
-  let pages
-  try {
-    pages = await readPDFForChat(blob, signal, images, 8 * 1024 * 1024, imageLimit)
-  } catch (error) {
-    signal.throwIfAborted()
-    throw new ApiError('protocol', {
-      key:
-        error instanceof DocumentPreviewError && error.reason === 'limit'
-          ? 'replyTurnFileLarge'
-          : 'replyTurnFileUnreadable',
-    })
-  }
-  if (!pages) {
-    throw new ApiError('protocol', {
-      key: images ? 'replyTurnFileUnreadable' : 'providerProNoImages',
-    })
-  }
-  return [
-    { type: 'text' as const, text: '[Document: ' + file.name.replace(/[\r\n]/g, ' ') + ']' },
-    ...pages,
-  ]
 }
 
 const inlineImageBytes = (parts: UserContentPart[]) =>
@@ -246,8 +216,7 @@ export async function* streamPresetDeepSeekTurn({
   send: (messages: ProviderMessage[], system: string, id: string) => AsyncIterable<MessageStreamEvent>;
 }): AsyncGenerator<MessageStreamEvent> {
   const index = submissionIndex(messages, continuePreviousQuestion)
-  const endpoint = profile.preset?.id === 'deepseek' && new URL(profile.url)
-  if (tools || model !== 'deepseek-flash' || !endpoint || endpoint.origin !== 'https://api.deepseek.com' || index < 0) {
+  if (tools || model !== 'deepseek-flash' || !isOfficialPresetEndpoint(profile) || index < 0) {
     yield* send(messages, system, requestId)
     return
   }

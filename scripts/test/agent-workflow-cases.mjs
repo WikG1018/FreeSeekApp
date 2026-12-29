@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { dirname } from 'node:path'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { runMobileAgentCases } from './mobile-agent-cases.mjs'
@@ -61,6 +62,283 @@ const configure = async (page, id, agentRunMode) => {
 }
 
 export const runAgentWorkflowCases = async (run) => {
+  await run(
+    'Agent timeline keeps tools in order before the answer, folds and respects a reader inspecting evidence',
+    async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      const id = 'report-steps'
+      await configure(page, id, 'task')
+      await page.evaluate(async (id) => {
+        const a = window.__audit,
+          f = a.fixtures
+        a.settings.setShowModelSwitcher(true)
+        a.settings.setShowReasoningPicker(true)
+        const run = {
+          id: 'report-run',
+          mode: 'task',
+          revision: 0,
+          criteria: [],
+          met: [],
+          budgetMinutes: 15,
+          budgetRequests: 40,
+          totalRequests: 4,
+          segmentRequests: 4,
+          startedAt: Date.now() - 32000,
+          elapsedMs: 32000,
+          status: 'running',
+        }
+        const plan = ['收集财报', '核对营收', '制作图表', '检查表格'].map((label, i) => ({
+          label,
+          status: i < 2 ? 'done' : i === 2 ? 'working' : 'todo',
+        }))
+        const steps = [
+          { id: 'lookup', kind: 'search', elapsedMs: 3000 },
+          ...['A', 'B', 'C'].map((k, i) => ({
+            id: 'read' + k,
+            kind: 'web',
+            parallelGroup: 'reports',
+            file: '云厂商 ' + k + ' · 第三季度财报',
+            elapsedMs: 6000 - i * 500,
+          })),
+          {
+            id: 'write',
+            kind: 'project',
+            projectAction: 'edit',
+            file: 'chart.py',
+            elapsedMs: 8000,
+          },
+          {
+            id: 'plot',
+            kind: 'script',
+            language: 'python',
+            runtimeStage: 'executing',
+            file: 'chart.py',
+            output: '已载入三家公司的营收数据。',
+          },
+        ].map((s) => ({
+          ...s,
+          blockIndex: s.id === 'lookup' ? 1 : 3,
+          status: s.id === 'plot' ? 'working' : 'done',
+        }))
+        const task = { run, plan, steps, artifacts: [] }
+        const msg = f.assistant('timeline-r', '', {
+          status: 'streaming',
+          blocks: [
+            { type: 'thinking', thinking: '先核对财报日期。', elapsedSeconds: 4 },
+            {
+              type: 'server_tool_use',
+              id: 'search-report',
+              name: 'deepseek_web_search',
+              kind: 'search',
+              input: { action: 'search', queries: ['云厂商第三季度财报'] },
+            },
+            {
+              type: 'web_search_tool_result',
+              tool_use_id: 'search-report',
+              kind: 'search',
+              content: [
+                {
+                  type: 'web_search_result',
+                  url: 'https://reports.example.org/2026',
+                  title: '季度财报原文',
+                },
+              ],
+            },
+          ],
+          task,
+        })
+        const user = f.user('ask', '帮我查一下三家云厂商第三季度的营收增速，做成带柱状图的 Excel。')
+        const sheet = a.taskArtifacts.makeTaskFile('xlsx', {
+          file_name: '营收增速对比',
+          sheets: [
+            {
+              name: '季度对比',
+              rows: [
+                ['云厂商', '同比增速'],
+                ['云厂商 A', '21%'],
+                ['云厂商 B', '18%'],
+                ['云厂商 C', '12%'],
+              ],
+            },
+          ],
+        })
+        const result = {
+          id: 'comparison',
+          name: sheet.name,
+          size: sheet.blob.size,
+          mimeType: sheet.blob.type,
+          isImage: false,
+          serverId: null,
+        }
+        await a.seed(
+          [f.session({ id, title: '云厂商营收对比', mode: 'agent', messages: [user, msg] })],
+          [{ id: result.id, blob: sheet.blob }]
+        )
+        const store = a.store.useChatStore
+        window.__updateTimeline = (state) => {
+          const session = store.getState().sessionCache[id]
+          const complete = state === 'done' || state === 'longDone',
+            failed = state === 'failed'
+          const more = state.startsWith('long')
+            ? Array.from({ length: 7 }, (_, i) => ({
+                id: 'before-' + i,
+                kind: 'files',
+                blockIndex: 0,
+                status: 'done',
+              }))
+            : []
+          const updated = {
+            ...msg,
+            blocks: complete
+              ? [...msg.blocks, { type: 'text', text: '表格做好了。已按同比增速从高到低排列。' }]
+              : msg.blocks,
+            status: complete || failed ? 'done' : 'streaming',
+            task: {
+              ...task,
+              artifacts: complete ? [result] : [],
+              steps: [
+                ...more,
+                ...steps.slice(0, -1),
+                {
+                  ...steps.at(-1),
+                  ...(complete
+                    ? { status: 'done', elapsedMs: 14000 }
+                    : failed
+                      ? { status: 'failed', exitCode: 1, output: 'TypeError: synthetic failure' }
+                      : {}),
+                },
+              ],
+              plan: complete ? plan.map((p) => ({ ...p, status: 'done' })) : plan,
+              run: {
+                ...run,
+                ...(complete
+                  ? { status: 'completed', elapsedMs: 44000 }
+                  : failed
+                    ? { status: 'partial', reason: 'execution-failed' }
+                    : {}),
+              },
+            },
+          }
+          store.setState({
+            streaming: complete || failed ? {} : { [id]: new AbortController() },
+            sessionCache: {
+              ...store.getState().sessionCache,
+              [id]: { ...session, messages: [user, updated] },
+            },
+          })
+        }
+        window.__updateTimeline('run')
+      }, id)
+      const update = (state) => page.evaluate((state) => window.__updateTimeline(state), state)
+      const reply = page.locator('[data-message-id="timeline-r"]')
+      const trace = reply.getByTestId('agent-trace')
+      const toggle = reply.getByTestId('agent-trace-toggle')
+      const live = reply.getByTestId('agent-live-step')
+      await live.getByText('chart.py').waitFor()
+      await trace.getByText('云厂商第三季度财报').waitFor()
+      assert.equal(await trace.locator(':scope > li').count(), 4)
+      assert.equal(await reply.locator('[data-live]').count(), 1)
+      await reply.getByRole('button', { name: '暂停', exact: true }).waitFor()
+      await live.getByText('已载入三家公司的营收数据。', { exact: true }).waitFor()
+      await capture(page, 'steps-running')
+      await trace.getByRole('button', { name: /云厂商第三季度财报/ }).click()
+      await trace.getByRole('link', { name: '季度财报原文' }).waitFor()
+      await trace.getByRole('button', { name: /阅读 3 个网页/ }).click()
+      await trace.getByText('云厂商 C · 第三季度财报', { exact: true }).waitFor()
+      await capture(page, 'steps-inspecting')
+      await update('done')
+      await reply.getByText(/表格做好了/).waitFor()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+      assert.match(await reply.innerText(), /云厂商 A[\s\S]*表格做好了/)
+      await toggle.click()
+      await trace.waitFor({ state: 'detached' })
+      await update('run')
+      await live.waitFor()
+      const autoFold = await toggle.evaluate(async (button) => {
+        const panel = document.getElementById(button.getAttribute('aria-controls'))
+        window.__updateTimeline('done')
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        return panel.textContent
+      })
+      assert.doesNotMatch(autoFold, /查看较早的/)
+      await trace.waitFor({ state: 'detached' })
+      const file = reply.getByTestId('task-output').filter({ hasText: '营收增速对比.xlsx' })
+      await file.waitFor()
+      assert.match(await reply.innerText(), /已完成 6 项操作[\s\S]*表格做好了[\s\S]*营收增速对比/)
+      await capture(page, 'steps-done')
+      await toggle.click()
+      await trace.waitFor()
+      const folding = await toggle.evaluate(async (button) => {
+        const panel = document.getElementById(button.getAttribute('aria-controls'))
+        await Promise.all(panel.getAnimations().map((animation) => animation.finished))
+        const before = panel.textContent
+        button.click()
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        return { before, after: panel.textContent, closing: panel.hasAttribute('inert') }
+      })
+      assert.ok(folding.closing)
+      assert.equal(folding.after, folding.before)
+      await trace.waitFor({ state: 'detached' })
+      await file.click()
+      const preview = page.getByRole('dialog', { name: '预览 营收增速对比.xlsx', exact: true })
+      await preview.getByText('21%', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await preview.waitFor({ state: 'hidden' })
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      await update('long')
+      await live.waitFor()
+      const earlier = reply.getByRole('button', { name: /查看较早的/ })
+      await earlier.waitFor()
+      assert.equal(await trace.locator(':scope > li').count(), 4)
+      await earlier.click()
+      assert.equal(await trace.locator(':scope > li').count(), 12)
+      assert.equal(await trace.evaluate((el) => getComputedStyle(el).overflowY), 'visible')
+      await reply.getByRole('button', { name: '收起较早的记录' }).click()
+      await capture(page, 'steps-long')
+      await trace.getByRole('button', { name: /阅读 3 个网页/ }).click()
+      await update('longDone')
+      await reply.getByText(/表格做好了/).waitFor()
+      await trace.getByText('云厂商 B · 第三季度财报', { exact: true }).waitFor()
+      assert.equal(await trace.locator(':scope > li').count(), 5)
+      await earlier.click()
+      assert.equal(await trace.getByTestId('agent-inline-tools').count(), 11)
+      await toggle.click()
+      await trace.waitFor({ state: 'detached' })
+      await update('run')
+      await live.waitFor()
+      await update('failed')
+      const error = reply.getByTestId('agent-action-error')
+      await error.waitFor()
+      assert.doesNotMatch(await reply.innerText(), /TypeError/)
+      assert.equal(await reply.getByText(/有一步未成功/).count(), 0)
+      assert.equal(await reply.getByRole('button', { name: '继续任务' }).count(), 1)
+      await capture(page, 'steps-failed')
+      await error.getByRole('button').click()
+      await error
+        .locator('pre')
+        .filter({ hasText: /synthetic failure/ })
+        .waitFor()
+      await page.setViewportSize({ width: 320, height: 680 })
+      await page.evaluate(() => {
+        window.__audit.settings.setFontScale(1.25)
+        window.__audit.settings.setThemePreference('dark')
+      })
+      await page.waitForFunction(
+        () =>
+          document.documentElement.clientWidth === 320 &&
+          document.body.hasAttribute('data-ds-dark-theme')
+      )
+      const resume = reply.getByRole('button', { name: '继续任务' })
+      await resume.evaluate((btn) => btn.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      await resume.click({ trial: true })
+      const caption = page.getByTestId('agent-progress-dock').locator('span[title]')
+      await caption.waitFor()
+      assert.equal(await caption.innerText(), '计划未完成 · 2/4')
+      assert.ok(await caption.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+      await capture(page, 'steps-dark')
+      assert.ok(await reply.evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    }
+  )
   await runAgentAcceptanceCases(run, configure)
   await runMobileAgentCases(run, configure)
   await runDeliveryCases(run, configure)
@@ -185,10 +463,11 @@ export const runAgentWorkflowCases = async (run) => {
     await live.getByRole('button').click()
     await page.evaluate(() => window.__updatePageStep('failed'))
     const error = page.getByTestId('agent-action-error')
-    await error.getByText(/missing pedal/).waitFor()
+    await error.getByText(/网页未能正常打开/).waitFor()
+    assert.doesNotMatch(await error.innerText(), /missing pedal/)
     assert.equal(await plan.innerText(),caption)
     await error.getByRole('button').click()
-    await error.getByText('查看运行输出').click()
+    assert.equal(await error.locator('details').count(), 0)
     assert.match(await error.locator('pre').innerText(),/missing pedal/)
     await capture(page, 'plan-only-failure')
     await page.setViewportSize({width:320,height:680})
@@ -265,6 +544,7 @@ export const runAgentWorkflowCases = async (run) => {
     assert.equal(result.steps[2].projectAction, 'export')
     assert.equal(result.steps[2].htmlCheck, 'opened')
     assert.equal(result.state, 'completed')
+    await page.getByTestId('agent-trace').waitFor({state:'detached'})
     assert.equal(await page.getByTestId('agent-inline-tools').count(), 0)
     await capture(page, 'html-delivery')
     await page.getByTestId('task-output').click()
@@ -529,7 +809,6 @@ export const runAgentWorkflowCases = async (run) => {
     assert.equal(state.reason, 'execution-failed')
     assert.equal(state.steps[1].detail, 'runtime-invalid-request')
     assert.equal(state.steps[2].status, 'done')
-    await page.getByTestId('agent-trace-toggle').click()
     await page.getByText('开发环境未接受本次任务请求。', { exact: true }).waitFor()
   }, context => context.addInitScript(() => {
     window.CapacitorCustomPlatform = { name: 'android' }
@@ -1179,7 +1458,7 @@ export const runAgentWorkflowCases = async (run) => {
       const activity = page.getByTestId('agent-live-step')
       assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
       await activity.getByText('正在连接模型', { exact: true }).click()
-      await activity.getByTestId('agent-run-budget').getByText(/已运行 \d+ 秒.*0\/12 次请求/).waitFor()
+      assert.match(await page.getByTestId('agent-run-budget').getAttribute('aria-label'), /已运行 \d+ 秒.*0\/12 次请求/)
       await activity.evaluate(node => { window.__agentActionRow = node })
       await page.evaluate(() => window.applyLiveAgentFixture(false))
       await activity.getByText('assembly.mjs', { exact: true }).waitFor()
@@ -1196,7 +1475,7 @@ export const runAgentWorkflowCases = async (run) => {
       assert.equal(await page.getByText('正在生成回答', { exact: true }).count(), 0)
       assert.equal(await page.getByText(/未收到新进度/).count(), 0)
       await page.getByTestId('agent-trace-toggle').click()
-      await page.getByTestId('agent-inline-tools').locator('[data-status="done"]').waitFor()
+      await page.locator('[data-testid="agent-inline-tools"][data-status="done"]').waitFor()
     }
   )
   await run(
@@ -1294,18 +1573,15 @@ export const runAgentWorkflowCases = async (run) => {
       )
       await activity.getByText('正在准备工具调用', { exact: true }).waitFor()
       assert.equal(await activity.getByText(/未收到新进度/).count(), 0)
-      assert.equal(await page.getByTestId('agent-thinking').count(), 0)
-      await page.getByTestId('agent-trace-toggle').click()
-      await page.getByTestId('agent-thinking').getByText('思考 · 2 秒', { exact: true }).waitFor()
+      assert.equal(await page.getByTestId('agent-thinking').count(), 1)
+      await page.getByTestId('agent-thinking').getByText('2 秒', { exact: true }).waitFor()
+      assert.equal(await page.getByTestId('agent-thinking').getAttribute('data-live'), null)
       assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
       await page
         .getByTestId('agent-live-step')
         .getByText('正在准备工具调用', { exact: true })
         .waitFor()
-      await page
-        .getByTestId('agent-run-budget')
-        .getByText(/1\/40 次请求/)
-        .waitFor()
+      assert.match(await page.getByTestId('agent-run-budget').getAttribute('aria-label'), /1\/40 次请求/)
       await page.keyboard.press('Escape')
       for (let index = 0; index < 17; index++) {
         await page.clock.fastForward(48_000)
@@ -1320,6 +1596,8 @@ export const runAgentWorkflowCases = async (run) => {
       await activity.getByText('正在准备工具调用', { exact: true }).waitFor()
       await page.evaluate(() => window.finishTaskRound())
       await page.getByText('工具执行后继续完成。', { exact: true }).waitFor()
+      await page.getByTestId('agent-trace').waitFor({state:'detached'})
+      await page.getByTestId('agent-trace-toggle').click()
       assert.equal(await page.getByTestId('agent-thinking').count(), 1)
     }
   )
@@ -1413,7 +1691,7 @@ export const runAgentWorkflowCases = async (run) => {
     assert.equal(await page.evaluate(() => window.slowRequests), 3)
   })
 
-  await run('Agent turn activity groups file reads below the answer and keeps tool details inspectable', async (page) => {
+  await run('Agent turn activity shows each file in order before the answer with one-tap details', async (page) => {
     await page.setViewportSize({ width: 360, height: 800 })
     await page.evaluate(async () => {
       const a = window.__audit, f = a.fixtures
@@ -1436,20 +1714,19 @@ export const runAgentWorkflowCases = async (run) => {
     })
     const reply = page.locator('[data-message-id="agent-activity-reply"]')
     const toggle = reply.getByTestId('agent-trace-toggle')
-    await toggle.getByText('本轮轨迹', { exact: true }).waitFor()
-    await toggle.getByText('读取 3 次', { exact: true }).waitFor()
-    assert.match(await reply.innerText(), /已核对骑行动画[\s\S]*本轮轨迹/)
+    await toggle.getByText('已完成 3 项操作', { exact: true }).waitFor()
+    assert.match(await reply.innerText(), /已完成 3 项操作[\s\S]*已核对骑行动画/)
     assert.equal(await reply.getByTestId('agent-thinking').count(), 0)
     await toggle.click()
-    const trace = reply.getByTestId('agent-trace')
-    await trace.getByText('思考 · 4 秒', { exact: true }).waitFor()
-    await trace.getByText('工具累计 0.4 秒', { exact: true }).waitFor()
-    const group = trace.getByRole('button', { name: '读取 3 次', exact: true })
-    assert.equal(await group.getAttribute('aria-expanded'), 'false')
-    await capture(page, 'turn-activity-grouped')
-    await group.click()
-    await trace.getByText('骑行.html', { exact: true }).waitFor()
-    assert.equal(await trace.locator('[data-status="done"]').count(), 3)
+    const trace=reply.getByTestId('agent-trace')
+    await trace.getByText('4 秒',{exact:true}).waitFor()
+    const read=trace.getByRole('button',{name:/骑行\.html/})
+    assert.equal(await read.getAttribute('aria-expanded'),'false')
+    assert.equal(await trace.getByTestId('agent-inline-tools').count(),3)
+    await capture(page,'turn-activity-grouped')
+    await read.click()
+    await trace.locator('[data-agent-step="read-1"]').waitFor()
+    assert.equal(await trace.getByTestId('agent-inline-tools').filter({hasText:'0.1 秒'}).count(),3)
     await capture(page, 'turn-activity-expanded')
     assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
     await page.setViewportSize({ width: 320, height: 700 })
@@ -1458,8 +1735,8 @@ export const runAgentWorkflowCases = async (run) => {
       window.__audit.settings.setThemePreference('dark')
       window.__audit.settings.setLocale('en-US')
     })
-    await toggle.getByText('Turn activity', { exact: true }).waitFor()
-    await trace.getByRole('button', { name: 'Read 3', exact: true }).waitFor()
+    await toggle.getByText('Completed 3 actions', { exact: true }).waitFor()
+    await trace.getByRole('button', { name: /Read.*骑行\.html/ }).waitFor()
     assert.ok(await trace.evaluate(element => element.scrollWidth <= element.clientWidth + 1))
   })
 
@@ -1632,7 +1909,12 @@ export const runAgentWorkflowCases = async (run) => {
       const patchDownload = page.waitForEvent('download')
       await page.getByRole('button', { name: '导出补丁', exact: true }).click()
       const patchFile = await (await patchDownload).path()
-      const stats = execFileSync('git', ['apply', '--numstat', patchFile], { encoding: 'utf8' })
+      // A nested checkout makes Git skip paths outside its prefix. Inspect the downloaded
+      // patch independently of the repository that contains the test runner.
+      const stats = execFileSync('git', ['apply', '--numstat', patchFile], {
+        cwd: dirname(patchFile),
+        encoding: 'utf8',
+      })
       assert.match(stats, /0\t0\tempty\.txt/)
       assert.match(stats, /1\t0\tlib\/size\.mjs/)
       await page.getByRole('button', { name: '撤销这次改动', exact: true }).click()
@@ -2391,7 +2673,11 @@ export const runAgentWorkflowCases = async (run) => {
     const thoughts = page.getByTestId('agent-thinking')
     const active = thoughts.filter({ hasText: '正在思考' })
     await active.waitFor()
+    assert.equal(await thoughts.count(), 2)
+    await page.getByTestId('agent-trace-toggle').click()
+    await page.getByTestId('agent-trace').waitFor({state:'detached'})
     assert.equal(await thoughts.count(), 1)
+    await active.waitFor()
     await page.getByTestId('agent-trace-toggle').click()
     assert.equal(await thoughts.count(), 2)
     assert.equal(await page.getByTestId('reply-activity').count(), 0)
@@ -2512,8 +2798,12 @@ export const runAgentWorkflowCases = async (run) => {
       assert.deepEqual(result.artifacts, [])
       assert.equal(result.toolMask, 0)
       assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
-      await page.getByTestId('agent-trace-toggle').click()
-      await page.getByTestId('agent-run-details').waitFor()
+      const recovery=page.getByTestId('agent-run-recovery')
+      await recovery.waitFor()
+      await recovery.getByRole('button',{name:'结束任务',exact:true}).click()
+      await page.getByTestId('agent-run-details').getByText('结束这项任务？').waitFor()
+      await page.getByTestId('agent-run-details').getByRole('button',{name:'取消'}).click()
+      await recovery.waitFor()
     }
   )
 
@@ -2838,7 +3128,7 @@ export const runAgentWorkflowCases = async (run) => {
         return (await a.db.loadSession('workflow-plan')).messages.at(-1)
       })
       assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
-      await review.locator('summary').click()
+      assert.equal(await review.locator('details').evaluate(e=>e.open),true)
       await review.getByText('按 GLB 格式生成整体外观', { exact: true }).waitFor()
       await review.locator('summary').click()
       await review.getByRole('button', { name: '提修改意见', exact: true }).click()
@@ -2886,7 +3176,7 @@ export const runAgentWorkflowCases = async (run) => {
         await writeFile('tmp/agent-polish/review-native.zip', Uint8Array.from(snapshot.bytes))
       }
       assert.equal(await page.getByTestId('agent-progress-dock').count(), 0)
-      await review.locator('summary').click()
+      assert.equal(await review.locator('details').evaluate(e=>e.open),true)
       await review.getByText('设计可独立拆卸的外壳并导出 GLB', { exact: true }).waitFor()
       await review.getByRole('button', { name: '按计划执行', exact: true }).click()
       await page.waitForFunction(() => window.__planRequests.length === 5)

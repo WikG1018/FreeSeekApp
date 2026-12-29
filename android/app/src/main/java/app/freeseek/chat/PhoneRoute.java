@@ -1,5 +1,6 @@
 package app.freeseek.chat;
 
+import android.content.res.Resources;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import com.getcapacitor.JSObject;
@@ -67,12 +68,12 @@ final class PhoneRoute {
         return true;
     }
 
-    String preview(boolean zh) {
+    String preview(Resources words) {
         var text = new StringBuilder();
         for (Stop stop : stops) {
             if (multi()) text.append(1 + stops.indexOf(stop)).append(". ");
-            text.append(zh ? "打开「" + stop.flow.app + "」" : "Open “" + stop.flow.app + "”")
-                .append("\n").append(stop.flow.preview(zh)).append("\n\n");
+            text.append(words.getString(R.string.fs_open_named, stop.flow.app))
+                .append("\n").append(stop.flow.preview(words)).append("\n\n");
         }
         return text.toString();
     }

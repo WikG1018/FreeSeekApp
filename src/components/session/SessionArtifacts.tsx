@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslate, type TranslationMessage } from '../../i18n/index.js'
 import { formatSize } from '../../services/attachments.js'
@@ -355,11 +356,11 @@ export const ArtifactPreview = ({
           <button type="button" className={styles.evidenceLink} ref={evidencePanel.anchorRef} {...evidencePanel.trigger}>{t('agentCheckEvidence')}</button>
           {evidencePanel.render(<div className={styles.evidenceBody}>
             <strong>{t(receipt.basis === 'gross' ? 'agentGrossDifference' : 'agentNetDifference')}</strong>
-            <b>{new Intl.NumberFormat(undefined, { style: 'currency', currency: receipt.currency, signDisplay: 'exceptZero' }).format(receipt.differenceCents / 100)}</b>
+            <b>{new Intl.NumberFormat(displayLocale(), { style: 'currency', currency: receipt.currency, signDisplay: 'exceptZero' }).format(receipt.differenceCents / 100)}</b>
             {receipt.sources.map(s => <button type="button" data-panel-item="" key={s.fileId}
               className={optionStyles.option} onClick={() => showOriginal(s)}>
               <span className={optionStyles.copy}><span>{s.name}</span><small>{s.sheet} · {s.cell}</small></span>
-              <span>{(s.cents / 100).toLocaleString()} ›</span>
+              <span>{(s.cents / 100).toLocaleString(displayLocale())} ›</span>
             </button>)}
             <small>{t(receipt.sources.every(s => s.controlVerified) ? 'agentOfficeTotalRows' : 'agentOfficeRows', { a: receipt.sources[0].rows, b: receipt.sources[1].rows, issues: receipt.unresolved })}</small>
           </div>)}

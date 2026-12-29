@@ -21,7 +21,7 @@
   line-height: 1.35;
 }
 
-.controls:lang(en) {
+.controls:not(:lang(zh)) {
   width: calc(56px + 5.25em);
   max-width: 52%;
 }
@@ -82,7 +82,7 @@
 }
 
 .play svg {
-  margin-right: 4px;
+  margin-inline-end: 4px;
 }
 
 /* 喇叭图形占满了原画板，播放、暂停和停止的线条都留有内边距。 */
@@ -102,29 +102,29 @@
 }
 
 .play::before {
-  right: 0;
-  left: 1px;
-  border-radius: var(--face-radius) 0 0 var(--face-radius);
+  inset-inline: 1px 0;
+  border-start-start-radius: var(--face-radius);
+  border-end-start-radius: var(--face-radius);
 }
 
 .play:only-child::before {
-  right: 1px;
+  inset-inline-end: 1px;
   border-radius: var(--face-radius);
 }
 
 .stop::before {
-  right: 1px;
-  left: 0;
-  border-radius: 0 var(--face-radius) var(--face-radius) 0;
+  inset-inline: 0 1px;
+  border-start-end-radius: var(--face-radius);
+  border-end-end-radius: var(--face-radius);
 }
 
 .stop::after {
   content: '';
   position: absolute;
   top: 50%;
-  left: 0;
+  inset-inline-start: 0;
   height: 12px;
-  border-left: 1px solid var(--face-line);
+  border-inline-start: 1px solid var(--face-line);
   transform: translateY(-50%);
   pointer-events: none;
 }
@@ -183,7 +183,7 @@
 }
 
 .error strong {
-  margin-right: 6px;
+  margin-inline-end: 6px;
 }
 
 .quote {

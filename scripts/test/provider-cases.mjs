@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { runSearchTextCases } from './search-text-cases.mjs'
 import { resolve } from 'node:path'
 
 const PRO_EXTENSION_REJECTION =
@@ -7,6 +8,7 @@ const PRO_REMINDER_REJECTION =
   'The latest_reminder message is unavailable for model deepseek-v4-pro. Please use deepseek-flash instead. (request_id: test-pro-reminder)'
 
 export const runProviderCases = async ({ run }) => {
+  await runSearchTextCases(run)
   await run('four provider catalogs use conservative limits and permit ID-only gateways', async (page) => {
     const result = await page.evaluate(async () => {
       const a = window.__audit

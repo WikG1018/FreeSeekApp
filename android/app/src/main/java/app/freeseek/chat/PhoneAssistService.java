@@ -1,5 +1,6 @@
 package app.freeseek.chat;
 
+import android.content.res.Resources;
 import app.freeseek.chat.PhoneTargets.Kind;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
@@ -51,7 +52,7 @@ public final class PhoneAssistService extends AccessibilityService {
     private static final class Session {
         final String job, chat, owner;
         final PhoneFlow flow;
-        final boolean zh;
+        final Resources ui;
         final BiConsumer<String, JSONArray> done;
         final PhoneReading reading;
         final Consumer<JSObject> ranker;
@@ -79,10 +80,10 @@ public final class PhoneAssistService extends AccessibilityService {
         int dismissals;
         long editorUntil;
         int editorField;
-        final SearchAttempt search = new SearchAttempt();
+        final PhoneSearchAttempt search = new PhoneSearchAttempt();
         LinearLayout bar;
         TextView status;
-        Session(String job, String chat, String owner, PhoneFlow flow, boolean zh,
+        Session(String job, String chat, String owner, PhoneFlow flow, Resources ui,
                 Consumer<JSObject> recognize, Consumer<JSObject> ranker, BiConsumer<String, JSONArray> done) {
             this.reading = flow.readCount == 0 ? null : new PhoneReading(flow);
             this.ranker = ranker;
@@ -92,74 +93,13 @@ public final class PhoneAssistService extends AccessibilityService {
             this.launchAt = started;
             this.owner = owner;
             this.flow = flow;
-            this.zh = zh;
+            this.ui = ui;
             this.done = done;
             stage = flow.mode.equals("search") ? SEARCH : LOCATE;
         }
     }
 
     private static final int SEARCH = 1, FIELD = 2, FILLED = 3, SUBMITTED = 4, LOCATE = 5, DETAIL = 6, RETURN = 7;
-
-    /** Separate observation from submission so a live search never receives an
-     * extra Enter. A rejected action is also one attempt, not a reason to retry. */
-    static final class SearchAttempt {
-        enum Step { WAIT, FOCUS, SUBMIT, CHECK_KEY, PROMPT, RESULTS, EMPTY, HANDOFF, UNVERIFIED }
-        private PhoneScreen.Evidence before;
-        private boolean focused, attempted, loading, alreadyEntered;
-        private long promptAt = -1;
-
-        void begin(PhoneScreen page) {
-            before = page.evidence();
-            alreadyEntered = page.entered;
-        }
-
-        Step next(PhoneScreen page, boolean submitted, long elapsed) {
-            var now = page.evidence();
-            // Never submit while the app itself is already searching. An exact
-            // stale banner, a suggestion and a typed query are not evidence.
-            if (now.empty() && !before.empty() && !page.suggestions && !page.loading) return Step.EMPTY;
-            boolean heading = now.heading() && !before.heading();
-            boolean matches = now.matches() != 0 && now.matches() != before.matches();
-            boolean target = now.found() && !before.found();
-            // Auto-search may leave the input in place. Do not treat an unrelated
-            // recommendation or old empty-state banner as proof of completion.
-            boolean leftEditor = !page.hasField();
-            boolean resultPage = (submitted || leftEditor) && (matches || target);
-            boolean live = page.entered && now.filteredSince(before);
-            boolean visible = alreadyEntered && page.entered && (now.found() || page.reading != null) && now.matchingTitles() != 0;
-            if (!now.empty() && (heading || (!page.suggestions && (resultPage || (matches && target) || live || visible))))
-                return Step.RESULTS;
-            if (page.loading && (submitted || page.entered) && promptAt < 0) loading = true;
-            if (loading) return elapsed >= 15000 ? Step.UNVERIFIED : Step.WAIT;
-            if (submitted) return elapsed >= 12000 ? Step.UNVERIFIED : Step.WAIT;
-            // Once the user has been invited to submit, never race their tap.
-            if (promptAt >= 0) return elapsed - promptAt >= 18000 ? Step.HANDOFF : Step.WAIT;
-            if (elapsed >= 9000) return Step.UNVERIFIED;
-            if (!page.entered || elapsed < 850) return Step.WAIT;
-            if (attempted) return elapsed >= 2400 ? prompt(elapsed) : Step.WAIT;
-            if (!page.hasButton() && page.needsFocus() && !focused && Build.VERSION.SDK_INT >= 30) {
-                focused = true;
-                return Step.FOCUS;
-            }
-            if (page.hasButton() || page.explicitSearch()) {
-                attempted = true;
-                return Step.SUBMIT;
-            }
-            // Give live results and delayed submit controls a chance to arrive.
-            if (elapsed >= 4200) return prompt(elapsed);
-            if (elapsed >= 2400) return Step.WAIT;
-            return Build.VERSION.SDK_INT >= 33 && page.plainEnter() ? Step.CHECK_KEY : Step.WAIT;
-        }
-
-        private Step prompt(long elapsed) {
-            promptAt = elapsed;
-            return Step.PROMPT;
-        }
-
-        long deadline(boolean submitted) {
-            return loading ? 15500 : submitted ? 12500 : promptAt >= 0 ? promptAt + 18500 : 9500;
-        }
-    }
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
@@ -211,7 +151,7 @@ public final class PhoneAssistService extends AccessibilityService {
                   int index, int count) {
         if (session != null || owner.equals(getPackageName()) || PhoneFlow.restricted(owner, "") || locked()) return false;
         removeReceipt();
-        Session s = new Session(job, chat, owner, flow, zh, recognize, ranker, done);
+        Session s = new Session(job, chat, owner, flow, AppLanguage.forWork(this, zh), recognize, ranker, done);
         s.appIndex = index;
         s.appCount = count;
         // Late replies from a previous app cannot be applied to the next one.
@@ -222,7 +162,7 @@ public final class PhoneAssistService extends AccessibilityService {
             handler.removeCallbacksAndMessages(null);
             scope(owner);
             showStop(s);
-            status(s, zh ? "正在打开应用" : "Opening app");
+            status(s, s.ui.getString(R.string.fs_opening_app));
             diagnostic(s, "started", s.recognize == null ? "controls" : "screen");
             handler.postDelayed(this::tick, 180);
             return true;
@@ -451,8 +391,7 @@ public final class PhoneAssistService extends AccessibilityService {
                     s.skipped = page.skipAd();
                     diagnostic(s, "splash", s.skipped ? "skipped" : "wait");
                 }
-                status(s, s.zh ? (s.skipped ? "已点跳过，正在等首页" : "正在等开屏广告结束")
-                    : (s.skipped ? "Skipped ad · Waiting for home" : "Waiting for the ad to end"));
+                status(s, s.ui.getString(s.skipped ? R.string.fs_skipped_ad : R.string.fs_wait_ad));
                 s.stable = 0;
                 s.changedAt = now;
                 s.readyAt = now + 350;
@@ -468,7 +407,7 @@ public final class PhoneAssistService extends AccessibilityService {
                     invalidate(s);
                     if (active(s) && page.targets.click(Kind.LATER, 0)) {
                         diagnostic(s, "dismiss", "promotion");
-                        status(s, s.zh ? "已关闭推广，正在检查页面" : "Checking the page after dismissing the offer");
+                        status(s, s.ui.getString(R.string.fs_check_offer));
                     }
                 } else if (now - s.dismissedAt > 2600) pause(s, now, "promotion");
                 return;
@@ -483,7 +422,7 @@ public final class PhoneAssistService extends AccessibilityService {
                         if (!s.scrollRetried && page.canScroll() && active(s) && page.turn(s.flow)) {
                             s.scrollRetried = true;
                             diagnostic(s, "retry", "scroll");
-                            waitFor(s, now, LOCATE, "页面没动，正在重新翻页", "Trying to scroll again");
+                            waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_scroll_again));
                         } else finish("unchanged");
                     }
                     return;
@@ -509,7 +448,7 @@ public final class PhoneAssistService extends AccessibilityService {
                     if (now - s.changedAt > 4500) finishReading(s);
                     return;
                 }
-                waitFor(s, now, LOCATE, "已回到列表，正在找下一篇", "Back in results · Finding the next item");
+                waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_next_item));
                 return;
             }
             if (s.reading != null && s.stage == LOCATE) { readNext(s, page, now); return; }
@@ -520,7 +459,7 @@ public final class PhoneAssistService extends AccessibilityService {
                         (page.evidence().matches() != 0 || page.found || page.entered)) {
                     s.allowUserProgress = false;
                     if (s.flow.target.isEmpty() && s.reading == null) { finish("results"); return; }
-                    waitFor(s, now, LOCATE, "正在查找指定内容", "Locating the item");
+                    waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_locating));
                     return;
                 }
                 if (page.hasField()) s.allowUserProgress = false;
@@ -544,7 +483,7 @@ public final class PhoneAssistService extends AccessibilityService {
                     if (!active(s)) { finish("left"); return; }
                     s.search.begin(page);
                     if (!page.entered && !page.fill(s.flow)) { finish("unsupported"); return; }
-                    waitFor(s, now, FILLED, "正在核对搜索词", "Checking the search field");
+                    waitFor(s, now, FILLED, s.ui.getString(R.string.fs_verify_query));
                 } else if (s.stage == SEARCH && (page.hasButton() || page.targets.count(Kind.SEARCH) > 0)) {
                     int chosen = s.picked;
                     s.picked = -1;
@@ -553,20 +492,20 @@ public final class PhoneAssistService extends AccessibilityService {
                         page.targets.count(Kind.SEARCH) == 1 && page.targets.click(Kind.SEARCH, 0);
                     if (ok) {
                         s.lastEntry = page.signature;
-                        waitFor(s, now, FIELD, "正在打开搜索", "Opening search");
+                        waitFor(s, now, FIELD, s.ui.getString(R.string.fs_opening_search));
                     } else if (now - s.changedAt > 3500) pause(s, now, "search");
                 } else if (s.stage == FIELD && now - s.changedAt > 2400 &&
                         !s.searchRetried && page.targets.count(Kind.SEARCH) == 1) {
                     s.searchRetried = true;
                     diagnostic(s, "retry", s.lastEntry == page.signature ? "search-same" : "search-new");
                     if (active(s) && page.targets.click(Kind.SEARCH, 0))
-                        waitFor(s, now, FIELD, "正在重新打开搜索", "Trying the search entry again");
+                        waitFor(s, now, FIELD, s.ui.getString(R.string.fs_retry_search));
                 } else if (now - s.changedAt > 7000) pause(s, now, "search");
-                else status(s, s.zh ? "正在等搜索入口出现" : "Waiting for search");
+                else status(s, s.ui.getString(R.string.fs_wait_search));
                 return;
             }
             var step = s.search.next(page, s.stage == SUBMITTED, now - s.changedAt);
-            if (step != SearchAttempt.Step.WAIT && step != SearchAttempt.Step.CHECK_KEY) closeEditor(s);
+            if (step != PhoneSearchAttempt.Step.WAIT && step != PhoneSearchAttempt.Step.CHECK_KEY) closeEditor(s);
             if (session != s) return;
             switch (step) {
                 case FOCUS -> {
@@ -577,15 +516,15 @@ public final class PhoneAssistService extends AccessibilityService {
                 case SUBMIT -> {
                     boolean sent = page.hasButton() ? page.submitButton(s.flow) : page.imeSearch(s.flow);
                     if (sent) {
-                        waitFor(s, now, SUBMITTED, "正在等搜索结果", "Waiting for results");
-                    } else status(s, s.zh ? "正在核对搜索结果" : "Checking for results");
+                        waitFor(s, now, SUBMITTED, s.ui.getString(R.string.fs_wait_result));
+                    } else status(s, s.ui.getString(R.string.fs_check_result));
                 }
                 case CHECK_KEY -> checkSearchKey(s, page, now);
-                case PROMPT -> status(s, s.zh ? "请点一下「搜索」，我会接着处理" : "Tap Search and I’ll continue");
+                case PROMPT -> status(s, s.ui.getString(R.string.fs_tap_search));
                 case EMPTY -> finish("empty");
                 case RESULTS -> {
                     if (s.reading != null) {
-                        waitFor(s, now, LOCATE, "正在筛选搜索结果", "Checking matching results");
+                        waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_match_result));
                         return;
                     }
                     if (s.flow.target.isEmpty()) { finish("results"); return; }
@@ -596,7 +535,7 @@ public final class PhoneAssistService extends AccessibilityService {
                 case HANDOFF -> finish("manual-search");
                 case UNVERIFIED -> finish("unverified");
                 case WAIT -> {
-                    if (page.loading) status(s, s.zh ? "正在等搜索结果" : "Waiting for results");
+                    if (page.loading) status(s, s.ui.getString(R.string.fs_wait_result));
                 }
             }
         }
@@ -626,9 +565,9 @@ public final class PhoneAssistService extends AccessibilityService {
             var connection = input.getCurrentInputConnection();
             if (connection == null || s.editorField != page.fieldId() ||
                     !page.matchesEditor(input.getCurrentInputEditorInfo(), s.flow) || !active(s)) return;
-            s.search.attempted = true;
+            s.search.markAttempted();
             connection.performEditorAction(EditorInfo.IME_ACTION_SEARCH);
-            waitFor(s, now, SUBMITTED, "正在等搜索结果", "Waiting for results");
+            waitFor(s, now, SUBMITTED, s.ui.getString(R.string.fs_wait_result));
         } finally {
             closeEditor(s);
         }
@@ -653,7 +592,7 @@ public final class PhoneAssistService extends AccessibilityService {
                     return;
                 }
                 s.navigation.alreadyOpen(now);
-                waitFor(s, now, DETAIL, "正在查看正文", "Checking the article");
+                waitFor(s, now, DETAIL, s.ui.getString(R.string.fs_check_article));
                 return;
             }
             int number = page.targets.count(Kind.DETAIL);
@@ -664,7 +603,7 @@ public final class PhoneAssistService extends AccessibilityService {
             }
             if (active(s) && page.targets.click(Kind.DETAIL, 0)) {
                 s.navigation.begin(page, now);
-                waitFor(s, now, DETAIL, "正在核对打开的内容", "Checking the opened item");
+                waitFor(s, now, DETAIL, s.ui.getString(R.string.fs_check_opened));
             } else if (now - s.changedAt > 2500) finish("detail-unverified");
             return;
         }
@@ -680,7 +619,7 @@ public final class PhoneAssistService extends AccessibilityService {
         s.beforeScroll = page.pageSignature;
         s.awaitingScroll = true;
         String count = (s.pages + 1) + "/" + s.flow.pages;
-        waitFor(s, now, LOCATE, "正在翻页 " + count, "Scrolling " + count);
+        waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_scroll_progress, count));
     }
 
     private void finishReading(Session s) {
@@ -723,7 +662,7 @@ public final class PhoneAssistService extends AccessibilityService {
                 task.feedback = "waited";
                 s.readyAt = now + 850;
                 s.stable = 0;
-                status(s, s.zh ? "正在等页面加载" : "Waiting for the page");
+                status(s, s.ui.getString(R.string.fs_wait_page));
                 return null;
             }
             task.waits = 0;
@@ -743,8 +682,7 @@ public final class PhoneAssistService extends AccessibilityService {
         int frame = ++s.frame;
         pilot.observation.put("job", s.job).put("frame", frame);
         String count = task.size() + "/" + s.flow.readCount;
-        status(s, s.zh ? (detail ? "正在核对文章内容 · " : "正在筛选相关内容 · ") + count
-            : (detail ? "Checking article · " : "Choosing results · ") + count);
+        status(s, s.ui.getString(detail ? R.string.fs_article_count : R.string.fs_choosing_count, count));
         if (s.recognize != null && Build.VERSION.SDK_INT >= 34 && page.readingImageAllowed() && s.captureErrors < 2) {
             s.frames++;
             try {
@@ -777,7 +715,7 @@ public final class PhoneAssistService extends AccessibilityService {
         if (choice.startsWith("tab")) {
             if (page.targets.click(Kind.TAB, choice.charAt(3) - '1')) {
                 task.changed(choice, page, now);
-                waitFor(s, now, LOCATE, "正在切换栏目，核对新结果", "Checking the new results tab");
+                waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_checking_tab));
             } else { task.feedback = "tab-failed"; s.stable = 0; }
             return;
         }
@@ -792,7 +730,7 @@ public final class PhoneAssistService extends AccessibilityService {
                 if (task.enough()) { finishReading(s); return; }
                 task.feedback = "preview";
                 String count = task.size() + "/" + s.flow.readCount;
-                waitFor(s, now, LOCATE, "已读到笔记预览 " + count, "Read note previews " + count);
+                waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_note_count, count));
                 return;
             }
             if (active(s) && page.targets.openTitle(selected)) {
@@ -800,7 +738,7 @@ public final class PhoneAssistService extends AccessibilityService {
                 s.navigation = new PhoneNavigation();
                 s.navigation.begin(page, now);
                 String progress = (task.size() + 1) + "/" + s.flow.readCount;
-                waitFor(s, now, DETAIL, "正在核对正文 " + progress, "Verifying text " + progress);
+                waitFor(s, now, DETAIL, s.ui.getString(R.string.fs_verify_count, progress));
             } else {
                 task.skip(java.util.Collections.singletonList(selected));
                 task.feedback = "open-failed";
@@ -817,7 +755,7 @@ public final class PhoneAssistService extends AccessibilityService {
         task.feedback = "next-page";
         s.beforeScroll = page.pageSignature;
         s.awaitingScroll = true;
-        waitFor(s, now, LOCATE, "正在翻页查找更多内容", "Looking for more results");
+        waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_more_results));
     }
 
     private void readDetail(Session s, PhoneScreen page, long now, PhoneNavigation.Step step) {
@@ -835,14 +773,14 @@ public final class PhoneAssistService extends AccessibilityService {
             if (choice == null || !active(s)) return;
             if (choice.equals("expand") && page.targets.click(Kind.EXPAND, 0)) {
                 task.changed(choice, page, now);
-                waitFor(s, now, DETAIL, "正在展开正文", "Expanding the article");
+                waitFor(s, now, DETAIL, s.ui.getString(R.string.fs_expanding));
                 return;
             }
             if (!choice.equals("skip")) {
                 task.collect(page, s.visual);
                 if (choice.equals("more") && page.turn(s.flow)) {
                     task.changed(choice, page, now);
-                    waitFor(s, now, DETAIL, "正在往下读，查找缺少的信息", "Reading further for missing details");
+                    waitFor(s, now, DETAIL, s.ui.getString(R.string.fs_read_more));
                     return;
                 }
                 read = task.record();
@@ -856,8 +794,8 @@ public final class PhoneAssistService extends AccessibilityService {
             return;
         }
         String progress = task.size() + "/" + s.flow.readCount;
-        waitFor(s, now, RETURN, read ? "已读取 " + progress + "，正在返回列表" : "这篇没读到，正在返回列表",
-            read ? "Read " + progress + " · Returning to results" : "No verified text · Returning to results");
+        waitFor(s, now, RETURN, read ? s.ui.getString(R.string.fs_read_return, progress)
+            : s.ui.getString(R.string.fs_unavailable_return));
     }
 
     private void verifyDetail(Session s, PhoneScreen page, long now) {
@@ -873,8 +811,7 @@ public final class PhoneAssistService extends AccessibilityService {
                 if (active(s) && page.targets.click(back ? Kind.BACK : Kind.EXPAND, 0)) {
                     s.navigation.acted(step, page, now);
                     diagnostic(s, "navigation", back ? "return" : "expand");
-                    waitFor(s, now, DETAIL, back ? "打开的内容不符，正在返回列表" : "正在展开正文",
-                        back ? "Wrong item, returning to results" : "Expanding text");
+                    waitFor(s, now, DETAIL, s.ui.getString(back ? R.string.fs_wrong_return : R.string.fs_expanding));
                 } else finish(back ? "detail-unverified" : "expand-unverified");
             }
             case WAIT -> { }
@@ -889,16 +826,16 @@ public final class PhoneAssistService extends AccessibilityService {
         }
         if (now - s.failedAt > 5000) { finish("unreadable"); return; }
         s.readyAt = now + Math.min(850, ++s.failures * 160);
-        if (s.blocked == null) status(s, s.zh ? "页面正在变化，稍后再看" : "Waiting for the page to settle");
+        if (s.blocked == null) status(s, s.ui.getString(R.string.fs_settle));
     }
 
-    private void waitFor(Session s, long now, int stage, String zh, String en) {
+    private void waitFor(Session s, long now, int stage, String message) {
         s.picked = -1;
         s.stage = stage;
         s.changedAt = now;
         s.stable = 0;
         s.readyAt = now + 390;
-        status(s, s.zh ? zh : en);
+        status(s, message);
     }
 
     private void diagnostic(Session s, String event, String reason) {
@@ -914,11 +851,11 @@ public final class PhoneAssistService extends AccessibilityService {
         if (session != s || message.equals(s.lastMessage)) return;
         s.lastMessage = message;
         s.status.setText(message);
-        String chip = s.manual || s.blocked != null ? (s.zh ? "已暂停" : "Paused")
-            : s.waitingImage ? (s.zh ? "识别中" : "Reading")
-            : s.awaitingScroll ? (s.zh ? "翻页中" : "Scroll")
-            : s.stage == FILLED || s.stage == SUBMITTED ? (s.zh ? "搜索中" : "Search")
-            : (s.zh ? "操作中" : "Active");
+        String chip = s.manual || s.blocked != null ? s.ui.getString(R.string.fs_chip_paused)
+            : s.waitingImage ? (s.ui.getString(R.string.fs_chip_read))
+            : s.awaitingScroll ? (s.ui.getString(R.string.fs_chip_scroll))
+            : s.stage == FILLED || s.stage == SUBMITTED ? (s.ui.getString(R.string.fs_chip_search))
+            : (s.ui.getString(R.string.fs_chip_active));
         BackgroundReplyService.phoneProgress(s.chat, s.job, message, chip, s.stop);
     }
 
@@ -964,16 +901,16 @@ public final class PhoneAssistService extends AccessibilityService {
         s.toggle.setVisibility(android.view.View.GONE);
         diagnostic(s, "paused", reason);
         String action = switch (reason) {
-            case "permission" -> s.zh ? "请你处理系统弹窗" : "Please handle the system prompt";
-            case "search", "ambiguous" -> s.zh ? "请点开要用的搜索框" : "Open the search field to use";
-            case "policy" -> s.zh ? "请你查看并选择是否同意" : "Please review the terms yourself";
-            case "promotion" -> s.zh ? "请关闭挡住页面的弹窗" : "Please close the pop-up";
-            case "detail" -> s.zh ? "请打开你想看的那一项" : "Open the result you meant";
-            case "secure", "protected" -> s.zh ? "当前页面受保护，请你操作" : "This screen is protected";
-            case "private-control" -> s.zh ? "请你处理当前操作或返回" : "Complete this step yourself or go back";
-            case "verification" -> s.zh ? "请你完成验证或返回" : "Please verify or go back";
-            case "password", "private-field" -> s.zh ? "请你完成登录或验证" : "Please sign in or verify";
-            default -> s.zh ? "这里需要你操作" : "Please handle this screen";
+            case "permission" -> s.ui.getString(R.string.fs_permission);
+            case "search", "ambiguous" -> s.ui.getString(R.string.fs_search_prompt);
+            case "policy" -> s.ui.getString(R.string.fs_terms);
+            case "promotion" -> s.ui.getString(R.string.fs_promotion);
+            case "detail" -> s.ui.getString(R.string.fs_choose);
+            case "secure", "protected" -> s.ui.getString(R.string.fs_protected);
+            case "private-control" -> s.ui.getString(R.string.fs_manual);
+            case "verification" -> s.ui.getString(R.string.fs_verify);
+            case "password", "private-field" -> s.ui.getString(R.string.fs_login);
+            default -> s.ui.getString(R.string.fs_handoff);
         };
         // Reuse the Stop overlay as a non-modal prompt. Never take focus from
         // a system dialog or place an action over its bottom confirmation area.
@@ -981,9 +918,9 @@ public final class PhoneAssistService extends AccessibilityService {
         params.gravity = (atBottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.CENTER_HORIZONTAL;
         params.y = atBottom ? dp(62) : promptTop();
         params.width = Math.min(dp(342), getResources().getDisplayMetrics().widthPixels - dp(24));
-        s.status.setMaxLines(4);
+        s.status.setMaxLines(6);
         s.status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        String message = action + (s.zh ? "\n已暂停，处理完会自动继续" : "\nPaused · Resumes automatically");
+        String message = action + "\n" + s.ui.getString(R.string.fs_paused);
         status(s, message);
         var popup = new android.text.SpannableString(message);
         popup.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, action.length(), 0);
@@ -1036,8 +973,8 @@ public final class PhoneAssistService extends AccessibilityService {
         params.width = Math.min(dp(342), getResources().getDisplayMetrics().widthPixels - dp(24));
         s.status.setOnClickListener(null);
         s.status.setClickable(false);
-        s.status.setMaxLines(2);
-        status(s, s.zh ? "已返回应用，继续操作" : "Back in the app · Resuming");
+        s.status.setMaxLines(3);
+        status(s, s.ui.getString(R.string.fs_resuming));
         getSystemService(WindowManager.class).updateViewLayout(s.bar, params);
         diagnostic(s, "resumed", "stable");
     }
@@ -1099,14 +1036,14 @@ public final class PhoneAssistService extends AccessibilityService {
                 if (capture) s.captureErrors++;
                 else s.visionErrors++;
                 s.retryVisionAt = now + (capture ? 650 : 1300);
-                status(s, s.zh ? "正在用手机识别控件" : "Checking controls on this device");
+                status(s, s.ui.getString(R.string.fs_controls));
                 // Retry once for ambiguous targets. Simple local work can continue immediately.
                 return s.visionErrors < 2 && s.captureErrors < 2 && count > 1;
             }
             s.visionErrors = 0;
             if (choice.equals("wait") && s.frames < 10) {
                 s.readyAt = now + 1100;
-                status(s, s.zh ? "正在等页面加载" : "Waiting for the screen");
+                status(s, s.ui.getString(R.string.fs_wait_page));
                 return true;
             }
             s.reviewedStage = s.stage;
@@ -1124,7 +1061,7 @@ public final class PhoneAssistService extends AccessibilityService {
             if (afterQuery && !page.suggestions && choice.equals("empty")) { finish("empty"); return true; }
             if (afterQuery && !page.suggestions && choice.equals("results")) {
                 if (s.flow.target.isEmpty() && s.reading == null) { finish("results"); return true; }
-                waitFor(s, now, LOCATE, "正在查找指定内容", "Locating the requested text");
+                waitFor(s, now, LOCATE, s.ui.getString(R.string.fs_locating));
                 return true;
             }
             // An unexpected classification does not grant an action or imply a private screen.
@@ -1144,7 +1081,7 @@ public final class PhoneAssistService extends AccessibilityService {
         s.capturedSignature = page.signature;
         s.thinkingAt = now;
         s.waitingImage = true;
-        status(s, s.zh ? "正在识别当前页面" : "Reading the current screen");
+        status(s, s.ui.getString(R.string.fs_scan));
         try {
             PhoneVision.read(this, s.window, handler, (jpeg, secure) -> {
                 if (session != s || s.frame != frame || !s.waitingImage) return;
@@ -1182,8 +1119,8 @@ public final class PhoneAssistService extends AccessibilityService {
             invalidate(s);
             s.manual = true;
             s.manualAt = now;
-            s.toggle.setText(s.zh ? "继续" : "Resume");
-            status(s, s.zh ? "已暂停，你可以操作" : "Paused for you");
+            s.toggle.setText(s.ui.getString(R.string.fs_resume));
+            status(s, s.ui.getString(R.string.fs_paused_manual));
             diagnostic(s, "paused", "user");
         } else {
             if (locked()) { finish("left"); return; }
@@ -1200,8 +1137,8 @@ public final class PhoneAssistService extends AccessibilityService {
             s.allowUserProgress = true;
             s.manual = false;
             s.readyAt = now + 260;
-            s.toggle.setText(s.zh ? "暂停" : "Pause");
-            status(s, s.zh ? "正在核对当前进度" : "Checking progress");
+            s.toggle.setText(s.ui.getString(R.string.fs_pause));
+            status(s, s.ui.getString(R.string.fs_check_progress));
             diagnostic(s, "resumed", "user");
         }
     }
@@ -1212,6 +1149,8 @@ public final class PhoneAssistService extends AccessibilityService {
         b.setTextSize(14);
         b.setTextColor(0xffb4cdff);
         b.setAllCaps(false);
+        b.setMaxLines(2);
+        b.setMaxWidth(Math.max(dp(58), Math.min(dp(94), getResources().getDisplayMetrics().widthPixels / 4)));
         b.setMinWidth(dp(48));
         b.setMinimumWidth(dp(48));
         b.setPadding(dp(7), 0, dp(7), 0);
@@ -1222,6 +1161,7 @@ public final class PhoneAssistService extends AccessibilityService {
     private void showStop(Session s) {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setLayoutDirection(s.ui.getConfiguration().getLayoutDirection());
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(16), dp(4), dp(6), dp(4));
         GradientDrawable surface = new GradientDrawable();
@@ -1233,13 +1173,13 @@ public final class PhoneAssistService extends AccessibilityService {
         TextView status = new TextView(this);
         status.setTextColor(0xffffffff);
         status.setTextSize(14);
-        status.setText(s.zh ? "正在打开应用" : "Opening app");
-        status.setMaxLines(2);
+        status.setText(s.ui.getString(R.string.fs_opening_app));
+        status.setMaxLines(3);
         bar.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        s.toggle = control(s.zh ? "暂停" : "Pause");
+        s.toggle = control(s.ui.getString(R.string.fs_pause));
         s.toggle.setOnClickListener(v -> { if (session == s) toggleManual(); });
         bar.addView(s.toggle);
-        Button stop = control(s.zh ? "停止" : "Stop");
+        Button stop = control(s.ui.getString(R.string.fs_stop));
         stop.setTextColor(0xffffb9b5);
         stop.setOnClickListener(v -> { if (session == s) finish("stopped"); });
         bar.addView(stop);
@@ -1280,24 +1220,23 @@ public final class PhoneAssistService extends AccessibilityService {
             String message = switch (reason) {
                 case "read", "read-partial" -> {
                     String count = s.reading.size() + "/" + s.flow.readCount;
-                    yield s.zh ? "已读到 " + count + " 条" + (s.reading.hasPreviews ? "（含预览）" : "正文片段") + "，回到对话查看" :
-                        "Read " + count + (s.reading.hasPreviews ? " (includes previews)" : " excerpts") + " · See the chat";
+                    yield s.ui.getString(s.reading.hasPreviews ? R.string.fs_read_preview : R.string.fs_read_excerpt, count);
                 }
-                case "read-unavailable" -> s.zh ? "没读到可核对的正文" : "No verified text to read";
-                case "detail" -> s.zh ? "已打开指定详情" : "Opened the requested item";
-                case "expanded" -> s.zh ? "已展开全文" : "Expanded the text";
-                case "detail-unverified" -> s.zh ? "未确认打开指定内容，已停止" : "Item not verified. Stopped.";
-                case "expand-unverified" -> s.zh ? "已打开详情，未确认展开全文" : "Item opened. Text expansion not verified.";
-                case "unreadable" -> s.zh ? "暂时看不清页面，已停止" : "Screen unavailable. Stopped.";
-                case "found" -> s.zh ? "已找到，页面停在这里" : "Found on this page";
-                case "results" -> s.zh ? "已打开搜索结果" : "Search results opened";
-                case "empty" -> s.zh ? "没有搜索结果" : "No results";
-                case "scrolled" -> s.zh ? "翻页完成" : "Finished scrolling";
-                case "not-found" -> s.zh ? "翻看范围内没有找到" : "Not found within the approved pages";
-                case "manual-search" -> s.zh ? "没看到搜索结果，请在应用里继续" : "No result detected. Continue in the app.";
-                case "occupied" -> s.zh ? "保留了搜索框里的原文，请你接手" : "Existing search preserved. Continue manually.";
-                case "handoff" -> s.zh ? "等待时间已到，已停止操作" : "No longer waiting. Task stopped.";
-                default -> s.zh ? "已停止，请你查看当前页面" : "Stopped. Check this screen.";
+                case "read-unavailable" -> s.ui.getString(R.string.fs_no_text);
+                case "detail" -> s.ui.getString(R.string.fs_opened);
+                case "expanded" -> s.ui.getString(R.string.fs_expanded);
+                case "detail-unverified" -> s.ui.getString(R.string.fs_item_wrong);
+                case "expand-unverified" -> s.ui.getString(R.string.fs_not_expanded);
+                case "unreadable" -> s.ui.getString(R.string.fs_unreadable);
+                case "found" -> s.ui.getString(R.string.fs_found);
+                case "results" -> s.ui.getString(R.string.fs_result_opened);
+                case "empty" -> s.ui.getString(R.string.fs_empty);
+                case "scrolled" -> s.ui.getString(R.string.fs_scrolled);
+                case "not-found" -> s.ui.getString(R.string.fs_not_found);
+                case "manual-search" -> s.ui.getString(R.string.fs_manual_search);
+                case "occupied" -> s.ui.getString(R.string.fs_occupied);
+                case "handoff" -> s.ui.getString(R.string.fs_timeout);
+                default -> s.ui.getString(R.string.fs_stopped);
             };
             receipt = s.bar;
             try {

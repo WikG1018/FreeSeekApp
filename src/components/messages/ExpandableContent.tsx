@@ -1,3 +1,4 @@
+import { displayLocale } from '../../i18n/numbers.js'
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { logEvent } from '../../services/diagnostics/log.js'
@@ -93,7 +94,7 @@ export const ExpandableContent = ({
     : long ? <PlainText text={text} /> : text
   return (
     <div className={className} data-message-select-surface={messageBody ? '' : undefined}>
-      {messageBody ? <div data-message-share-body="">{content}</div> : content}
+      {messageBody ? <div data-message-share-body="" dir={render ? undefined : "auto"}>{content}</div> : content}
       {long && !streaming ? (
         <button
           type="button"
@@ -111,7 +112,7 @@ export const ExpandableContent = ({
         >
           {!collapsed
             ? t('collapseFullContent')
-            : t('expandFullContent', { count: text.length.toLocaleString() })}
+            : t('expandFullContent', { count: text.length.toLocaleString(displayLocale()) })}
         </button>
       ) : null}
     </div>
