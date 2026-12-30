@@ -128,10 +128,14 @@
     <string name="fs_dial">開啟撥號鍵盤</string>
     <string name="fs_share_text">選擇應用程式分享文字</string>
     <string name="fs_event">在日曆中草擬新行程</string>
-    <string name="fs_minutes">%1$s 分鐘</string>
+    <plurals name="fs_minutes">
+        <item quantity="other">%1$d 分鐘</item>
+    </plurals>
     <string name="fs_alarm">設定鬧鐘</string>
     <string name="fs_timer">設定計時器</string>
-    <string name="fs_seconds">%1$s 秒</string>
+    <plurals name="fs_seconds">
+        <item quantity="other">%1$d 秒</item>
+    </plurals>
     <string name="fs_bluetooth">開啟藍牙設定</string>
     <string name="fs_display">開啟顯示設定</string>
     <string name="fs_sound">開啟音效設定</string>
@@ -140,11 +144,17 @@
     <string name="fs_open_named">開啟「%1$s」</string>
     <string name="fs_up">向上</string>
     <string name="fs_down">向下</string>
-    <string name="fs_scroll">%1$s翻 %2$s 頁</string>
+    <plurals name="fs_scroll">
+        <item quantity="other">%1$s翻 %2$d 頁</item>
+    </plurals>
     <string name="fs_search_term">搜尋「%1$s」</string>
-    <string name="fs_read_matches">最多閱讀 %1$s 篇相關內容</string>
+    <plurals name="fs_read_matches">
+        <item quantity="other">最多閱讀 %1$d 篇相關內容</item>
+    </plurals>
     <string name="fs_read_target">閱讀「%1$s」</string>
-    <string name="fs_find_target">%1$s尋找「%2$s」，最多翻 %3$s 頁</string>
+    <plurals name="fs_find_target">
+        <item quantity="other">%1$s尋找「%2$s」，最多翻 %3$d 頁</item>
+    </plurals>
     <string name="fs_details">開啟詳細內容</string>
     <string name="fs_expand">開啟詳細內容並展開全文</string>
     <string name="fs_cancel">取消</string>

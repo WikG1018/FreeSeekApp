@@ -128,10 +128,14 @@
     <string name="fs_dial">Mở bàn phím gọi</string>
     <string name="fs_share_text">Chia sẻ văn bản qua…</string>
     <string name="fs_event">Soạn sự kiện lịch</string>
-    <string name="fs_minutes">%1$s phút</string>
+    <plurals name="fs_minutes">
+        <item quantity="other">%1$d phút</item>
+    </plurals>
     <string name="fs_alarm">Đặt báo thức</string>
     <string name="fs_timer">Đặt hẹn giờ</string>
-    <string name="fs_seconds">%1$s giây</string>
+    <plurals name="fs_seconds">
+        <item quantity="other">%1$d giây</item>
+    </plurals>
     <string name="fs_bluetooth">Mở cài đặt Bluetooth</string>
     <string name="fs_display">Mở cài đặt màn hình</string>
     <string name="fs_sound">Mở cài đặt âm thanh</string>
@@ -140,11 +144,17 @@
     <string name="fs_open_named">Mở “%1$s”</string>
     <string name="fs_up">lên</string>
     <string name="fs_down">xuống</string>
-    <string name="fs_scroll">Cuộn %1$s %2$s trang</string>
+    <plurals name="fs_scroll">
+        <item quantity="other">Cuộn %1$s %2$d trang</item>
+    </plurals>
     <string name="fs_search_term">Tìm “%1$s”</string>
-    <string name="fs_read_matches">Đọc tối đa %1$s kết quả</string>
+    <plurals name="fs_read_matches">
+        <item quantity="other">Đọc tối đa %1$d kết quả</item>
+    </plurals>
     <string name="fs_read_target">Đọc “%1$s”</string>
-    <string name="fs_find_target">Tìm “%2$s” · cuộn %1$s tối đa %3$s trang</string>
+    <plurals name="fs_find_target">
+        <item quantity="other">Tìm “%2$s” · cuộn %1$s tối đa %3$d trang</item>
+    </plurals>
     <string name="fs_details">Mở chi tiết</string>
     <string name="fs_expand">Mở chi tiết và mở rộng văn bản</string>
     <string name="fs_cancel">Hủy</string>

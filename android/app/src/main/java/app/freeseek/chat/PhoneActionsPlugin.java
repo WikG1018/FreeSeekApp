@@ -76,7 +76,7 @@ public final class PhoneActionsPlugin extends Plugin {
                 return new Proposal(edit, words.getString(R.string.fs_event),
                     title + "\n" + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
                         words.getConfiguration().getLocales().get(0)).format(new java.util.Date(start))
-                    + " · " + words.getString(R.string.fs_minutes, minutes));
+                    + " · " + words.getQuantityString(R.plurals.fs_minutes, minutes, minutes));
             }
             case "alarm": {
                 int hour = input.optInt("hour", -1), minute = input.optInt("minute", -1);
@@ -91,7 +91,7 @@ public final class PhoneActionsPlugin extends Plugin {
                 if (seconds < 1 || seconds > 86400) throw new IllegalArgumentException();
                 return new Proposal(new Intent(AlarmClock.ACTION_SET_TIMER)
                     .putExtra(AlarmClock.EXTRA_LENGTH, seconds).putExtra(AlarmClock.EXTRA_SKIP_UI, false),
-                    words.getString(R.string.fs_timer), words.getString(R.string.fs_seconds, seconds));
+                    words.getString(R.string.fs_timer), words.getQuantityString(R.plurals.fs_seconds, seconds, seconds));
             }
             case "bluetooth":
                 return new Proposal(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS), words.getString(R.string.fs_bluetooth), "");

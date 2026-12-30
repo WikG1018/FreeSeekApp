@@ -128,10 +128,16 @@
     <string name="fs_dial">Wähltastatur öffnen</string>
     <string name="fs_share_text">Text teilen über…</string>
     <string name="fs_event">Kalendereintrag entwerfen</string>
-    <string name="fs_minutes">%1$s Min.</string>
+    <plurals name="fs_minutes">
+        <item quantity="one">%1$d Min.</item>
+        <item quantity="other">%1$d Min.</item>
+    </plurals>
     <string name="fs_alarm">Wecker stellen</string>
     <string name="fs_timer">Timer stellen</string>
-    <string name="fs_seconds">%1$s Sek.</string>
+    <plurals name="fs_seconds">
+        <item quantity="one">%1$d Sek.</item>
+        <item quantity="other">%1$d Sek.</item>
+    </plurals>
     <string name="fs_bluetooth">Bluetooth-Einstellungen öffnen</string>
     <string name="fs_display">Anzeigeeinstellungen öffnen</string>
     <string name="fs_sound">Toneinstellungen öffnen</string>
@@ -140,11 +146,20 @@
     <string name="fs_open_named">„%1$s“ öffnen</string>
     <string name="fs_up">nach oben</string>
     <string name="fs_down">nach unten</string>
-    <string name="fs_scroll">%2$s Seiten %1$s scrollen</string>
+    <plurals name="fs_scroll">
+        <item quantity="one">%2$d Seite %1$s scrollen</item>
+        <item quantity="other">%2$d Seiten %1$s scrollen</item>
+    </plurals>
     <string name="fs_search_term">Nach „%1$s“ suchen</string>
-    <string name="fs_read_matches">Bis zu %1$s Treffer lesen</string>
+    <plurals name="fs_read_matches">
+        <item quantity="one">Bis zu %1$d Treffer lesen</item>
+        <item quantity="other">Bis zu %1$d Treffer lesen</item>
+    </plurals>
     <string name="fs_read_target">„%1$s“ lesen</string>
-    <string name="fs_find_target">„%2$s“ auf bis zu %3$s Seiten %1$s suchen</string>
+    <plurals name="fs_find_target">
+        <item quantity="one">„%2$s“ auf bis zu %3$d Seite %1$s suchen</item>
+        <item quantity="other">„%2$s“ auf bis zu %3$d Seiten %1$s suchen</item>
+    </plurals>
     <string name="fs_details">Details öffnen</string>
     <string name="fs_expand">Details öffnen und Text ausklappen</string>
     <string name="fs_cancel">Abbrechen</string>

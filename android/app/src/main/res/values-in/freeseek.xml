@@ -128,10 +128,14 @@
     <string name="fs_dial">Buka papan nomor</string>
     <string name="fs_share_text">Bagikan teks lewat…</string>
     <string name="fs_event">Draf acara kalender</string>
-    <string name="fs_minutes">%1$s mnt</string>
+    <plurals name="fs_minutes">
+        <item quantity="other">%1$d mnt</item>
+    </plurals>
     <string name="fs_alarm">Atur alarm</string>
     <string name="fs_timer">Atur pengatur waktu</string>
-    <string name="fs_seconds">%1$s dtk</string>
+    <plurals name="fs_seconds">
+        <item quantity="other">%1$d dtk</item>
+    </plurals>
     <string name="fs_bluetooth">Buka pengaturan Bluetooth</string>
     <string name="fs_display">Buka pengaturan layar</string>
     <string name="fs_sound">Buka pengaturan suara</string>
@@ -140,11 +144,17 @@
     <string name="fs_open_named">Buka “%1$s”</string>
     <string name="fs_up">ke atas</string>
     <string name="fs_down">ke bawah</string>
-    <string name="fs_scroll">Gulir %2$s halaman %1$s</string>
+    <plurals name="fs_scroll">
+        <item quantity="other">Gulir %2$d halaman %1$s</item>
+    </plurals>
     <string name="fs_search_term">Cari “%1$s”</string>
-    <string name="fs_read_matches">Baca hingga %1$s hasil</string>
+    <plurals name="fs_read_matches">
+        <item quantity="other">Baca hingga %1$d hasil</item>
+    </plurals>
     <string name="fs_read_target">Baca “%1$s”</string>
-    <string name="fs_find_target">Cari “%2$s” hingga %3$s halaman %1$s</string>
+    <plurals name="fs_find_target">
+        <item quantity="other">Cari “%2$s” hingga %3$d halaman %1$s</item>
+    </plurals>
     <string name="fs_details">Buka detail</string>
     <string name="fs_expand">Buka detail dan perluas teks</string>
     <string name="fs_cancel">Batal</string>

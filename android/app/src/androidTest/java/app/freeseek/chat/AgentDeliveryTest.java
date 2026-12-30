@@ -24,6 +24,13 @@ public class AgentDeliveryTest {
 
     @Test public void localizedProgressAndPhoneConsentKeepTheirArguments() throws Exception {
         var preview = new JSONObject().put("action", "timer").put("seconds", 42);
+        var calendar = new JSONObject().put("action", "calendar").put("text", "Book club")
+            .put("start_ms", 1893456000000L).put("minutes", 38);
+        var scroll = PhoneFlow.parse(new JSONObject().put("action", "scroll").put("app", "Books").put("pages", 17));
+        var read = PhoneFlow.parse(new JSONObject().put("action", "search").put("app", "Books")
+            .put("query", "fiction").put("read_count", 3));
+        var find = PhoneFlow.parse(new JSONObject().put("action", "find").put("app", "Books")
+            .put("target", "History").put("pages", 29));
         var state = LiveTaskProgress.State.of(LiveTaskProgress.Phase.READING, 2, 5);
         var names = new java.util.HashSet<String>();
         for (String tag : new String[]{"zh-CN","zh-TW","en-US","ja-JP","ko-KR","fr-FR","pt-BR",
@@ -31,13 +38,24 @@ public class AgentDeliveryTest {
             assertTrue(AppLanguage.valid(tag));
             var words = AppLanguage.localized(app, tag);
             names.add(words.getString(R.string.fs_recover_detail));
-            assertTrue(PhoneActionsPlugin.describe(preview, words).preview().contains("42"));
+            var locale = words.getConfiguration().getLocales().get(0);
+            assertTrue(PhoneActionsPlugin.describe(preview, words).preview().contains(String.format(locale, "%d", 42)));
+            assertTrue(PhoneActionsPlugin.describe(calendar, words).preview().contains(String.format(locale, "%d", 38)));
+            assertTrue(scroll.preview(words).contains(String.format(locale, "%d", 17)));
+            assertTrue(read.preview(words).contains(String.format(locale, "%d", 3)));
+            String target = find.preview(words);
+            assertTrue(target.contains("History") && target.contains(String.format(locale, "%d", 29)));
             assertEquals("2/5", state.chip(words));
             assertTrue(state.detail(words).contains(words.getString(R.string.fs_live_reading)));
             String scope = words.getString(R.string.fs_read_scope, "EXCERPT", "MODEL");
             assertTrue(scope.contains("EXCERPT") && scope.contains("MODEL"));
             assertEquals(tag.equals("ar"), words.getConfiguration().getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL);
         }
+        var english = AppLanguage.localized(app, "en-US");
+        assertEquals("1 second", english.getQuantityString(R.plurals.fs_seconds, 1, 1));
+        assertEquals("2 seconds", english.getQuantityString(R.plurals.fs_seconds, 2, 2));
+        assertTrue(PhoneFlow.parse(new JSONObject().put("action", "scroll").put("app", "Books"))
+            .preview(english).endsWith("1 page"));
         assertEquals(13, names.size());
         assertFalse(AppLanguage.valid("../ar"));
     }

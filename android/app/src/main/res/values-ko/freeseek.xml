@@ -128,10 +128,14 @@
     <string name="fs_dial">다이얼 열기</string>
     <string name="fs_share_text">텍스트 공유 앱 선택</string>
     <string name="fs_event">캘린더 일정 초안</string>
-    <string name="fs_minutes">%1$s분</string>
+    <plurals name="fs_minutes">
+        <item quantity="other">%1$d분</item>
+    </plurals>
     <string name="fs_alarm">알람 설정</string>
     <string name="fs_timer">타이머 설정</string>
-    <string name="fs_seconds">%1$s초</string>
+    <plurals name="fs_seconds">
+        <item quantity="other">%1$d초</item>
+    </plurals>
     <string name="fs_bluetooth">블루투스 설정 열기</string>
     <string name="fs_display">화면 설정 열기</string>
     <string name="fs_sound">소리 설정 열기</string>
@@ -140,11 +144,17 @@
     <string name="fs_open_named">‘%1$s’ 열기</string>
     <string name="fs_up">위</string>
     <string name="fs_down">아래</string>
-    <string name="fs_scroll">%1$s로 %2$s페이지 스크롤</string>
+    <plurals name="fs_scroll">
+        <item quantity="other">%1$s로 %2$d페이지 스크롤</item>
+    </plurals>
     <string name="fs_search_term">‘%1$s’ 검색</string>
-    <string name="fs_read_matches">관련 항목 최대 %1$s개 읽기</string>
+    <plurals name="fs_read_matches">
+        <item quantity="other">관련 항목 최대 %1$d개 읽기</item>
+    </plurals>
     <string name="fs_read_target">‘%1$s’ 읽기</string>
-    <string name="fs_find_target">‘%2$s’ 찾기 · %1$s로 최대 %3$s페이지</string>
+    <plurals name="fs_find_target">
+        <item quantity="other">‘%2$s’ 찾기 · %1$s로 최대 %3$d페이지</item>
+    </plurals>
     <string name="fs_details">세부 정보 열기</string>
     <string name="fs_expand">세부 정보 열고 본문 펼치기</string>
     <string name="fs_cancel">취소</string>

@@ -128,10 +128,20 @@
     <string name="fs_dial">Открыть набор номера</string>
     <string name="fs_share_text">Поделиться текстом через…</string>
     <string name="fs_event">Черновик события</string>
-    <string name="fs_minutes">%1$s мин</string>
+    <plurals name="fs_minutes">
+        <item quantity="one">%1$d мин</item>
+        <item quantity="few">%1$d мин</item>
+        <item quantity="many">%1$d мин</item>
+        <item quantity="other">%1$d мин</item>
+    </plurals>
     <string name="fs_alarm">Установить будильник</string>
     <string name="fs_timer">Установить таймер</string>
-    <string name="fs_seconds">%1$s с</string>
+    <plurals name="fs_seconds">
+        <item quantity="one">%1$d с</item>
+        <item quantity="few">%1$d с</item>
+        <item quantity="many">%1$d с</item>
+        <item quantity="other">%1$d с</item>
+    </plurals>
     <string name="fs_bluetooth">Настройки Bluetooth</string>
     <string name="fs_display">Настройки экрана</string>
     <string name="fs_sound">Настройки звука</string>
@@ -140,11 +150,26 @@
     <string name="fs_open_named">Открыть «%1$s»</string>
     <string name="fs_up">вверх</string>
     <string name="fs_down">вниз</string>
-    <string name="fs_scroll">Прокрутить %1$s на %2$s стр.</string>
+    <plurals name="fs_scroll">
+        <item quantity="one">Прокрутить %1$s на %2$d стр.</item>
+        <item quantity="few">Прокрутить %1$s на %2$d стр.</item>
+        <item quantity="many">Прокрутить %1$s на %2$d стр.</item>
+        <item quantity="other">Прокрутить %1$s на %2$d стр.</item>
+    </plurals>
     <string name="fs_search_term">Поиск «%1$s»</string>
-    <string name="fs_read_matches">Прочитать до %1$s подходящих материалов</string>
+    <plurals name="fs_read_matches">
+        <item quantity="one">Прочитать до %1$d подходящего материала</item>
+        <item quantity="few">Прочитать до %1$d подходящих материалов</item>
+        <item quantity="many">Прочитать до %1$d подходящих материалов</item>
+        <item quantity="other">Прочитать до %1$d подходящих материалов</item>
+    </plurals>
     <string name="fs_read_target">Прочитать «%1$s»</string>
-    <string name="fs_find_target">Найти «%2$s» · до %3$s стр. %1$s</string>
+    <plurals name="fs_find_target">
+        <item quantity="one">Найти «%2$s» · до %3$d стр. %1$s</item>
+        <item quantity="few">Найти «%2$s» · до %3$d стр. %1$s</item>
+        <item quantity="many">Найти «%2$s» · до %3$d стр. %1$s</item>
+        <item quantity="other">Найти «%2$s» · до %3$d стр. %1$s</item>
+    </plurals>
     <string name="fs_details">Открыть подробности</string>
     <string name="fs_expand">Открыть подробности и развернуть текст</string>
     <string name="fs_cancel">Отмена</string>

@@ -128,10 +128,18 @@
     <string name="fs_dial">Ouvrir le clavier téléphonique</string>
     <string name="fs_share_text">Partager le texte via…</string>
     <string name="fs_event">Brouillon d’événement</string>
-    <string name="fs_minutes">%1$s min</string>
+    <plurals name="fs_minutes">
+        <item quantity="one">%1$d min</item>
+        <item quantity="many">%1$d min</item>
+        <item quantity="other">%1$d min</item>
+    </plurals>
     <string name="fs_alarm">Régler une alarme</string>
     <string name="fs_timer">Régler le minuteur</string>
-    <string name="fs_seconds">%1$s s</string>
+    <plurals name="fs_seconds">
+        <item quantity="one">%1$d s</item>
+        <item quantity="many">%1$d s</item>
+        <item quantity="other">%1$d s</item>
+    </plurals>
     <string name="fs_bluetooth">Ouvrir les réglages Bluetooth</string>
     <string name="fs_display">Réglages d’affichage</string>
     <string name="fs_sound">Réglages du son</string>
@@ -140,11 +148,23 @@
     <string name="fs_open_named">Ouvrir « %1$s »</string>
     <string name="fs_up">vers le haut</string>
     <string name="fs_down">vers le bas</string>
-    <string name="fs_scroll">Défiler de %2$s pages %1$s</string>
+    <plurals name="fs_scroll">
+        <item quantity="one">Défiler de %2$d page %1$s</item>
+        <item quantity="many">Défiler de %2$d pages %1$s</item>
+        <item quantity="other">Défiler de %2$d pages %1$s</item>
+    </plurals>
     <string name="fs_search_term">Rechercher « %1$s »</string>
-    <string name="fs_read_matches">Lire jusqu’à %1$s résultats</string>
+    <plurals name="fs_read_matches">
+        <item quantity="one">Lire jusqu’à %1$d résultat</item>
+        <item quantity="many">Lire jusqu’à %1$d résultats</item>
+        <item quantity="other">Lire jusqu’à %1$d résultats</item>
+    </plurals>
     <string name="fs_read_target">Lire « %1$s »</string>
-    <string name="fs_find_target">Chercher « %2$s » sur %3$s pages au plus %1$s</string>
+    <plurals name="fs_find_target">
+        <item quantity="one">Chercher «\u00a0%2$s\u00a0» sur %3$d page au plus %1$s</item>
+        <item quantity="many">Chercher «\u00a0%2$s\u00a0» sur %3$d pages au plus %1$s</item>
+        <item quantity="other">Chercher «\u00a0%2$s\u00a0» sur %3$d pages au plus %1$s</item>
+    </plurals>
     <string name="fs_details">Ouvrir les détails</string>
     <string name="fs_expand">Ouvrir les détails et déplier le texte</string>
     <string name="fs_cancel">Annuler</string>

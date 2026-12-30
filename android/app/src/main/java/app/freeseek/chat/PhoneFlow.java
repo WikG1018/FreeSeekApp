@@ -109,14 +109,14 @@ final class PhoneFlow {
 
     String preview(Resources words) {
         String direction = words.getString(up ? R.string.fs_up : R.string.fs_down);
-        if (mode.equals("scroll")) return words.getString(R.string.fs_scroll, direction, pages);
+        if (mode.equals("scroll")) return words.getQuantityString(R.plurals.fs_scroll, pages, direction, pages);
         String what = mode.equals("search") ? words.getString(R.string.fs_search_term, query) : "";
         String separator = what.isEmpty() ? "" : "\n";
         if (readCount > 0) return what + separator + (target.isEmpty()
-            ? words.getString(R.string.fs_read_matches, readCount)
+            ? words.getQuantityString(R.plurals.fs_read_matches, readCount, readCount)
             : words.getString(R.string.fs_read_target, target));
         if (target.isEmpty()) return what;
-        return what + separator + words.getString(R.string.fs_find_target, direction, target, pages) +
+        return what + separator + words.getQuantityString(R.plurals.fs_find_target, pages, direction, target, pages) +
             (!openDetail ? "" : "\n" + words.getString(expand ? R.string.fs_expand : R.string.fs_details));
     }
 }

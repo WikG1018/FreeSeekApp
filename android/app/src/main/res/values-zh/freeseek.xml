@@ -126,10 +126,14 @@
     <string name="fs_dial">打开拨号盘</string>
     <string name="fs_share_text">选择应用分享文字</string>
     <string name="fs_event">在日历中拟新建日程</string>
-    <string name="fs_minutes">%1$s 分钟</string>
+    <plurals name="fs_minutes">
+        <item quantity="other">%1$d 分钟</item>
+    </plurals>
     <string name="fs_alarm">设置闹钟</string>
     <string name="fs_timer">设置倒计时</string>
-    <string name="fs_seconds">%1$s 秒</string>
+    <plurals name="fs_seconds">
+        <item quantity="other">%1$d 秒</item>
+    </plurals>
     <string name="fs_bluetooth">打开蓝牙设置</string>
     <string name="fs_display">打开显示设置</string>
     <string name="fs_sound">打开声音设置</string>
@@ -138,11 +142,17 @@
     <string name="fs_open_named">打开「%1$s」</string>
     <string name="fs_up">向上</string>
     <string name="fs_down">向下</string>
-    <string name="fs_scroll">%1$s翻 %2$s 页</string>
+    <plurals name="fs_scroll">
+        <item quantity="other">%1$s翻 %2$d 页</item>
+    </plurals>
     <string name="fs_search_term">搜索「%1$s」</string>
-    <string name="fs_read_matches">读取最多 %1$s 篇相关内容</string>
+    <plurals name="fs_read_matches">
+        <item quantity="other">读取最多 %1$d 篇相关内容</item>
+    </plurals>
     <string name="fs_read_target">读取「%1$s」</string>
-    <string name="fs_find_target">%1$s查找「%2$s」，最多翻 %3$s 页</string>
+    <plurals name="fs_find_target">
+        <item quantity="other">%1$s查找「%2$s」，最多翻 %3$d 页</item>
+    </plurals>
     <string name="fs_details">打开详情</string>
     <string name="fs_expand">打开详情并展开正文</string>
     <string name="fs_cancel">取消</string>

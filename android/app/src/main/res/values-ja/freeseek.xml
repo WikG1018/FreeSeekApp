@@ -128,10 +128,14 @@
     <string name="fs_dial">ダイヤルパッドを開く</string>
     <string name="fs_share_text">テキストの共有先を選択</string>
     <string name="fs_event">予定の下書きを作成</string>
-    <string name="fs_minutes">%1$s分</string>
+    <plurals name="fs_minutes">
+        <item quantity="other">%1$d分</item>
+    </plurals>
     <string name="fs_alarm">アラームを設定</string>
     <string name="fs_timer">タイマーを設定</string>
-    <string name="fs_seconds">%1$s秒</string>
+    <plurals name="fs_seconds">
+        <item quantity="other">%1$d秒</item>
+    </plurals>
     <string name="fs_bluetooth">Bluetooth 設定を開く</string>
     <string name="fs_display">画面設定を開く</string>
     <string name="fs_sound">サウンド設定を開く</string>
@@ -140,11 +144,17 @@
     <string name="fs_open_named">「%1$s」を開く</string>
     <string name="fs_up">上</string>
     <string name="fs_down">下</string>
-    <string name="fs_scroll">%1$sに%2$sページ移動</string>
+    <plurals name="fs_scroll">
+        <item quantity="other">%1$sに%2$dページ移動</item>
+    </plurals>
     <string name="fs_search_term">「%1$s」を検索</string>
-    <string name="fs_read_matches">該当する項目を最大%1$s件読む</string>
+    <plurals name="fs_read_matches">
+        <item quantity="other">該当する項目を最大%1$d件読む</item>
+    </plurals>
     <string name="fs_read_target">「%1$s」を読む</string>
-    <string name="fs_find_target">「%2$s」を%1$sに最大%3$sページ探す</string>
+    <plurals name="fs_find_target">
+        <item quantity="other">「%2$s」を%1$sに最大%3$dページ探す</item>
+    </plurals>
     <string name="fs_details">詳細を開く</string>
     <string name="fs_expand">詳細を開いて全文を表示</string>
     <string name="fs_cancel">キャンセル</string>

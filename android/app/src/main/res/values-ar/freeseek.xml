@@ -128,10 +128,24 @@
     <string name="fs_dial">فتح لوحة الاتصال</string>
     <string name="fs_share_text">مشاركة النص عبر…</string>
     <string name="fs_event">مسوّدة حدث تقويم</string>
-    <string name="fs_minutes">%1$s دقيقة</string>
+    <plurals name="fs_minutes">
+        <item quantity="zero">%1$d دقائق</item>
+        <item quantity="one">دقيقة واحدة</item>
+        <item quantity="two">دقيقتان</item>
+        <item quantity="few">%1$d دقائق</item>
+        <item quantity="many">%1$d دقيقة</item>
+        <item quantity="other">%1$d دقيقة</item>
+    </plurals>
     <string name="fs_alarm">ضبط منبّه</string>
     <string name="fs_timer">ضبط مؤقّت</string>
-    <string name="fs_seconds">%1$s ثانية</string>
+    <plurals name="fs_seconds">
+        <item quantity="zero">%1$d ثوانٍ</item>
+        <item quantity="one">ثانية واحدة</item>
+        <item quantity="two">ثانيتان</item>
+        <item quantity="few">%1$d ثوانٍ</item>
+        <item quantity="many">%1$d ثانية</item>
+        <item quantity="other">%1$d ثانية</item>
+    </plurals>
     <string name="fs_bluetooth">فتح إعدادات البلوتوث</string>
     <string name="fs_display">فتح إعدادات العرض</string>
     <string name="fs_sound">فتح إعدادات الصوت</string>
@@ -140,11 +154,32 @@
     <string name="fs_open_named">فتح «\u2068%1$s\u2069»</string>
     <string name="fs_up">لأعلى</string>
     <string name="fs_down">لأسفل</string>
-    <string name="fs_scroll">التمرير %1$s بمقدار %2$s صفحة</string>
+    <plurals name="fs_scroll">
+        <item quantity="zero">التمرير %1$s بمقدار %2$d صفحات</item>
+        <item quantity="one">التمرير %1$s بمقدار صفحة واحدة</item>
+        <item quantity="two">التمرير %1$s بمقدار صفحتين</item>
+        <item quantity="few">التمرير %1$s بمقدار %2$d صفحات</item>
+        <item quantity="many">التمرير %1$s بمقدار %2$d صفحة</item>
+        <item quantity="other">التمرير %1$s بمقدار %2$d صفحة</item>
+    </plurals>
     <string name="fs_search_term">البحث عن «\u2068%1$s\u2069»</string>
-    <string name="fs_read_matches">قراءة %1$s نتيجة مطابقة على الأكثر</string>
+    <plurals name="fs_read_matches">
+        <item quantity="zero">قراءة %1$d نتائج مطابقة على الأكثر</item>
+        <item quantity="one">قراءة نتيجة مطابقة واحدة على الأكثر</item>
+        <item quantity="two">قراءة نتيجتين مطابقتين على الأكثر</item>
+        <item quantity="few">قراءة %1$d نتائج مطابقة على الأكثر</item>
+        <item quantity="many">قراءة %1$d نتيجة مطابقة على الأكثر</item>
+        <item quantity="other">قراءة %1$d نتيجة مطابقة على الأكثر</item>
+    </plurals>
     <string name="fs_read_target">قراءة «\u2068%1$s\u2069»</string>
-    <string name="fs_find_target">البحث عن «\u2068%2$s\u2069» في \u2068%3$s\u2069 صفحات كحدّ أقصى \u2068%1$s\u2069</string>
+    <plurals name="fs_find_target">
+        <item quantity="zero">البحث عن «\u2068%2$s\u2069» في \u2068%3$d\u2069 صفحات كحدّ أقصى \u2068%1$s\u2069</item>
+        <item quantity="one">البحث عن «\u2068%2$s\u2069» في صفحة واحدة كحدّ أقصى \u2068%1$s\u2069</item>
+        <item quantity="two">البحث عن «\u2068%2$s\u2069» في صفحتين كحدّ أقصى \u2068%1$s\u2069</item>
+        <item quantity="few">البحث عن «\u2068%2$s\u2069» في \u2068%3$d\u2069 صفحات كحدّ أقصى \u2068%1$s\u2069</item>
+        <item quantity="many">البحث عن «\u2068%2$s\u2069» في \u2068%3$d\u2069 صفحة كحدّ أقصى \u2068%1$s\u2069</item>
+        <item quantity="other">البحث عن «\u2068%2$s\u2069» في \u2068%3$d\u2069 صفحة كحدّ أقصى \u2068%1$s\u2069</item>
+    </plurals>
     <string name="fs_details">فتح التفاصيل</string>
     <string name="fs_expand">فتح التفاصيل وتوسيع النص</string>
     <string name="fs_cancel">إلغاء</string>

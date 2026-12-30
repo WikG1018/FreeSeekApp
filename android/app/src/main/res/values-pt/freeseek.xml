@@ -128,10 +128,18 @@
     <string name="fs_dial">Abrir discador</string>
     <string name="fs_share_text">Compartilhar texto por…</string>
     <string name="fs_event">Rascunho de evento</string>
-    <string name="fs_minutes">%1$s min</string>
+    <plurals name="fs_minutes">
+        <item quantity="one">%1$d min</item>
+        <item quantity="many">%1$d min</item>
+        <item quantity="other">%1$d min</item>
+    </plurals>
     <string name="fs_alarm">Definir alarme</string>
     <string name="fs_timer">Definir temporizador</string>
-    <string name="fs_seconds">%1$s s</string>
+    <plurals name="fs_seconds">
+        <item quantity="one">%1$d s</item>
+        <item quantity="many">%1$d s</item>
+        <item quantity="other">%1$d s</item>
+    </plurals>
     <string name="fs_bluetooth">Abrir ajustes de Bluetooth</string>
     <string name="fs_display">Abrir ajustes da tela</string>
     <string name="fs_sound">Abrir ajustes de som</string>
@@ -140,11 +148,23 @@
     <string name="fs_open_named">Abrir “%1$s”</string>
     <string name="fs_up">para cima</string>
     <string name="fs_down">para baixo</string>
-    <string name="fs_scroll">Rolar %2$s páginas %1$s</string>
+    <plurals name="fs_scroll">
+        <item quantity="one">Rolar %2$d página %1$s</item>
+        <item quantity="many">Rolar %2$d páginas %1$s</item>
+        <item quantity="other">Rolar %2$d páginas %1$s</item>
+    </plurals>
     <string name="fs_search_term">Buscar “%1$s”</string>
-    <string name="fs_read_matches">Ler até %1$s resultados</string>
+    <plurals name="fs_read_matches">
+        <item quantity="one">Ler até %1$d resultado</item>
+        <item quantity="many">Ler até %1$d resultados</item>
+        <item quantity="other">Ler até %1$d resultados</item>
+    </plurals>
     <string name="fs_read_target">Ler “%1$s”</string>
-    <string name="fs_find_target">Procurar “%2$s” em até %3$s páginas %1$s</string>
+    <plurals name="fs_find_target">
+        <item quantity="one">Procurar “%2$s” em até %3$d página %1$s</item>
+        <item quantity="many">Procurar “%2$s” em até %3$d páginas %1$s</item>
+        <item quantity="other">Procurar “%2$s” em até %3$d páginas %1$s</item>
+    </plurals>
     <string name="fs_details">Abrir detalhes</string>
     <string name="fs_expand">Abrir detalhes e expandir o texto</string>
     <string name="fs_cancel">Cancelar</string>

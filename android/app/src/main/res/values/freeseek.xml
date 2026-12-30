@@ -126,10 +126,16 @@
     <string name="fs_dial">Open dialer</string>
     <string name="fs_share_text">Share text via…</string>
     <string name="fs_event">Draft calendar event</string>
-    <string name="fs_minutes">%1$s min</string>
+    <plurals name="fs_minutes">
+        <item quantity="one">%1$d min</item>
+        <item quantity="other">%1$d min</item>
+    </plurals>
     <string name="fs_alarm">Set alarm</string>
     <string name="fs_timer">Set timer</string>
-    <string name="fs_seconds">%1$s seconds</string>
+    <plurals name="fs_seconds">
+        <item quantity="one">%1$d second</item>
+        <item quantity="other">%1$d seconds</item>
+    </plurals>
     <string name="fs_bluetooth">Open Bluetooth settings</string>
     <string name="fs_display">Open display settings</string>
     <string name="fs_sound">Open sound settings</string>
@@ -138,11 +144,20 @@
     <string name="fs_open_named">Open “%1$s”</string>
     <string name="fs_up">up</string>
     <string name="fs_down">down</string>
-    <string name="fs_scroll">Scroll %1$s by %2$s pages</string>
+    <plurals name="fs_scroll">
+        <item quantity="one">Scroll %1$s by %2$d page</item>
+        <item quantity="other">Scroll %1$s by %2$d pages</item>
+    </plurals>
     <string name="fs_search_term">Search for “%1$s”</string>
-    <string name="fs_read_matches">Read up to %1$s matching items</string>
+    <plurals name="fs_read_matches">
+        <item quantity="one">Read up to %1$d matching item</item>
+        <item quantity="other">Read up to %1$d matching items</item>
+    </plurals>
     <string name="fs_read_target">Read “%1$s”</string>
-    <string name="fs_find_target">Look for “%2$s” · up to %3$s pages %1$s</string>
+    <plurals name="fs_find_target">
+        <item quantity="one">Look for “%2$s” · up to %3$d page %1$s</item>
+        <item quantity="other">Look for “%2$s” · up to %3$d pages %1$s</item>
+    </plurals>
     <string name="fs_details">Open details</string>
     <string name="fs_expand">Open details and expand text</string>
     <string name="fs_cancel">Cancel</string>
