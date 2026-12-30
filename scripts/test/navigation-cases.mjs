@@ -30,6 +30,55 @@ const swipe = async (page, start, end, cancel = false) => {
 
 export const runNavigationCases = async ({ run }) => {
   await run(
+    'switching reading direction keeps a hidden drawer closed and starts a swipe from the new edge',
+    async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.evaluate(() => {
+        window.__audit.settings.setApiKey('fixture')
+        window.__audit.store.newChat()
+      })
+      for (const [locale, sign] of [['ar', -1], ['zh-CN', 1]]) {
+        const result = await page.evaluate(async ({ locale, sign }) => {
+          const drawer = document.querySelector('#mobile-sider')
+          const frame = document.querySelector('[data-fs-app-frame]')
+          const target = document.querySelector('main')
+          const send = (name, x) => {
+            const point = new Touch({ identifier: 4, target, clientX: x, clientY: 230 })
+            target.dispatchEvent(new TouchEvent(name, {
+              bubbles: true,
+              cancelable: true,
+              touches: name === 'touchend' ? [] : [point],
+              changedTouches: [point],
+            }))
+          }
+          // Resolve the old side, then touch immediately, before the new layout settles.
+          drawer.getBoundingClientRect()
+          await window.__audit.settings.setLocale(locale)
+          const start = 190
+          send('touchstart', start)
+          send('touchmove', start - sign * 17)
+          const wrongDrag = frame.hasAttribute('data-sider-dragging')
+          send('touchend', start - sign * 17)
+          const wrongOpen = frame.hasAttribute('data-sider-open')
+          send('touchstart', start)
+          send('touchmove', start + sign * 17)
+          const pane = drawer.getBoundingClientRect()
+          const bounds = frame.getBoundingClientRect()
+          const shown = sign === 1 ? pane.right - bounds.left : bounds.right - pane.left
+          send('touchend', start + sign * 150)
+          return { wrongDrag, wrongOpen, shown, open: frame.hasAttribute('data-sider-open') }
+        }, { locale, sign })
+        assert.equal(result.wrongDrag, false, locale + ' caught a swipe away from the drawer')
+        assert.equal(result.wrongOpen, false, locale + ' opened on the wrong swipe')
+        assert.ok(Math.abs(result.shown - 17) < 1, locale + ' drawer jumped to ' + result.shown)
+        assert.equal(result.open, true, locale + ' missed the first swipe from the correct side')
+        await page.locator('#mobile-sider[aria-hidden="false"]').waitFor()
+        await page.keyboard.press('Escape')
+        await page.locator('#mobile-sider').waitFor({ state: 'hidden' })
+      }
+    }
+  )
+  await run(
     'drawer commits the physical release point when Android coalesces the last move',
     async (page) => {
       await page.evaluate(() => {

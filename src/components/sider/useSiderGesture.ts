@@ -161,11 +161,14 @@ export const useSiderGesture = (frameRef: RefObject<HTMLDivElement>, enabled: bo
           gesture = undefined
           return
         }
-        // A finger can catch either direction of a still moving drawer. Sample its
-        // painted edge once at horizontal lock, before disabling the transition.
+        // A hidden drawer can still be moving between edges after an RTL switch.
+        // Only a visible transition can be caught partway through by the finger.
         const { left, right, width } = drawer.getBoundingClientRect()
-        const bounds = frame.getBoundingClientRect()
-        const shown = gesture.sign === 1 ? right - bounds.left : bounds.right - left
+        let shown = 0
+        if (getComputedStyle(drawer).visibility === 'visible') {
+          const bounds = frame.getBoundingClientRect()
+          shown = gesture.sign === 1 ? right - bounds.left : bounds.right - left
+        }
         if (!width || (dx > 0 ? shown >= width - 0.5 : shown <= 0.5)) {
           gesture = undefined
           return
