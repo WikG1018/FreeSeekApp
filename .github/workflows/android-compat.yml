@@ -100,7 +100,10 @@ jobs:
           export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
-          if [ "${{ matrix.api }}" -eq 33 ]; then
+          # A smaller hosted runner can have less than 8 GiB left after installing
+          # the system image. Reserve room for that image and the emulator data disk.
+          free_kib=$(df -Pk "$ANDROID_AVD_HOME" | awk 'END { print $4 }')
+          if [ "$free_kib" -lt 20971520 ]; then
             # The emulator enforces a 6 GB data partition on Android 7 and later.
             # This runner installs prebuilt APKs and does not compile native code.
             installed=$(sdkmanager --list_installed)
@@ -114,7 +117,10 @@ jobs:
           test -s "$ANDROID_AVD_HOME/freeseek-test.ini"
           df -h "$ANDROID_AVD_HOME"
           "$ANDROID_HOME/emulator/emulator" -avd freeseek-test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
-          timeout 120 adb wait-for-device
+          if ! timeout 120 adb wait-for-device; then
+            tail -n 40 emulator.log >&2
+            exit 1
+          fi
           for i in $(seq 1 90); do
             [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
             sleep 2
