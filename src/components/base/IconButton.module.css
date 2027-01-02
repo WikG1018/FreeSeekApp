@@ -26,7 +26,8 @@
   }
 
   &:focus-visible {
-    box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
+    outline: 2px solid var(--fs-focus);
+    outline-offset: 2px;
   }
 
   &:disabled {

@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { memo, useId, useState } from 'react'
+import { memo, useEffect, useId, useRef, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
   IconDownloadOutline16,
@@ -11,6 +11,7 @@ import {
   IconTrashOutline16,
 } from '../base/icons.js'
 import {
+  prefetchSession,
   renameSession,
   selectSession,
   setSessionPinned,
@@ -42,6 +43,8 @@ export const SessionItem = memo(function SessionItem({
   const [backingUp, setBackingUp] = useState(false)
   const [backupReport, setBackupReport] = useState<Awaited<ReturnType<typeof saveHistoryBackup>>>()
   const [backupError, setBackupError] = useState<TranslationKey>()
+  const hoverPrefetch = useRef<number>()
+  useEffect(() => () => window.clearTimeout(hoverPrefetch.current), [])
   const displayTitle = session.title || t('untitledChat')
   const kindId = useId()
   const mode = session.mode ?? 'chat'
@@ -119,7 +122,28 @@ export const SessionItem = memo(function SessionItem({
           data-sider-swipe-row
           aria-current={active ? 'page' : undefined}
           aria-describedby={kindId}
+          onPointerDown={() => {
+            if (!active) {
+              window.clearTimeout(hoverPrefetch.current)
+              prefetchSession(session.id)
+            }
+          }}
+          onPointerEnter={(event) => {
+            if (!active && event.pointerType !== 'touch') {
+              window.clearTimeout(hoverPrefetch.current)
+              hoverPrefetch.current = window.setTimeout(() => prefetchSession(session.id), 35)
+            }
+          }}
+          onPointerLeave={() => {
+            window.clearTimeout(hoverPrefetch.current)
+          }}
+          onFocus={() => {
+            if (!active) {
+              prefetchSession(session.id)
+            }
+          }}
           onClick={() => {
+            window.clearTimeout(hoverPrefetch.current)
             selectSession(session.id)
             closeMobileSider()
           }}

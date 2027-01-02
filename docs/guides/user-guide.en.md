@@ -47,7 +47,7 @@ Choose 简体中文, 繁體中文, English, 日本語, 한국어, Español, Ру
 
 - On the web, connect to the internet the first time you select an additional language. If a language file fails to load, you can still read saved chats. Try again when connected.
 - Changing the interface leaves existing messages, custom persona instructions and model choices intact. Ask for a specific response language in your message. Try a short voice sample first. Speech providers differ in language support.
-- The choice is local to this device. The web app supports 13 languages. The v3.5.6 installers for Android and Windows still offer Simplified Chinese and English.
+- Your choice applies only to this device. FreeSeek supports 13 languages on Android, Windows, and the web.
 
 ## Connect a model
 
@@ -100,11 +100,13 @@ If an image expires, you can still try the source page. Repeating the search req
 
 ### When a conversation gets long
 
-On the web, you can keep a chosen number of recent exchanges in full or select a range to summarize just this once. To leave the last ten exchanges intact, enter 10 and review the count before starting. The v3.5.6 Android and Windows apps select the range automatically.
+Tap the ring above the composer and choose **Quick compress** to summarize earlier exchanges. Choose **Custom…** to pick a range or keep a set number of recent exchanges in full. For a story, you could keep the last ten exchanges and ask the model to preserve character relationships and unresolved clues. Save a template to reuse your instructions.
 
 The ring above the composer estimates how much of the model window the current request may use, including historical context and space reserved for the reply. DeepSeek lists a 1M-token window for Flash and V4 Pro. A custom model uses its configured or known limit. Conversation usage totals sum requests over time. [DeepSeek context limits](https://api-docs.deepseek.com/quick_start/pricing/)
 
-Choose **Summarize and compress context** in the chat menu or enable **Automatically compress context** in Chat preferences. Expand the summary in the chat to follow progress. The selected model summarizes older messages and may charge for this. Recent messages, your current question, and its attachments stay available. The full history stays on your device.
+Under **Settings → Chat preferences → Long chats & compression**, choose when automatic summaries start, how many recent exchanges to keep, and how detailed the summary should be. FreeSeek uses your chat model by default. If you select a different model, its provider receives the messages to summarize and may charge for them.
+
+Open the summary in the conversation to check progress, edit it, or undo compression. The original chat and attachments stay on your device. Undoing compression puts the full history back into the next request, which can exceed the model’s limit.
 
 If a section cannot be summarized, FreeSeek keeps the original text for that section and continues with later sections in the same run. Connection or service problems can pause the job. Completed summaries remain available.
 

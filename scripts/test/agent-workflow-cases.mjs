@@ -2228,7 +2228,9 @@ export const runAgentWorkflowCases = async (run) => {
             const message = JSON.stringify({ jsonrpc: '2.0', id: request.id, result })
             const sse = request.method === 'tools/call'
             return new Response(
-              sse ? 'id: tool-result\ndata:\n\ndata: ' + message + '\n\n' : message,
+              sse
+                ? 'id: tool-result\ndata:\n\ndata: ping\n\ndata: {"jsonrpc":"2.0","id":-1,"result":{}}\n\ndata: ' + message + '\n\n'
+                : message,
               {
                 headers: {
                   'Content-Type': sse ? 'text/event-stream' : 'application/json',

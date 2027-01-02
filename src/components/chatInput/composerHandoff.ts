@@ -46,6 +46,6 @@ export const applyComposerHandoff = (sessionId: string, element: HTMLElement, ed
   const motion = element.animate([
     { transform: `translate(${dx}px, ${dy}px)` },
     { transform: 'none' },
-  ], { duration: 290, easing: 'cubic-bezier(0.35, 0, 0.25, 1)' })
+  ], { duration: 310, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
   return () => motion.cancel()
 }

@@ -3,7 +3,7 @@ import { isPeakBeijing, scheduleError, type PeakSchedule } from './peakSchedule.
 import { localDayKey as dayKey } from '../utils/localDate.js'
 import type { CacheCounts, MessageUsage } from './api/types.js'
 import { addCacheCounts, recordedCache } from './api/providerUsage.js'
-import { readUsageRows } from './chat/db.js'
+import { getUsageDataVersion, getUsageResetVersion, readUsageRows } from './chat/db.js'
 import type { AssistantMessage, Session } from './chat/types.js'
 import { usageEntries, type UsageEntry } from './chat/usage.js'
 import { THIRD_PARTY_SEARCH_RATE } from './api/search.js'
@@ -354,11 +354,19 @@ export const totalCacheCounts = (value: UsageTotals): CacheCounts => ({
   input: value.measuredCacheInput,
 })
 
+const percentFormatters = new Map<string, Intl.NumberFormat>()
+const getPercentFormatter = (locale: string) => {
+  let formatter = percentFormatters.get(locale)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 })
+    percentFormatters.set(locale, formatter)
+  }
+  return formatter
+}
+
 export const formatCacheHitRate = (counts: CacheCounts | null, locale: string) =>
   counts && counts.input > 0
-    ? new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(
-        Math.max(0, Math.min(1, counts.hit / counts.input))
-      )
+    ? getPercentFormatter(locale).format(Math.max(0, Math.min(1, counts.hit / counts.input)))
     : '—'
 
 const visitUsageEntries = (
@@ -399,19 +407,55 @@ type Groups = Map<string, UsageTotals>
 const sortedDays = (days: Groups): DayUsage[] =>
   [...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, totals]) => ({ date, ...totals }))
 
-// Both views use the same entries and price snapshot. Cache only the original
-// counts, so changing a price or a time zone takes effect on the next read.
-const usageLedger = async (signal?: AbortSignal) => {
-  const pricing = usePricing.getState()
+type UsageLedger = { stats: UsageStats; models: ModelUsage[] }
+type LedgerStamp = {
+  dataVersion: number
+  pricing: PricingState
+  day: string
+  tzOffset: number
+}
+type CachedLedger = LedgerStamp & { ledger: UsageLedger }
+type InflightLedger = LedgerStamp & {
+  promise: Promise<UsageLedger>
+  controller: AbortController
+  waiters: number
+}
+
+let cachedLedger: CachedLedger | null = null
+let inflightLedger: InflightLedger | null = null
+
+const currentLedgerStamp = (): LedgerStamp => {
+  const now = new Date()
+  return {
+    dataVersion: getUsageDataVersion(),
+    pricing: usePricing.getState(),
+    day: dayKey(now.getTime()),
+    tzOffset: now.getTimezoneOffset(),
+  }
+}
+
+const sameLedgerStamp = (a: LedgerStamp, b: LedgerStamp) =>
+  a.dataVersion === b.dataVersion &&
+  a.pricing === b.pricing &&
+  a.day === b.day &&
+  a.tzOffset === b.tzOffset
+
+const computeUsageLedger = async (pricing: PricingState, signal?: AbortSignal): Promise<UsageLedger> => {
   const days: Groups = new Map()
   const total = emptyTotals()
   const sessions: SessionUsage[] = []
-  const groups = new Map<string, Omit<ModelUsage, 'days'> & { days: Groups }>()
+  const groupsByProvider = new Map<
+    string | null,
+    Map<string | null, Omit<ModelUsage, 'days'> & { days: Groups }>
+  >()
   const rows = await readUsageRows(signal)
-  const prior = rows.some(row => !row.usageOriginId && /^[0-9a-f]{32}$/.test(row.id))
-    ? await import('./sync/catalogue.js').then(sync => sync.priorUsageOrigins(rows, signal)).catch(() => undefined)
+  const prior = rows.some((row) => !row.usageOriginId && /^[0-9a-f]{32}$/.test(row.id))
+    ? await import('./sync/catalogue.js')
+        .then((sync) => sync.priorUsageOrigins(rows, signal))
+        .catch(() => undefined)
     : undefined
   const counted = new Map<string, Set<string>>()
+  let processed = 0
   for (const session of rows) {
     signal?.throwIfAborted()
     if (!session.entries.length) {
@@ -419,8 +463,11 @@ const usageLedger = async (signal?: AbortSignal) => {
     }
     const sessionTotals = emptyTotals()
     const origin = session.usageOriginId ?? prior?.get(session.id) ?? session.id
-    const requests = counted.get(origin) ?? new Set<string>()
-    counted.set(origin, requests)
+    let requests = counted.get(origin)
+    if (!requests) {
+      requests = new Set<string>()
+      counted.set(origin, requests)
+    }
     for (const entry of session.entries) {
       const request = { model: entry.requestedModel ?? entry.model ?? null }
       const { detail, priced } = estimateEntry(request, entry, pricing)
@@ -429,13 +476,18 @@ const usageLedger = async (signal?: AbortSignal) => {
       // Every chat keeps its full history. Only the cross-chat views deduplicate.
       addUsage(sessionTotals, detail, priced, cache, memory)
       if (entry.usageId) {
-        if (requests.has(entry.usageId)) { continue }
+        if (requests.has(entry.usageId)) {
+          continue
+        }
         requests.add(entry.usageId)
       }
       const date = dayKey(entry.createdAt)
-      const day = days.get(date) ?? emptyTotals()
+      let day = days.get(date)
+      if (!day) {
+        day = emptyTotals()
+        days.set(date, day)
+      }
       addUsage(day, detail, priced, cache, memory)
-      days.set(date, day)
       addUsage(total, detail, priced, cache, memory)
 
       const recorded = entry.model ?? null
@@ -445,17 +497,35 @@ const usageLedger = async (signal?: AbortSignal) => {
         providerId === 'deepseek' && recorded && flashAliases.includes(recorded)
           ? 'deepseek-flash'
           : recorded
-      const key = JSON.stringify([providerId, model])
-      let group = groups.get(key)
-      if (!group) {
-        group = { key, providerId, model, days: new Map() }
-        groups.set(key, group)
+      let providerGroups = groupsByProvider.get(providerId)
+      if (!providerGroups) {
+        providerGroups = new Map()
+        groupsByProvider.set(providerId, providerGroups)
       }
-      const modelDay = group.days.get(date) ?? emptyTotals()
+      let group = providerGroups.get(model)
+      if (!group) {
+        group = { key: JSON.stringify([providerId, model]), providerId, model, days: new Map() }
+        providerGroups.set(model, group)
+      }
+      let modelDay = group.days.get(date)
+      if (!modelDay) {
+        modelDay = emptyTotals()
+        group.days.set(date, modelDay)
+      }
       addUsage(modelDay, detail, priced, cache, memory)
-      group.days.set(date, modelDay)
+      processed += 1
+      if (processed % 2500 === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        signal?.throwIfAborted()
+      }
     }
     sessions.push({ ...sessionTotals, id: session.id, title: session.title || '' })
+  }
+  const models: ModelUsage[] = []
+  for (const providerGroups of groupsByProvider.values()) {
+    for (const group of providerGroups.values()) {
+      models.push({ ...group, days: sortedDays(group.days) })
+    }
   }
   return {
     stats: {
@@ -463,8 +533,123 @@ const usageLedger = async (signal?: AbortSignal) => {
       total,
       sessions: sessions.sort((a, b) => usageTokenCount(b) - usageTokenCount(a)),
     },
-    models: [...groups.values()].map((group) => ({ ...group, days: sortedDays(group.days) })),
+    models,
   }
+}
+
+// Both views share one versioned, single-flight ledger snapshot. Any history
+// write, price edit, day rollover or timezone change invalidates immediately.
+const usageLedger = async (signal?: AbortSignal): Promise<UsageLedger> => {
+  signal?.throwIfAborted()
+  const stamp = currentLedgerStamp()
+  if (cachedLedger && sameLedgerStamp(cachedLedger, stamp)) {
+    return cachedLedger.ledger
+  }
+  let shared = inflightLedger && !inflightLedger.controller.signal.aborted && sameLedgerStamp(inflightLedger, stamp)
+    ? inflightLedger
+    : null
+  if (!shared) {
+    const controller = new AbortController()
+    const created: InflightLedger = {
+      ...stamp,
+      controller,
+      waiters: 0,
+      promise: computeUsageLedger(stamp.pricing, controller.signal)
+        .then((ledger) => {
+          const latest = currentLedgerStamp()
+          if (sameLedgerStamp(latest, stamp)) {
+            cachedLedger = { ...stamp, ledger }
+          }
+          return ledger
+        })
+        .finally(() => {
+          if (inflightLedger === created) {
+            inflightLedger = null
+          }
+        }),
+    }
+    inflightLedger = created
+    shared = created
+  }
+  shared.waiters += 1
+  if (!signal) {
+    try {
+      return await shared.promise
+    } finally {
+      shared.waiters = Math.max(0, shared.waiters - 1)
+    }
+  }
+  return new Promise<UsageLedger>((resolve, reject) => {
+    let settled = false
+    const onAbort = () => {
+      if (settled) {
+        return
+      }
+      settled = true
+      shared.waiters = Math.max(0, shared.waiters - 1)
+      if (shared.waiters === 0) {
+        shared.controller.abort()
+      }
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    if (signal.aborted) {
+      onAbort()
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    void shared.promise.then(
+      (ledger) => {
+        if (settled) {
+          return
+        }
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        shared.waiters = Math.max(0, shared.waiters - 1)
+        resolve(ledger)
+      },
+      (error: unknown) => {
+        if (settled) {
+          return
+        }
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        shared.waiters = Math.max(0, shared.waiters - 1)
+        reject(error)
+      }
+    )
+  })
+}
+
+export const peekUsageStats = (): { stats: UsageStats; fresh: boolean } | null => {
+  if (!cachedLedger || cachedLedger.dataVersion < getUsageResetVersion()) {
+    return null
+  }
+  return {
+    stats: cachedLedger.ledger.stats,
+    fresh: sameLedgerStamp(cachedLedger, currentLedgerStamp()),
+  }
+}
+
+export const peekModelUsage = (): { models: ModelUsage[]; fresh: boolean } | null => {
+  if (!cachedLedger || cachedLedger.dataVersion < getUsageResetVersion()) {
+    return null
+  }
+  return {
+    models: cachedLedger.ledger.models,
+    fresh: sameLedgerStamp(cachedLedger, currentLedgerStamp()),
+  }
+}
+
+/** 提前计算用量账本，供悬浮/聚焦或进入设置时静默预热。 */
+export const prewarmUsageLedger = () => {
+  const stamp = currentLedgerStamp()
+  if (
+    (cachedLedger && sameLedgerStamp(cachedLedger, stamp)) ||
+    (inflightLedger && sameLedgerStamp(inflightLedger, stamp))
+  ) {
+    return
+  }
+  void usageLedger().catch(() => {})
 }
 
 export const collectUsage = async (signal?: AbortSignal): Promise<UsageStats> =>

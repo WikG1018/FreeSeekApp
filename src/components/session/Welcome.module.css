@@ -25,12 +25,18 @@
   flex-direction: column;
   align-items: center;
   gap: 14px;
+  max-height: 260px;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 
 .whales {
   display: flex;
   flex-direction: column;
   align-items: center;
+  max-height: 200px;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 .whaleButton {
   position: relative;
@@ -39,11 +45,41 @@
   border: 0;
   width: 56px;
   height: 56px;
+  max-height: 56px;
+  opacity: 1;
+  overflow: visible;
   border-radius: 13px;
   background: transparent;
   cursor: pointer;
   user-select: none;
+  transform: translate3d(0, 0, 0) scale(1);
+  transform-origin: 50% 80%;
   -webkit-tap-highlight-color: transparent;
+}
+.container[data-welcome-motion] .brand {
+  transition:
+    gap 260ms var(--fs-ease-emphasized),
+    opacity 260ms var(--fs-ease-emphasized) 30ms,
+    transform 280ms var(--fs-ease-emphasized) 30ms,
+    max-height 280ms var(--fs-ease-emphasized),
+    visibility 0s linear 0s;
+}
+.container[data-welcome-motion] .whales {
+  transition:
+    opacity 260ms var(--fs-ease-emphasized) 30ms,
+    transform 280ms var(--fs-ease-emphasized) 30ms,
+    max-height 280ms var(--fs-ease-emphasized),
+    visibility 0s linear 0s;
+}
+.container[data-welcome-motion] .whaleButton {
+  transition:
+    opacity 260ms var(--fs-ease-emphasized) 40ms,
+    transform 300ms var(--fs-ease-emphasized) 20ms,
+    max-height 280ms var(--fs-ease-emphasized),
+    visibility 0s linear 0s;
+}
+.container[data-welcome-motion] .greeting {
+  transition: margin-top 240ms var(--fs-ease-emphasized);
 }
 .whaleButton:focus {
   outline: 2px solid var(--fs-focus);
@@ -119,19 +155,86 @@
 
 .greeting {
   margin: 14px 0 0;
+  max-width: 580px;
   font-size: 24px;
   line-height: 32px;
   font-weight: 600;
   text-align: center;
+  text-wrap: balance;
   color: var(--dsw-alias-label-primary);
+}
+.greetingTrigger {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    opacity 115ms var(--fs-ease-exit),
+    transform 115ms var(--fs-ease-exit),
+    filter 115ms var(--fs-ease-exit);
+}
+.greetingTrigger:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: 3px;
+}
+.greetingTrigger[data-switching='out'] {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0) scale(0.99);
+  filter: blur(1.5px);
 }
 .greetingPart {
   display: inline-block;
   white-space: nowrap;
 }
+.greetingGlyph {
+  display: inline-block;
+}
 .greeting[data-greeting-feedback] {
   border-radius: 6px;
   background-color: var(--fs-accent-wash);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .greetingGlyph {
+    animation: greetingRise 440ms var(--fs-ease-emphasized) calc(var(--greeting-i, 0) * 24ms) both;
+  }
+}
+
+@keyframes greetingRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0) scale(0.98);
+    filter: blur(1.5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .greetingTrigger {
+    transition: none;
+  }
+  .greetingTrigger[data-switching='out'] {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+  .greetingGlyph {
+    animation: none;
+  }
 }
 
 /* 继承上下文提示：卡片形态，比胶囊更易读 */
@@ -171,17 +274,21 @@
   cursor: pointer;
   transition: background-color var(--fs-duration-fast) var(--fs-ease-out);
 
-  &:hover {
-    background: var(--fs-accent-wash);
+  @media (hover: hover) {
+    &:hover {
+      background: var(--fs-accent-wash);
+    }
   }
 
   &:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
+    outline: 2px solid var(--fs-focus);
+    outline-offset: 2px;
   }
 }
 
 .inputArea {
+  position: relative;
+  z-index: 2;
   flex: none;
   width: 100%;
 }
@@ -212,7 +319,7 @@
   align-items: center;
   justify-content: center;
   border: 1px solid var(--fs-accent-line);
-  border-radius: 999px;
+  border-radius: var(--fs-shape-chip, 999px);
   background: var(--fs-accent-wash);
   font-size: 14px;
   line-height: 18px;
@@ -223,9 +330,11 @@
     border-color var(--fs-duration-fast) var(--fs-ease-out),
     transform var(--fs-duration-fast) var(--fs-ease-out);
 
-  &:hover {
-    border-color: var(--fs-accent-fill);
-    background: var(--fs-accent-wash);
+  @media (hover: hover) {
+    &:hover {
+      border-color: var(--fs-accent-fill);
+      background: var(--fs-accent-wash);
+    }
   }
 
   &:active {
@@ -233,8 +342,8 @@
   }
 
   &:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
+    outline: 2px solid var(--fs-focus);
+    outline-offset: 2px;
   }
 }
 
@@ -244,6 +353,10 @@
     line-height: 28px;
     font-weight: 500;
   }
+}
+
+.intro {
+  display: contents;
 }
 
 @media not all and (min-width: 768px) {
@@ -262,6 +375,25 @@
     gap: 12px;
   }
 
+  /* 移动端始终维持稳定的 flex 容器，避免键盘弹出时在 display: contents 与 flex 之间跳变 */
+  .intro {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    box-sizing: border-box;
+    padding-block-start: 48px;
+    align-items: center;
+    flex-direction: column;
+    gap: 12px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .intro > * {
+    flex: none;
+  }
+
   .brand {
     margin: auto 0;
     gap: 10px;
@@ -269,15 +401,22 @@
 
   .greeting {
     margin-top: 10px;
+    font-size: 21px;
+    line-height: 29px;
+    font-weight: 560;
   }
   .whaleButton {
     width: 48px;
     height: 48px;
+    max-height: 48px;
   }
-}
-
-.intro {
-  display: contents;
+  /* 键盘展开且空间充裕时，鲸鱼与问候语保留在视野中并轻柔微收，营造专注输入质感 */
+  :global([data-ime-open]) .container[data-welcome-motion]:not([data-short]) .whaleButton {
+    transform: translate3d(0, 2px, 0) scale(0.92);
+  }
+  :global([data-ime-open]) .container[data-welcome-motion]:not([data-short]) .greeting {
+    margin-top: 6px;
+  }
 }
 
 /* Only the introduction can scroll. Composer geometry never depends on how
@@ -314,10 +453,37 @@
   gap: 6px;
   margin: 0;
 }
-.container[data-short] .whaleButton,
+.container[data-short] .whaleButton {
+  max-height: 0;
+  opacity: 0;
+  transform: translate3d(0, -6px, 0) scale(0.9);
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.container[data-welcome-motion][data-short] .whaleButton {
+  transition:
+    opacity 180ms var(--fs-ease-emphasized),
+    transform 220ms var(--fs-ease-emphasized),
+    max-height 240ms var(--fs-ease-emphasized),
+    visibility 0s linear 240ms;
+}
 .container[data-minimal] .whales,
 .container[data-minimal] .brand:not(:has(.apiKeyCta)) {
-  display: none;
+  max-height: 0;
+  opacity: 0;
+  transform: translate3d(0, -6px, 0) scale(0.96);
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.container[data-welcome-motion][data-minimal] .whales,
+.container[data-welcome-motion][data-minimal] .brand:not(:has(.apiKeyCta)) {
+  transition:
+    opacity 180ms var(--fs-ease-emphasized),
+    transform 220ms var(--fs-ease-emphasized),
+    max-height 240ms var(--fs-ease-emphasized),
+    visibility 0s linear 240ms;
 }
 .container[data-short] .greeting {
   margin: 0;
@@ -328,13 +494,52 @@
   margin: 0;
 }
 @media (max-width: 767px) {
+  .container[data-short] .welcome {
+    padding-block: var(--fs-safe-top) calc(var(--fs-safe-bottom) + 12px);
+    gap: 12px;
+  }
   .container[data-short] .intro {
     box-sizing: border-box;
-    padding-block-start: 56px;
+    padding-block-start: 48px;
+    gap: 12px;
   }
-  .container[data-short] .brand {
+  .container[data-short] .intro > :last-child {
     margin-block-end: 0;
   }
+  .container[data-short] .brand {
+    margin: auto 0;
+  }
+  .container[data-short] .greeting {
+    font-size: 21px;
+    line-height: 29px;
+  }
+}
+@media (max-width: 439px) {
+  .container[data-short] .greeting {
+    font-size: 20px;
+    line-height: 28px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .container[data-welcome-motion] .brand,
+  .container[data-welcome-motion] .whales,
+  .container[data-welcome-motion] .whaleButton,
+  .container[data-welcome-motion] .greeting,
+  .container[data-welcome-motion][data-short] .whaleButton,
+  .container[data-welcome-motion][data-minimal] .whales,
+  .container[data-welcome-motion][data-minimal] .brand:not(:has(.apiKeyCta)) {
+    transition: none;
+  }
+  :global([data-ime-open]) .container[data-welcome-motion]:not([data-short]) .whaleButton {
+    transform: none;
+  }
+}
+:global([data-ime-compact]) .container .welcome,
+:global([data-ime-compact]) .container .brand,
+:global([data-ime-compact]) .container .whales,
+:global([data-ime-compact]) .container .whaleButton,
+:global([data-ime-compact]) .container .greeting {
+  transition: none;
 }
 :global([data-ime-compact]) .container[data-short] .intro {
   display: none;

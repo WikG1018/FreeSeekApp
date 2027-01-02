@@ -8,7 +8,7 @@ Choisissez l’APK sur Android et l’installateur x64 sur Windows. Pour la vers
 
 Sur iPhone ou iPad, ouvrez la version web dans Safari, puis choisissez « Sur l’écran d’accueil » dans le menu de partage. Utilisez ensuite la même icône. Avant de changer de navigateur, exportez vos discussions dans un ZIP.
 
-> La version web propose 13 langues. Les programmes d’installation v3.5.6 pour Android et Windows proposent le chinois simplifié et l’anglais.
+> FreeSeek propose 13 langues sur Android, Windows et le Web. Vous pouvez utiliser la langue du système ou en choisir une autre dans l’application.
 
 ## Langue de l’application
 

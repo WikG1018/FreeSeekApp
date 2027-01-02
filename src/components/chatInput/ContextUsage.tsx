@@ -1,25 +1,29 @@
 import { displayLocale } from '../../i18n/numbers.js'
 import { memo, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
-import { useTranslate } from '../../i18n/index.js'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import {
   applicableSummary,
-  CONTEXT_NEAR_LIMIT,
   contextInputBudget,
   contextLength,
   contextReplyReserve,
   contextRounds,
+  describeCompressionFailure,
   estimateContextHistory,
   estimatedFileTokens,
+  estimatedSummaryTokens,
   estimatedSystemTokens,
   estimatedTokens,
   formatContextTokens,
   type ContextModel,
 } from '../../services/chat/contextCompression.js'
+import type { CompressionStyleId } from '../../services/chat/compressionSettings.js'
 import { contextReplyWasRejected, previousOfficialTurnLimit } from '../../services/chat/describe.js'
 import { EMPTY_DRAFT, getDraft, useDrafts } from '../../services/chat/drafts.js'
 import type { Session } from '../../services/chat/types.js'
 import {
+  compressSession,
+  compressionPreflight,
   replySystemPrompt,
   setSessionMemoryPaused,
   useChatStore,
@@ -29,15 +33,26 @@ import { useSettings } from '../../services/settings.js'
 import { providerModelContextLimits, providerModelLabel, useProviders } from '../../services/providers.js'
 import { IconCloseOutline16 } from '../base/icons.js'
 import { useOptionPanel } from '../base/OptionPanel.js'
+import { showToast } from '../base/toastState.js'
+import { openCustomCompression } from '../messages/customCompressionState.js'
 import { containsCredential, useAssistantLibrary } from '../../services/assistants/library.js'
 import { useChatMode, useSessionAgent } from '../session/SessionAssistant.js'
 import { SwitchRow } from '../settings/SettingsRows.js'
 import styles from './ContextUsage.module.css'
 
 const RING_LENGTH = 2 * Math.PI * 8
+const STYLE_LABEL_KEYS: Record<CompressionStyleId, TranslationKey> = {
+  balanced: 'compressionStyleBalanced',
+  technical: 'compressionStyleTechnical',
+  story: 'compressionStyleStory',
+  concise: 'compressionStyleConcise',
+}
 // Reopening the same search result should not recount the entire conversation.
 // Session snapshots are replaced on edits, branch changes and compression.
-const historyEstimates = new WeakMap<Session, { tokens: number; recentOnly?: boolean }>()
+const historyEstimates = new WeakMap<
+  Session,
+  { tokens: number; recentOnly?: boolean; roundCount: number; hasSummary: boolean }
+>()
 
 export const ContextUsage = memo(function ContextUsage({
   sessionId,
@@ -72,6 +87,10 @@ export const ContextUsage = memo(function ContextUsage({
   }, [session])
   const inheritance = useChatStore((state) => (sessionId === null ? state.inheritFrom : null))
   const locale = useSettings((state) => state.locale)
+  const compressionPrefs = useSettings((state) => state.compressionPrefs)
+  const providers = useProviders()
+  const assistantLibrary = useAssistantLibrary()
+  const importing = useChatStore((state) => state.importingHistory)
   const mode = useChatMode(sessionId)
   const draftId = useChatStore((state) => sessionId === null ? state.draftPersonaId : undefined)
   const defaultPrompt = usePersonas((state) =>
@@ -125,6 +144,8 @@ export const ContextUsage = memo(function ContextUsage({
     const estimate = {
       tokens: estimateContextHistory(rounds, summary).tokens,
       recentOnly: summary?.recentOnly,
+      roundCount: rounds.length,
+      hasSummary: Boolean(summary),
     }
     if (session) {
       historyEstimates.set(session, estimate)
@@ -181,11 +202,60 @@ export const ContextUsage = memo(function ContextUsage({
   const percent = (ratio ?? 0) < 1 ? Math.min(99, roundedPercent) : roundedPercent
   const percentText = ratio === null ? null : ratio > 0 && ratio < 0.01 ? '<1%' : `${percent}%`
   const progress = Math.min(1, ratio ?? 0)
-  const level = progress >= 1 ? 'full' : progress >= CONTEXT_NEAR_LIMIT ? 'near' : undefined
+  const visualProgress = progress > 0 ? Math.max(progress, 0.08) : 0
+  const level = progress >= 1 ? 'full' : progress >= compressionPrefs.threshold ? 'near' : undefined
   const label = percentText === null
     ? history !== undefined && connection && !limit ? t('contextUsageLimitUnknown') : title
     : t('contextUsageLabel', { percent: percentText })
   const displayModel = providerModelLabel(model, profile)
+
+  const quickCompression = useMemo(() => {
+    if (!panel.open || sessionId === null || !session || generating || importing) {
+      return undefined
+    }
+    const rounds = contextRounds(visible, session.inherited)
+    const saved = applicableSummary(session.contextSummary, rounds)
+    if (saved?.recentOnly || (rounds.length < 2 && !saved)) {
+      return undefined
+    }
+    const preflight = compressionPreflight(sessionId, providers, assistantLibrary)
+    const start = saved?.coveredRounds ?? 0
+    const end = Math.max(start, rounds.length - compressionPrefs.keepRecentRounds)
+    let estimatedSave = 0
+    if (end > start) {
+      const rawTokens = estimateContextHistory(rounds.slice(start, end)).tokens
+      estimatedSave = Math.max(
+        0,
+        rawTokens - estimatedSummaryTokens(rawTokens, compressionPrefs.density)
+      )
+    }
+    const modelPref = compressionPrefs.model
+    const modelLabel =
+      modelPref.mode === 'fixed'
+        ? providerModelLabel(
+            modelPref.model,
+            providers.profiles.find((p) => p.id === modelPref.providerId)
+          )
+        : t('compressionQuickFollowModel')
+    return {
+      canQuick: preflight.available && preflight.saves && !preflight.failure,
+      estimatedSave,
+      modelLabel,
+    }
+  }, [
+    assistantLibrary,
+    compressionPrefs.density,
+    compressionPrefs.keepRecentRounds,
+    compressionPrefs.model,
+    generating,
+    importing,
+    panel.open,
+    providers,
+    session,
+    sessionId,
+    t,
+    visible,
+  ])
 
   return (
     <>
@@ -211,15 +281,16 @@ export const ContextUsage = memo(function ContextUsage({
           >
             <circle className={styles.ringTrack} cx="10" cy="10" r="8" />
             {empty ? (
-              <circle className={styles.ringEmpty} cx="10" cy="10" r="1.7" />
+              <circle className={styles.ringEmpty} cx="10" cy="10" r="2.1" />
             ) : progress > 0 ? (
               <circle
                 className={styles.ringFill}
                 cx="10"
                 cy="10"
                 r="8"
+                strokeLinecap="round"
                 strokeDasharray={RING_LENGTH}
-                strokeDashoffset={RING_LENGTH * (1 - progress)}
+                strokeDashoffset={RING_LENGTH * (1 - visualProgress)}
                 transform="rotate(-90 10 10)"
               />
             ) : null}
@@ -292,6 +363,54 @@ export const ContextUsage = memo(function ContextUsage({
                   <dd>{formatContextTokens(reserved)}</dd>
                 </div>
               </dl>
+              {quickCompression && sessionId !== null && (
+                <div className={styles.compressQuick} data-testid="context-quick-compress">
+                  <div className={styles.compressQuickHead}>
+                    <strong>{t('compressionQuickTitle')}</strong>
+                    {quickCompression.estimatedSave > 0 && (
+                      <span className={styles.compressQuickBadge}>
+                        {t('compressionQuickSaveBadge', {
+                          tokens: formatContextTokens(quickCompression.estimatedSave),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <div className={styles.compressQuickBtns}>
+                    <button
+                      type="button"
+                      className={`${styles.compressQuickBtn} ${styles.compressQuickPrimary}`}
+                      data-panel-item=""
+                      disabled={!quickCompression.canQuick}
+                      onClick={() => {
+                        panel.close(true)
+                        void compressSession(sessionId).catch((error) => {
+                          showToast(describeCompressionFailure(error))
+                        })
+                      }}
+                    >
+                      {t('compressionQuickRun')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.compressQuickBtn} ${styles.compressQuickOutline}`}
+                      data-panel-item=""
+                      onClick={() => {
+                        panel.close(true)
+                        openCustomCompression(sessionId)
+                      }}
+                    >
+                      {t('compressionCustomOpen')}
+                    </button>
+                  </div>
+                  <p className={styles.compressQuickNote}>
+                    {t('compressionQuickDefaultHint', {
+                      keep: compressionPrefs.keepRecentRounds,
+                      style: t(STYLE_LABEL_KEYS[compressionPrefs.style]),
+                      model: quickCompression.modelLabel,
+                    })}
+                  </p>
+                </div>
+              )}
               {memoryEnabled && memoryUse && (
                 <details className={styles.memoryDetails}>
                   <summary>

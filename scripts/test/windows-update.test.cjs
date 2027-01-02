@@ -174,6 +174,11 @@ test('Windows probes a verified mirror and rejects a redirect outside the releas
   destination = 'https://other.example/fixture'
   await assert.rejects(invoke('probe', { ...check, url: mirror, offset: prefix }), /redirect refused/)
   assert.deepEqual(requested.slice(2), [mirror])
+  destination = '/relative-mirror-target'
+  const relative = await invoke('probe', { ...check, url: mirror, offset: prefix })
+  assert.equal(relative.supportsRange, true)
+  destination = 'http://[invalid-redirect'
+  await assert.rejects(invoke('probe', { ...check, url: mirror, offset: prefix }), /redirect refused/)
 })
 
 test('Windows only hands the verified installer to the system', async (t) => {

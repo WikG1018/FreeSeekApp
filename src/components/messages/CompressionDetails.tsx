@@ -28,8 +28,10 @@ import {
 } from '../../services/chat/store.js'
 import type { ContextSummary, Session } from '../../services/chat/types.js'
 import { CompressionRange } from './CompressionRange.js'
+import { openCustomCompression } from './customCompressionState.js'
 import { turnCount, type CompressionChoice } from '../../services/chat/targetedCompression.js'
 import { Button } from '../base/Button.js'
+import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openProviderModelSettings } from '../settings/settingsDialogState.js'
 import styles from './ContextSummary.module.css'
@@ -67,6 +69,7 @@ export function CompressionDetails({
   const library = useAssistantLibrary()
   const busy = useChatStore((s) => Boolean(s.streaming[id]) || s.importingHistory)
   const [restoring, setRestoring] = useState(false)
+  const [confirmRestore, setConfirmRestore] = useState(false)
   const [restoreError, setRestoreError] = useState(false)
   const [reading, setReading] = useState(false)
   const [choice, setChoice] = useState<Exclude<CompressionChoice, { kind: 'repair' }>>()
@@ -115,13 +118,14 @@ export function CompressionDetails({
   const useExisting = stoppedReply && !busy && canSendPendingWithContext(session, queue)
   const queueBusy = !!(queue?.working || queue?.editing)
   const restore = async () => {
-    if (!saved?.recentOnly) {
+    if (!saved) {
       return
     }
     setRestoreError(false)
     setRestoring(true)
     try {
       await restoreFullContext(id, saved)
+      setConfirmRestore(false)
       showToast({ key: 'compressionHistoryRestored' })
       close()
     } catch {
@@ -257,6 +261,28 @@ export function CompressionDetails({
             {t('compressionReadAction')}
           </Button>
         )}
+        {!busy && !queueBusy && !stoppedReply && !plan.failure && !plan.resumingSelection && !!rounds.length && (
+          <Button
+            size="s"
+            variant="outlined"
+            onClick={() => openCustomCompression(id)}
+          >
+            {t('compressionCustomOpen')}
+          </Button>
+        )}
+        {saved && !saved.recentOnly && !busy && !queueBusy && (
+          <Button
+            size="s"
+            variant="outlined"
+            disabled={restoring}
+            onClick={() => {
+              setRestoreError(false)
+              setConfirmRestore(true)
+            }}
+          >
+            {t('compressionRestoreAction')}
+          </Button>
+        )}
         {(actionable || stoppedReply) && (
           <Button
             size="s"
@@ -332,6 +358,36 @@ export function CompressionDetails({
           )}
         </details>
       )}
+      {confirmRestore && saved && (
+        <Modal
+          centered
+          closable
+          dismissible={!restoring}
+          title={t('compressionRestoreConfirmTitle')}
+          onClose={() => setConfirmRestore(false)}
+          footer={(closeModal) => (
+            <>
+              <Button variant="outlined" disabled={restoring} onClick={closeModal}>
+                {t('cancel')}
+              </Button>
+              <Button
+                variant="danger"
+                disabled={busy || restoring}
+                onClick={() => void restore()}
+              >
+                {t(restoring ? 'compressionRestoringHistory' : 'compressionRestoreHistory')}
+              </Button>
+            </>
+          )}
+        >
+          <p>{t('compressionRestoreConfirmBody')}</p>
+          {restoreError && (
+            <p className={styles.issue} role="alert">
+              {t('compressionRestoreHistoryFailed')}
+            </p>
+          )}
+        </Modal>
+      )}
     </div>
   )
 }
@@ -400,16 +456,29 @@ function SummaryReader({
   back: () => void
 }) {
   const t = useTranslate()
-  const [edit, setEdit] = useState<{ original: ContextSummary; text: string }>()
+  const [edit, setEdit] = useState<{
+    original: ContextSummary
+    text: string
+    supplementIndex?: number
+  }>()
   const [saving, setSaving] = useState(false)
   const [edited, setEdited] = useState(false)
   const [error, setError] = useState(false)
   const editing = edit && (edit.original === summary || saving)
-  const text = editing ? edit.text : summary.text
+  const supplementIndex = editing ? edit.supplementIndex : undefined
+  const originalText =
+    supplementIndex !== undefined
+      ? (summary.supplements?.[supplementIndex]?.text ?? '')
+      : summary.text
+  const text = editing ? edit.text : originalText
+  const maxEditChars =
+    supplementIndex !== undefined
+      ? remainingSummaryChars(summary) + originalText.length
+      : remainingSummaryChars(summary)
   const save = async () => {
     setSaving(true)
     try {
-      if (await editContextSummary(id, summary, text)) {
+      if (await editContextSummary(id, summary, text, supplementIndex)) {
         setEdit(undefined)
         setEdited(true)
       } else {
@@ -432,10 +501,14 @@ function SummaryReader({
             value={text}
             disabled={busy || saving}
             autoFocus
-            maxLength={remainingSummaryChars(summary)}
+            maxLength={maxEditChars}
             onChange={(event) => {
               setError(false)
-              setEdit({ original: summary, text: event.target.value })
+              setEdit({
+                original: summary,
+                text: event.target.value,
+                supplementIndex,
+              })
             }}
             onKeyDown={(event) => {
               if (event.key === 'Escape' && !event.nativeEvent.isComposing && !saving) {
@@ -454,14 +527,28 @@ function SummaryReader({
       ) : (
         <div className={styles.summaryText} data-scroll-edge="">
           {summary.text}
-          {summary.supplements?.map((note) => (
+          {summary.supplements?.map((note, index) => (
             <section className={styles.supplement} key={note.ranges[0].start}>
-              <small>
-                {t('compressionRecoveredTurns', {
-                  ranges: note.ranges.map(formatSummaryRoundRange).join(', '),
-                  date: new Date(note.firstAt).toLocaleDateString(displayLocale()),
-                })}
-              </small>
+              <div className={styles.supplementHead}>
+                <small>
+                  {t('compressionRecoveredTurns', {
+                    ranges: note.ranges.map(formatSummaryRoundRange).join(', '),
+                    date: new Date(note.firstAt).toLocaleDateString(displayLocale()),
+                  })}
+                </small>
+                <button
+                  type="button"
+                  className={styles.supplementEditBtn}
+                  disabled={busy}
+                  onClick={() => {
+                    setEdited(false)
+                    setError(false)
+                    setEdit({ original: summary, text: note.text, supplementIndex: index })
+                  }}
+                >
+                  {t('compressionEditSupplement')}
+                </button>
+              </div>
               {note.text}
             </section>
           ))}
@@ -486,7 +573,7 @@ function SummaryReader({
         {editing ? (
           <Button
             size="s"
-            disabled={busy || saving || !text.trim() || text.trim() === summary.text}
+            disabled={busy || saving || !text.trim() || text.trim() === originalText}
             onClick={() => void save()}
           >
             {t('compressionSave')}
@@ -498,6 +585,7 @@ function SummaryReader({
             disabled={busy}
             onClick={() => {
               setEdited(false)
+              setError(false)
               setEdit({ original: summary, text: summary.text })
             }}
           >

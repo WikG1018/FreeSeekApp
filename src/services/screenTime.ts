@@ -70,6 +70,7 @@ let active: ReturnType<typeof sample> | null = null
 let viewingChat: string | null = null
 let pending = new Map<string, DurationCounter>()
 let stored = new Map<string, DurationCounter>()
+let hasFullSnapshot = false
 let queue = Promise.resolve()
 
 const addPending = (key: string, value: DurationCounter) => {
@@ -246,6 +247,41 @@ export const bindScreenTime = (onCheckpoint?: () => void) => {
   }
 }
 
+const snapshotFromMemory = (includeChats: boolean, durable: boolean) => {
+  const counter = (key: string) =>
+    addCounter(stored.get(key) ?? emptyCounter(), pending.get(key) ?? emptyCounter())
+  const chats = new Map<string, DurationCounter>()
+  if (includeChats) {
+    for (const key of new Set([...stored.keys(), ...pending.keys()])) {
+      if (key.startsWith(CHAT_PREFIX)) {
+        chats.set(key.slice(CHAT_PREFIX.length), counter(key))
+      }
+    }
+  }
+  return { overall: counter(APP), chats, durable }
+}
+
+export const peekScreenTime = () => {
+  if (!hasFullSnapshot) {
+    return null
+  }
+  checkpoint()
+  return snapshotFromMemory(true, true)
+}
+
+let prewarmingScreenTime = false
+export const prewarmScreenTime = () => {
+  if (hasFullSnapshot || prewarmingScreenTime) {
+    return
+  }
+  prewarmingScreenTime = true
+  void readScreenTime(true)
+    .catch(() => {})
+    .finally(() => {
+      prewarmingScreenTime = false
+    })
+}
+
 /** Dashboard refreshes can read the single app counter without scanning every chat. */
 export const readScreenTime = (includeChats: boolean) => {
   checkpoint()
@@ -258,22 +294,13 @@ export const readScreenTime = (includeChats: boolean) => {
         const [keys, values] = await Promise.all([tx.store.getAllKeys(), tx.store.getAll()])
         await tx.done
         stored = new Map(keys.map((key, index) => [key, values[index]]))
+        hasFullSnapshot = true
       } else {
         stored.set(APP, (await db.get('counters', APP)) ?? emptyCounter())
       }
     } catch {
       durable = false
     }
-    const counter = (key: string) =>
-      addCounter(stored.get(key) ?? emptyCounter(), pending.get(key) ?? emptyCounter())
-    const chats = new Map<string, DurationCounter>()
-    if (includeChats) {
-      for (const key of new Set([...stored.keys(), ...pending.keys()])) {
-        if (key.startsWith(CHAT_PREFIX)) {
-          chats.set(key.slice(CHAT_PREFIX.length), counter(key))
-        }
-      }
-    }
-    return { overall: counter(APP), chats, durable }
+    return snapshotFromMemory(includeChats, durable)
   })
 }

@@ -8,7 +8,7 @@ Chọn tệp APK cho Android hoặc bộ cài x64 cho Windows. Bản web cần n
 
 Trên iPhone hoặc iPad, hãy mở bản web bằng Safari và chọn Thêm vào Màn hình chính trong menu Chia sẻ. Lần sau hãy mở lại từ cùng biểu tượng và xuất tệp ZIP trước khi đổi trình duyệt.
 
-> Bản web hỗ trợ 13 ngôn ngữ. Bộ cài v3.5.6 cho Android và Windows vẫn chỉ có tiếng Trung giản thể và tiếng Anh.
+> FreeSeek hỗ trợ 13 ngôn ngữ trên Android, Windows và web. Bạn có thể dùng ngôn ngữ hệ thống hoặc chọn ngôn ngữ khác cho ứng dụng.
 
 ## Ngôn ngữ ứng dụng
 

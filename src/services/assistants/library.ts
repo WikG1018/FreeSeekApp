@@ -328,7 +328,7 @@ export const containsCredential = (text: string) => {
     return true
   }
   if (
-    /\b(?:sk[-_]|t?tp-|gh[pousr]_|github_pat_)[a-z0-9_-]{16,}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bbearer\s+[a-z0-9._~+/-]{16,}/i.test(
+    /\b(?:sk[-_]|t?tp-|gh[pousr]_|github_pat_|hf_|xox[baprs]-)[a-z0-9_-]{16,}\b|\bAIza[0-9A-Za-z_-]{33,45}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bbearer\s+[a-z0-9._~+/-]{16,}/i.test(
       text
     )
   ) {
@@ -1040,6 +1040,7 @@ export const memoryResult = (result: MemoryResult, completed: string[] = []) =>
     completedAt: Date.now(),
     jobs: completed.length ? s.jobs.filter((j) => !completed.includes(j.id)) : s.jobs,
   }))
+const MAX_DECISION_JOBS = 100
 export const addMemoryJob = (item: PendingMemory, allowed: () => boolean) =>
   change((s) => {
     if (
@@ -1053,9 +1054,18 @@ export const addMemoryJob = (item: PendingMemory, allowed: () => boolean) =>
       return s
     }
 
+    const nextJobs = [item, ...s.jobs]
+    let decisionsSeen = 0
+    const boundedJobs = nextJobs.filter((j) => {
+      if (j.kind !== 'decision') {
+        return true
+      }
+      decisionsSeen += 1
+      return decisionsSeen <= MAX_DECISION_JOBS
+    })
     return {
       ...s,
-      jobs: [item, ...s.jobs],
+      jobs: boundedJobs,
       ...(item.kind === 'hint' && { result: 'waiting' as const }),
     }
   })
@@ -1268,9 +1278,12 @@ export const clearSensitiveMemories = () =>
 
 export const markCloudMemory = (cloudMemoryWritten: boolean) =>
   change((s) => (!!s.cloudMemoryWritten === cloudMemoryWritten ? s : { ...s, cloudMemoryWritten }))
-export const clearPendingHints = () =>
-  change((s) =>
-    s.jobs.some((j) => j.kind === 'hint')
-      ? { ...s, jobs: s.jobs.filter((j) => j.kind !== 'hint'), result: 'cancelled' }
+export const clearPendingHints = (providerId?: string) =>
+  change((s) => {
+    // Grants are "deepseek:<origin>" or "<profile id>:<revision>".
+    const matches = (j: PendingMemory) =>
+      j.kind === 'hint' && (providerId === undefined || j.connection.split(':', 1)[0] === providerId)
+    return s.jobs.some(matches)
+      ? { ...s, jobs: s.jobs.filter((j) => !matches(j)), result: 'cancelled' }
       : s
-  )
+  })

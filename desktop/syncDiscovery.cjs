@@ -17,7 +17,7 @@ module.exports = function discovery(local, isPrivate, failure, udp = dgram) {
     clearTimeout(timer)
     pending?.reject(failure('SYNC_CLOSED'))
     pending = null
-    try { socket.close() } catch {}
+    try { socket.close() } catch { /* ignore already-closed socket */ }
   }
   const reset = () => {
     clearTimeout(timer)

@@ -101,7 +101,12 @@ export const createMcpClient = (connection: Pick<McpConnection, 'endpoint' | 'ke
           if (!data.trim()) {
             continue
           }
-          const candidate = record(JSON.parse(data))
+          let candidate: Json
+          try {
+            candidate = record(JSON.parse(data))
+          } catch {
+            continue
+          }
           if (candidate.id === id) {
             message = candidate
             break
@@ -110,7 +115,18 @@ export const createMcpClient = (connection: Pick<McpConnection, 'endpoint' | 'ke
       } else {
         message = await readJson(reply)
       }
-      if (!message || message.id !== id || message.error || !message.result) {
+      if (!message || message.id !== id) {
+        throw new Error('Invalid MCP tool response')
+      }
+      if (message.error) {
+        const code = record(message.error).code
+        throw new Error(
+          typeof code === 'number' && Number.isInteger(code)
+            ? 'MCP error ' + code
+            : 'Invalid MCP tool response'
+        )
+      }
+      if (!message.result) {
         throw new Error('Invalid MCP tool response')
       }
       controller.signal.throwIfAborted()

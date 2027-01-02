@@ -15,6 +15,16 @@ import { geminiSettings, type GeminiSpeechSettings } from './speech/geminiVoices
 import { DEFAULT_EXTRA_VOICE, DEFAULT_NARRATOR_VOICE, MIMO_PRESET_VOICES, type MiMoPresetVoice } from './speech/roleMarkers.js'
 import { defaultAgentTools, type AgentTool, type AgentToolPolicy } from './tasks/policy.js'
 import { normalizeLocation, type UserLocation } from './location.js'
+import { createId } from '../utils/id.js'
+import {
+  COMPRESSION_TEMPLATE_LIMIT,
+  DEFAULT_COMPRESSION_PREFERENCES,
+  normalizeCompressionPreferences,
+  sanitizeCompressionInstruction,
+  sanitizeTemplateName,
+  type CompressionPreferences,
+  type CompressionTemplate,
+} from './chat/compressionSettings.js'
 
 export type { Locale, LanguagePreference } from '../i18n/locales.js'
 
@@ -83,6 +93,7 @@ type Settings = {
   /** 欢迎页显示浮岛背景插画。 */
   showWelcomeIsle: boolean
   autoCompress: boolean
+  compressionPrefs: CompressionPreferences
   showModelSwitcher: boolean
   showReasoningPicker: boolean
   askChatMode: boolean
@@ -111,6 +122,7 @@ const KEYS = {
   showUsage: 'freeseek:show-usage',
   showWelcomeIsle: 'freeseek:show-welcome-isle',
   autoCompress: 'freeseek:auto-compress',
+  compressionPrefs: 'freeseek:compression-prefs',
   showModelSwitcher: 'freeseek:show-model-switcher',
   showReasoningPicker: 'freeseek:show-reasoning-picker',
   askChatMode: 'freeseek:ask-chat-mode',
@@ -252,6 +264,14 @@ const initialRoleVoice = (): RoleVoiceSettings => {
   return DEFAULT_ROLE_VOICE
 }
 
+const initialCompressionPrefs = (): CompressionPreferences => {
+  try {
+    return normalizeCompressionPreferences(JSON.parse(read(KEYS.compressionPrefs) ?? 'null'))
+  } catch {
+    return { ...DEFAULT_COMPRESSION_PREFERENCES, templates: [] }
+  }
+}
+
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
   locale: isReady(initialLanguage) ? initialLanguage : 'en-US',
@@ -270,6 +290,7 @@ export const useSettings = create<Settings>(() => ({
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   siderOrder: read(KEYS.siderOrder) === 'type' ? 'type' : 'recent',
   autoCompress: read(KEYS.autoCompress) === 'true',
+  compressionPrefs: initialCompressionPrefs(),
   showUsage: read(KEYS.showUsage) !== 'false',
   showWelcomeIsle: read(KEYS.showWelcomeIsle) !== 'false',
   showModelSwitcher: read(KEYS.showModelSwitcher) === 'true',
@@ -341,6 +362,13 @@ useSettings.subscribe((current, previous) => {
     changes.independentSearchEnabled = current.thirdPartySearch.enabled
     changes.searchKeySource = current.thirdPartySearch.keySource
     changes.separateSearchKeyConfigured = Boolean(current.thirdPartySearch.apiKey)
+  }
+  if (current.compressionPrefs !== previous.compressionPrefs) {
+    changes.compressionThreshold = current.compressionPrefs.threshold
+    changes.compressionKeepRecent = current.compressionPrefs.keepRecentRounds
+    changes.compressionStyle = current.compressionPrefs.style
+    changes.compressionDensity = current.compressionPrefs.density
+    changes.compressionModelMode = current.compressionPrefs.model.mode
   }
   if (Object.keys(changes).length) {
     logEvent('settings', 'preferences.changed', changes)
@@ -662,4 +690,55 @@ export const setAutoCompress = (autoCompress: boolean) => {
   }
   useSettings.setState({ autoCompress })
   return true
+}
+
+export const setCompressionPrefs = (patch: Partial<CompressionPreferences>): boolean => {
+  const next = normalizeCompressionPreferences({
+    ...useSettings.getState().compressionPrefs,
+    ...patch,
+  })
+  if (!write(KEYS.compressionPrefs, JSON.stringify(next))) {
+    return false
+  }
+  useSettings.setState({ compressionPrefs: next })
+  return true
+}
+
+export const saveCompressionTemplate = (
+  draft: Omit<CompressionTemplate, 'id'> & { id?: string }
+): CompressionTemplate | null => {
+  const current = useSettings.getState().compressionPrefs
+  const name = sanitizeTemplateName(draft.name)
+  const instruction = sanitizeCompressionInstruction(draft.instruction)
+  if (!name || !instruction) {
+    return null
+  }
+  const existingIndex = draft.id ? current.templates.findIndex((t) => t.id === draft.id) : -1
+  if (existingIndex < 0 && current.templates.length >= COMPRESSION_TEMPLATE_LIMIT) {
+    return null
+  }
+  const entry: CompressionTemplate = {
+    id: existingIndex >= 0 ? current.templates[existingIndex].id : createId(),
+    name,
+    instruction,
+    style: draft.style,
+    density: draft.density,
+  }
+  const templates =
+    existingIndex >= 0
+      ? current.templates.map((t, i) => (i === existingIndex ? entry : t))
+      : [...current.templates, entry]
+  return setCompressionPrefs({ templates }) ? entry : null
+}
+
+export const deleteCompressionTemplate = (id: string): boolean => {
+  const current = useSettings.getState().compressionPrefs
+  const templates = current.templates.filter((t) => t.id !== id)
+  if (templates.length === current.templates.length) {
+    return true
+  }
+  return setCompressionPrefs({
+    templates,
+    activeTemplateId: current.activeTemplateId === id ? null : current.activeTemplateId,
+  })
 }

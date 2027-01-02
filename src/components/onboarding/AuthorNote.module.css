@@ -121,7 +121,7 @@
   margin-top: 19px;
   color: var(--note-signature);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1.45;
 }
 .signature::before {

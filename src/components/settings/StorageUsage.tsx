@@ -33,10 +33,27 @@ const readUsage = async (): Promise<Usage | null> => {
   return validBytes(estimate?.usage) ? { total: estimate.usage } : null
 }
 
+let cachedStorageUsage: Usage | null | undefined
+let cachedPhotoSize: number | undefined
+
+export const prewarmStorageUsage = () => {
+  void refreshStorageHeadroom()
+  void readUsage()
+    .catch(() => null)
+    .then((result) => {
+      cachedStorageUsage = result
+    })
+  void pictureCacheBytes()
+    .then((bytes) => {
+      cachedPhotoSize = bytes
+    })
+    .catch(() => {})
+}
+
 export const StorageUsage = () => {
   const t = useTranslate()
-  const [usage, setUsage] = useState<Usage | null>()
-  const [photoSize, setPhotoSize] = useState(0)
+  const [usage, setUsage] = useState<Usage | null | undefined>(() => cachedStorageUsage)
+  const [photoSize, setPhotoSize] = useState(() => cachedPhotoSize ?? 0)
   const [cacheStatus, setCacheStatus] = useState<'idle' | 'clearing' | 'readFailed' | 'clearFailed'>('idle')
   const cacheRequest = useRef(0)
   const [revision, setRevision] = useState(0)
@@ -50,6 +67,7 @@ export const StorageUsage = () => {
         return
       }
       setPhotoSize(0)
+      cachedPhotoSize = 0
       setCacheStatus('idle')
       setRevision((value) => value + 1)
     } catch {
@@ -63,6 +81,7 @@ export const StorageUsage = () => {
     const request = ++cacheRequest.current
     void pictureCacheBytes()
       .then((bytes) => {
+        cachedPhotoSize = bytes
         if (active && request === cacheRequest.current) {
           setPhotoSize(bytes)
           setCacheStatus('idle')
@@ -77,6 +96,7 @@ export const StorageUsage = () => {
     void readUsage()
       .catch(() => null)
       .then((result) => {
+        cachedStorageUsage = result
         if (active) {
           setUsage(result)
         }

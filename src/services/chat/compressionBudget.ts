@@ -8,6 +8,7 @@ import {
   type Connection,
 } from '../providers.js'
 import { acceptedModelInput, cachedProviderLimits } from '../providerCatalogLimits.js'
+import { compressionDensityRatios, type CompressionDensity } from './compressionSettings.js'
 
 export const DEFAULT_COMPRESSION_WINDOW = 32_768
 const DEFAULT_SUMMARY_OUTPUT = 32_768
@@ -112,6 +113,7 @@ export type CompressionBudgetInput = {
   fitMaterial?: boolean
   /** The service's input count for this same material, including cached tokens when reported. */
   reportedInputTokens?: number
+  density?: CompressionDensity
   stage: 'leaf' | 'merge'
 }
 
@@ -129,16 +131,23 @@ export type CompressionBudget = {
   safetyTokens: number
 }
 
-const summaryRatio = (stage: CompressionBudgetInput['stage']) => (stage === 'leaf' ? 10 : 5)
+const summaryRatio = (
+  stage: CompressionBudgetInput['stage'],
+  density: CompressionDensity = 'balanced'
+) => {
+  const ratios = compressionDensityRatios(density)
+  return stage === 'leaf' ? ratios.leaf : ratios.merge
+}
 
 export const compressionWritingTarget = (
   stage: CompressionBudgetInput['stage'],
-  material: number
+  material: number,
+  density: CompressionDensity = 'balanced'
 ) =>
   Math.max(
     8,
     Math.min(
-      Math.max(96, Math.ceil(material / summaryRatio(stage))),
+      Math.max(96, Math.ceil(material / summaryRatio(stage, density))),
       Math.floor(material * 0.8),
       DEFAULT_SUMMARY_OUTPUT
     )
@@ -204,7 +213,8 @@ export const planCompressionBudget = (
 
   const writingTarget = compressionWritingTarget(
     input.stage,
-    input.writingMaterialTokens ?? materialTokens
+    input.writingMaterialTokens ?? materialTokens,
+    input.density
   )
   const initialRoom = unknown
     ? Math.min(1_024, 256 + Math.ceil(materialTokens / 4))
@@ -232,7 +242,7 @@ export const planCompressionBudget = (
   const segmentTokens = Math.min(
     materialTokens,
     inputTokens - framing,
-    outputTokens * summaryRatio(input.stage)
+    Math.ceil(outputTokens * summaryRatio(input.stage, input.density))
   )
   return { windowTokens, inputTokens, outputTokens, targetTokens, segmentTokens, safetyTokens }
 }

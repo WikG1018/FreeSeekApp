@@ -24,7 +24,16 @@
     "drafts": "有草稿文字还没保存",
     "draftDetail": "现在退出会丢失未保存的草稿内容。可以先返回应用，发送或另存这些内容。",
     "returnToApp": "返回应用",
-    "exitAnyway": "仍然退出"
+    "exitAnyway": "仍然退出",
+    "goalSaveFailed": "未能保存目标进度，请重试。",
+    "goalTrayRunning": "FreeSeek · 目标在后台运行",
+    "openApp": "打开 FreeSeek",
+    "pauseGoal": "暂停目标",
+    "pauseAndQuit": "暂停并退出",
+    "quitApp": "退出 FreeSeek",
+    "goalRunning": "目标仍在运行",
+    "continueInTray": "继续在托盘运行",
+    "cancel": "取消"
   },
   "en-US": {
     "file": "File",
@@ -51,7 +60,16 @@
     "drafts": "Some draft text could not be saved",
     "draftDetail": "Unsaved draft content will be lost on exit. Return to FreeSeek to send or save it first.",
     "returnToApp": "Return to FreeSeek",
-    "exitAnyway": "Exit anyway"
+    "exitAnyway": "Exit anyway",
+    "goalSaveFailed": "Could not save goal progress. Please try again.",
+    "goalTrayRunning": "FreeSeek · Goal is running",
+    "openApp": "Open FreeSeek",
+    "pauseGoal": "Pause goal",
+    "pauseAndQuit": "Pause and quit",
+    "quitApp": "Quit FreeSeek",
+    "goalRunning": "Your goal is running",
+    "continueInTray": "Continue in tray",
+    "cancel": "Cancel"
   },
   "zh-TW": {
     "file": "檔案",
@@ -78,7 +96,16 @@
     "drafts": "部分草稿文字還沒儲存",
     "draftDetail": "現在結束會遺失未儲存的草稿。可返回應用程式先傳送或另存。",
     "returnToApp": "返回應用程式",
-    "exitAnyway": "仍要結束"
+    "exitAnyway": "仍要結束",
+    "goalSaveFailed": "未能儲存目標進度，請重試。",
+    "goalTrayRunning": "FreeSeek · 目標正在背景執行",
+    "openApp": "開啟 FreeSeek",
+    "pauseGoal": "暫停目標",
+    "pauseAndQuit": "暫停並結束",
+    "quitApp": "結束 FreeSeek",
+    "goalRunning": "目標仍在執行",
+    "continueInTray": "在系統列繼續執行",
+    "cancel": "取消"
   },
   "ja-JP": {
     "file": "ファイル",
@@ -105,7 +132,16 @@
     "drafts": "未保存の下書きがあります",
     "draftDetail": "終了すると未保存の下書きが失われます。FreeSeek に戻って送信または保存してください。",
     "returnToApp": "FreeSeek に戻る",
-    "exitAnyway": "終了する"
+    "exitAnyway": "終了する",
+    "goalSaveFailed": "目標の進行状況を保存できませんでした。もう一度お試しください。",
+    "goalTrayRunning": "FreeSeek · 目標を実行中",
+    "openApp": "FreeSeek を開く",
+    "pauseGoal": "目標を一時停止",
+    "pauseAndQuit": "一時停止して終了",
+    "quitApp": "FreeSeek を終了",
+    "goalRunning": "目標を実行中です",
+    "continueInTray": "トレイで実行を続ける",
+    "cancel": "キャンセル"
   },
   "ko-KR": {
     "file": "파일",
@@ -132,7 +168,16 @@
     "drafts": "일부 초안을 저장하지 못했습니다",
     "draftDetail": "지금 종료하면 저장되지 않은 초안이 사라집니다. 먼저 FreeSeek으로 돌아가 보내거나 저장하세요.",
     "returnToApp": "앱으로 돌아가기",
-    "exitAnyway": "그래도 종료"
+    "exitAnyway": "그래도 종료",
+    "goalSaveFailed": "목표 진행 상태를 저장하지 못했습니다. 다시 시도해 주세요.",
+    "goalTrayRunning": "FreeSeek · 목표 실행 중",
+    "openApp": "FreeSeek 열기",
+    "pauseGoal": "목표 일시 중지",
+    "pauseAndQuit": "일시 중지하고 종료",
+    "quitApp": "FreeSeek 종료",
+    "goalRunning": "목표가 실행 중입니다",
+    "continueInTray": "트레이에서 계속 실행",
+    "cancel": "취소"
   },
   "es-ES": {
     "file": "Archivo",
@@ -159,7 +204,16 @@
     "drafts": "Parte del borrador no se ha guardado",
     "draftDetail": "Si sales, perderás lo que no hayas guardado. Vuelve a FreeSeek para guardarlo o enviarlo.",
     "returnToApp": "Volver a FreeSeek",
-    "exitAnyway": "Salir de todos modos"
+    "exitAnyway": "Salir de todos modos",
+    "goalSaveFailed": "No se pudo guardar el progreso del objetivo. Inténtalo de nuevo.",
+    "goalTrayRunning": "FreeSeek · Objetivo en ejecución",
+    "openApp": "Abrir FreeSeek",
+    "pauseGoal": "Pausar objetivo",
+    "pauseAndQuit": "Pausar y salir",
+    "quitApp": "Salir de FreeSeek",
+    "goalRunning": "El objetivo sigue en ejecución",
+    "continueInTray": "Seguir en la bandeja",
+    "cancel": "Cancelar"
   },
   "ru-RU": {
     "file": "Файл",
@@ -186,7 +240,16 @@
     "drafts": "Не удалось сохранить текст черновика",
     "draftDetail": "При выходе несохранённые черновики будут потеряны. Вернитесь в FreeSeek, чтобы отправить или сохранить их.",
     "returnToApp": "Вернуться в FreeSeek",
-    "exitAnyway": "Всё равно выйти"
+    "exitAnyway": "Всё равно выйти",
+    "goalSaveFailed": "Не удалось сохранить прогресс цели. Попробуйте ещё раз.",
+    "goalTrayRunning": "FreeSeek · Цель выполняется",
+    "openApp": "Открыть FreeSeek",
+    "pauseGoal": "Приостановить цель",
+    "pauseAndQuit": "Приостановить и выйти",
+    "quitApp": "Выйти из FreeSeek",
+    "goalRunning": "Цель ещё выполняется",
+    "continueInTray": "Продолжить в трее",
+    "cancel": "Отмена"
   },
   "pt-BR": {
     "file": "Arquivo",
@@ -213,7 +276,16 @@
     "drafts": "Há texto de rascunho não salvo",
     "draftDetail": "Ao sair, você perderá os rascunhos não salvos. Volte ao FreeSeek para enviá-los ou salvá-los.",
     "returnToApp": "Voltar ao FreeSeek",
-    "exitAnyway": "Sair mesmo assim"
+    "exitAnyway": "Sair mesmo assim",
+    "goalSaveFailed": "Não foi possível salvar o progresso do objetivo. Tente novamente.",
+    "goalTrayRunning": "FreeSeek · Objetivo em execução",
+    "openApp": "Abrir FreeSeek",
+    "pauseGoal": "Pausar objetivo",
+    "pauseAndQuit": "Pausar e sair",
+    "quitApp": "Sair do FreeSeek",
+    "goalRunning": "Seu objetivo está em execução",
+    "continueInTray": "Continuar na bandeja",
+    "cancel": "Cancelar"
   },
   "fr-FR": {
     "file": "Fichier",
@@ -240,7 +312,16 @@
     "drafts": "Du texte de brouillon n’a pas été enregistré",
     "draftDetail": "Les brouillons non enregistrés seront perdus. Revenez dans FreeSeek pour les envoyer ou les enregistrer.",
     "returnToApp": "Revenir à FreeSeek",
-    "exitAnyway": "Quitter quand même"
+    "exitAnyway": "Quitter quand même",
+    "goalSaveFailed": "Impossible d’enregistrer l’avancement de l’objectif. Veuillez réessayer.",
+    "goalTrayRunning": "FreeSeek · Objectif en cours",
+    "openApp": "Ouvrir FreeSeek",
+    "pauseGoal": "Mettre l’objectif en pause",
+    "pauseAndQuit": "Mettre en pause et quitter",
+    "quitApp": "Quitter FreeSeek",
+    "goalRunning": "Votre objectif est en cours",
+    "continueInTray": "Continuer dans la zone de notification",
+    "cancel": "Annuler"
   },
   "de-DE": {
     "file": "Datei",
@@ -267,7 +348,16 @@
     "drafts": "Entwurfstext wurde nicht gespeichert",
     "draftDetail": "Beim Beenden gehen ungespeicherte Entwürfe verloren. Kehre zu FreeSeek zurück und speichere oder sende sie.",
     "returnToApp": "Zurück zu FreeSeek",
-    "exitAnyway": "Trotzdem beenden"
+    "exitAnyway": "Trotzdem beenden",
+    "goalSaveFailed": "Zielfortschritt konnte nicht gespeichert werden. Bitte erneut versuchen.",
+    "goalTrayRunning": "FreeSeek · Ziel läuft",
+    "openApp": "FreeSeek öffnen",
+    "pauseGoal": "Ziel pausieren",
+    "pauseAndQuit": "Pausieren und beenden",
+    "quitApp": "FreeSeek beenden",
+    "goalRunning": "Dein Ziel läuft noch",
+    "continueInTray": "Im Infobereich weiterführen",
+    "cancel": "Abbrechen"
   },
   "id-ID": {
     "file": "File",
@@ -294,7 +384,16 @@
     "drafts": "Ada teks draf yang gagal disimpan",
     "draftDetail": "Draf yang belum disimpan akan hilang saat keluar. Kembali ke FreeSeek untuk mengirim atau menyimpannya.",
     "returnToApp": "Kembali ke FreeSeek",
-    "exitAnyway": "Tetap keluar"
+    "exitAnyway": "Tetap keluar",
+    "goalSaveFailed": "Gagal menyimpan progres tujuan. Silakan coba lagi.",
+    "goalTrayRunning": "FreeSeek · Tujuan sedang berjalan",
+    "openApp": "Buka FreeSeek",
+    "pauseGoal": "Jeda tujuan",
+    "pauseAndQuit": "Jeda dan keluar",
+    "quitApp": "Keluar dari FreeSeek",
+    "goalRunning": "Tujuan sedang berjalan",
+    "continueInTray": "Lanjutkan di baki sistem",
+    "cancel": "Batal"
   },
   "vi-VN": {
     "file": "Tệp",
@@ -321,7 +420,16 @@
     "drafts": "Một số nội dung nháp chưa lưu",
     "draftDetail": "Thoát lúc này sẽ làm mất nội dung nháp chưa lưu. Quay lại FreeSeek để gửi hoặc lưu trước.",
     "returnToApp": "Quay lại FreeSeek",
-    "exitAnyway": "Vẫn thoát"
+    "exitAnyway": "Vẫn thoát",
+    "goalSaveFailed": "Không thể lưu tiến độ mục tiêu. Vui lòng thử lại.",
+    "goalTrayRunning": "FreeSeek · Mục tiêu đang chạy",
+    "openApp": "Mở FreeSeek",
+    "pauseGoal": "Tạm dừng mục tiêu",
+    "pauseAndQuit": "Tạm dừng và thoát",
+    "quitApp": "Thoát FreeSeek",
+    "goalRunning": "Mục tiêu vẫn đang chạy",
+    "continueInTray": "Tiếp tục ở khay hệ thống",
+    "cancel": "Hủy"
   },
   "ar": {
     "file": "ملف",
@@ -348,6 +456,15 @@
     "drafts": "تعذّر حفظ بعض نصوص المسوّدات",
     "draftDetail": "سيضيع محتوى المسوّدات غير المحفوظ عند الخروج. عُد إلى FreeSeek لإرساله أو حفظه أولًا.",
     "returnToApp": "العودة إلى FreeSeek",
-    "exitAnyway": "الخروج على أي حال"
+    "exitAnyway": "الخروج على أي حال",
+    "goalSaveFailed": "تعذّر حفظ تقدّم الهدف. يرجى المحاولة مرة أخرى.",
+    "goalTrayRunning": "FreeSeek · الهدف قيد التشغيل",
+    "openApp": "فتح FreeSeek",
+    "pauseGoal": "إيقاف الهدف مؤقتًا",
+    "pauseAndQuit": "إيقاف مؤقت وخروج",
+    "quitApp": "الخروج من FreeSeek",
+    "goalRunning": "الهدف لا يزال قيد التشغيل",
+    "continueInTray": "المتابعة في شريط النظام",
+    "cancel": "إلغاء"
   }
 }

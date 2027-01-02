@@ -58,6 +58,7 @@ type RowProps = {
   busy?: boolean
   onClick?: () => void
   onLongPress?: () => void
+  onPreload?: () => void
   target?: string
   current?: boolean
 }
@@ -76,6 +77,7 @@ export const Row = ({
   busy,
   onClick,
   onLongPress,
+  onPreload,
   target,
   current,
 }: RowProps) => {
@@ -137,7 +139,16 @@ export const Row = ({
       }
       data-settings-target={target}
       aria-current={current ? 'page' : undefined}
-      onPointerDown={onLongPress ? press.start : undefined}
+      onPointerEnter={onPreload}
+      onFocus={onPreload}
+      onPointerDown={
+        onLongPress || onPreload
+          ? (event) => {
+              onPreload?.()
+              onLongPress && press.start(event)
+            }
+          : undefined
+      }
       onPointerMove={onLongPress ? press.move : undefined}
       onPointerUp={onLongPress ? press.cancel : undefined}
       onPointerCancel={onLongPress ? press.cancel : undefined}

@@ -3,6 +3,11 @@ import { createId } from '../../utils/id.js'
 import { ApiError } from '../api/client.js'
 import { type TranslationMessage } from '../../i18n/index.js'
 import { useSettings } from '../settings.js'
+import {
+  sanitizeCompressionInstruction,
+  type CompressionModelPref,
+  type CustomCompressionRunOptions,
+} from './compressionSettings.js'
 import { diagnosticError, logEvent } from '../diagnostics/log.js'
 import { getVisibleMessages } from './branches.js'
 import * as db from './db.js'
@@ -49,6 +54,7 @@ import { useAssistantLibrary } from '../assistants/library.js'
 import { isAgentDesktop } from '../tasks/agentPlatform.js'
 import { retainBackgroundReply } from '../tasks/goalBridge.js'
 import {
+  OFFICIAL_MODELS,
   activeConnectionRef,
   resolveConnection,
   useProviders,
@@ -254,8 +260,20 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
     signal: AbortSignal,
     backgroundProgress?: () => void,
     retryRetained = true,
-    retryWork?: ReturnType<typeof retainedRetryWork>
+    retryWork?: ReturnType<typeof retainedRetryWork>,
+    runOptions?: CustomCompressionRunOptions
   ) => {
+    const prefs = useSettings.getState().compressionPrefs
+    const style = runOptions?.style ?? prefs.style
+    const density = runOptions?.density ?? prefs.density
+    const customInstruction = sanitizeCompressionInstruction(
+      runOptions?.customInstruction !== undefined
+        ? runOptions.customInstruction
+        : prefs.customInstruction
+    )
+    const keepRecentRounds = runOptions?.keepRecentRounds ?? prefs.keepRecentRounds
+    const recompressCovered = Boolean(runOptions?.recompressCovered)
+    const effectivePrior = recompressCovered ? undefined : prior
     const operation = {
       sessionId: id,
       operationId: createId(),
@@ -286,14 +304,15 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       : retryWork
         ? allSignatures.slice(retryWork.source.start, retryWork.source.end)
         : allSignatures
-    const priorDeclines = selection
-      ? refusalGroups(
-          rounds,
-          prior,
-          original?.compressionCheckpoint,
-          original?.retainedCompressionCheckpoint
-        )
-      : []
+    const priorDeclines =
+      selection && !recompressCovered
+        ? refusalGroups(
+            rounds,
+            effectivePrior,
+            original?.compressionCheckpoint,
+            original?.retainedCompressionCheckpoint
+          )
+        : []
     let projectedEnd = 0
     const selectionEnds = selection?.ranges.map((r) => (projectedEnd += r.end - r.start))
     const sections: { start: number; end: number; text: string }[] = []
@@ -334,7 +353,11 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       }
       originalVersions = await db.loadCompressionOriginalVersions(fileIds(rounds))
       signal.throwIfAborted()
-      const saved = retryWork ? retryWork.checkpoint : currentSession().compressionCheckpoint
+      const saved = recompressCovered
+        ? undefined
+        : retryWork
+          ? retryWork.checkpoint
+          : currentSession().compressionCheckpoint
       const savedTarget = saved?.targetRounds
       const checkpoint =
         saved &&
@@ -358,25 +381,30 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       const generated = await generateContextSummary(
         connection,
         workRounds,
-        retryWork ? undefined : prior,
+        retryWork ? undefined : effectivePrior,
         plan,
         signal,
         {
           ...operation,
+          style,
+          density,
+          customInstruction,
+          keepRecentRounds,
           checkpoint,
-          knownRefusals:
-            retryWork?.knownRefusals ??
-            (original?.retainedCompressionCheckpoint?.selection
-              ? skippedForSend(
-                  connection,
-                  rounds,
-                  prior,
-                  saved,
-                  original.retainedCompressionCheckpoint
-                )
-                  .filter((r) => r.start < plan.end)
-                  .map((r) => ({ start: r.start, end: Math.min(plan.end, r.end) }))
-              : undefined),
+          knownRefusals: recompressCovered
+            ? undefined
+            : (retryWork?.knownRefusals ??
+              (original?.retainedCompressionCheckpoint?.selection
+                ? skippedForSend(
+                    connection,
+                    rounds,
+                    effectivePrior,
+                    saved,
+                    original.retainedCompressionCheckpoint
+                  )
+                    .filter((r) => r.start < plan.end)
+                    .map((r) => ({ start: r.start, end: Math.min(plan.end, r.end) }))
+                : undefined)),
           repairRanges: selection?.declined,
           selectionEnds,
           sections: selection ? sections : undefined,
@@ -436,9 +464,9 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       signal.throwIfAborted()
       const current = currentSession()
       const candidate = selection
-        ? applySelection(rounds, prior, selection, generated, priorDeclines, sections)
-        : retryWork && prior
-          ? applyRetainedRetry(rounds, prior, retryWork, generated, current[slot])
+        ? applySelection(rounds, effectivePrior, selection, generated, priorDeclines, sections)
+        : retryWork && effectivePrior
+          ? applyRetainedRetry(rounds, effectivePrior, retryWork, generated, current[slot])
           : generated
       if (!candidate) {
         throw new ApiError('protocol', { key: 'compressionFailedNoSavings' })
@@ -451,8 +479,9 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       if (!applicable) {
         throw new ApiError('protocol', { key: 'compressionFailedConflict' })
       }
+      const baseline = recompressCovered ? undefined : applicableSummary(prior, live)
       const historyEstimate = {
-        before: estimateContextHistory(live, applicableSummary(prior, live)).tokens,
+        before: estimateContextHistory(live, baseline).tokens,
         after: estimateContextHistory(live, applicable).tokens,
       }
       if (historyEstimate.after >= historyEstimate.before) {
@@ -465,14 +494,14 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
         : (current.compressionCheckpoint?.retainedReasons ?? [])
             .filter(({ start }) => start < summary.coveredRounds)
             .map((range) => ({ ...range, end: Math.min(range.end, summary.coveredRounds) }))
-      const normal = retryWork ? current.compressionCheckpoint : undefined
+      const normal = retryWork && !recompressCovered ? current.compressionCheckpoint : undefined
       await saveContext(
         id,
         summary,
         signal,
         normal && checkpointMatchesHistory(live, summary, normal) ? normal : undefined,
         {
-          ...(retryWork && { clearRetained: true }),
+          ...((retryWork || recompressCovered) && { clearRetained: true }),
           verify: () => verifyLive(summary.coveredRounds),
           originalVersions: coveredOriginals(rounds.slice(0, summary.coveredRounds)),
         }
@@ -500,10 +529,10 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
         },
         signal.aborted ? 'info' : 'warn'
       )
-      if (!selection && !signal.aborted && failure.key === 'compressionFailedRefused') {
-        if (retryWork && prior) {
+      if (!recompressCovered && !selection && !signal.aborted && failure.key === 'compressionFailedRefused') {
+        if (retryWork && effectivePrior) {
           const current = currentSession()
-          const marked = applyRetainedRetry(rounds, prior, retryWork, undefined, current[slot])
+          const marked = applyRetainedRetry(rounds, effectivePrior, retryWork, undefined, current[slot])
           if (marked && applicableSummary(marked, verifyLive(marked.coveredRounds))) {
             await saveContext(id, marked, signal, current.compressionCheckpoint, {
               clearRetained: true,
@@ -512,7 +541,7 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
             })
           }
         } else {
-          await keepApprovedCompression(id, connection, rounds, prior, signal)
+          await keepApprovedCompression(id, connection, rounds, effectivePrior, signal)
         }
       }
       throw error
@@ -558,6 +587,36 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       // The assistant's selected connection can be removed while this chat is open.
     }
     throw new ApiError('protocol', { key: 'compressionFailedAssistantModel' })
+  }
+
+  const resolveCompressionModelConnection = (
+    chatConnection: Connection,
+    modelPref: CompressionModelPref | undefined = useSettings.getState().compressionPrefs.model,
+    providers = useProviders.getState()
+  ): Connection => {
+    if (!modelPref || modelPref.mode !== 'fixed') {
+      return chatConnection
+    }
+    try {
+      if (modelPref.providerId === 'deepseek') {
+        const apiKey = useSettings.getState().apiKey?.trim() ?? ''
+        const allowed = (OFFICIAL_MODELS as readonly string[]).includes(modelPref.model)
+        if (apiKey && allowed) {
+          return resolveConnection({ providerId: 'deepseek' }, modelPref.model)
+        }
+        return chatConnection
+      }
+      const profile = providers.profiles.find(({ id }) => id === modelPref.providerId)
+      if (profile && modelsInProfile(profile).includes(modelPref.model)) {
+        return resolveConnection(
+          { providerId: profile.id, revision: profile.revision },
+          modelPref.model
+        )
+      }
+    } catch {
+      // Dedicated compression model was removed or became invalid; safely fall back to active chat model.
+    }
+    return chatConnection
   }
 
   const compressionModelInfo = (connection: Connection): CompressionModelInfo => {
@@ -613,9 +672,11 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       return unavailableCompression()
     }
     try {
+      const prefs = useSettings.getState().compressionPrefs
       const rounds = contextRounds(getVisibleMessages(session), session.inherited)
       const prior = applicableSummary(session.contextSummary, rounds)
-      const connection = sessionCompressionConnection(session, providers, library)
+      const chatConnection = sessionCompressionConnection(session, providers, library)
+      const connection = resolveCompressionModelConnection(chatConnection, prefs.model, providers)
       const model = compressionModelInfo(connection)
       if (prior?.recentOnly) {
         return unavailableCompression(undefined, model)
@@ -635,7 +696,11 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       const retryGroup = retryRounds
         ? retainedRetryWork(rounds, prior, session.retainedCompressionCheckpoint)?.source
         : undefined
-      const plan = planCompression(rounds, prior, connection)
+      const plan = planCompression(rounds, prior, chatConnection, undefined, undefined, {
+        threshold: prefs.threshold,
+        keepRecentRounds: prefs.keepRecentRounds,
+        density: prefs.density,
+      })
       const skipped = skippedForSend(
         connection,
         rounds,
@@ -644,7 +709,8 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
         session.retainedCompressionCheckpoint
       )
       const pendingRounds =
-        compressionWork(plan, rounds, skipped).pending + turnCount(prior?.deferredRanges)
+        compressionWork(plan, rounds, skipped, prefs.keepRecentRounds).pending +
+        turnCount(prior?.deferredRanges)
       const before = plan.historyEstimate?.before ?? 0
       const after = plan.historyEstimate?.after ?? 0
       return {
@@ -672,7 +738,11 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
     }
   }
 
-  const compressSession = async (id: string, choice?: CompressionChoice) => {
+  const compressSession = async (
+    id: string,
+    choice?: CompressionChoice,
+    runOptions?: CustomCompressionRunOptions
+  ) => {
     const session = getSession(id)
     if (
       !session ||
@@ -683,22 +753,36 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
     ) {
       throw new ApiError('protocol', { key: 'compressionUnavailable' })
     }
+    const prefs = useSettings.getState().compressionPrefs
+    const keepRecentRounds = runOptions?.keepRecentRounds ?? prefs.keepRecentRounds
+    const density = runOptions?.density ?? prefs.density
+    const recompressCovered = Boolean(runOptions?.recompressCovered)
     const rounds = contextRounds(getVisibleMessages(session), session.inherited)
     const prior = applicableSummary(session.contextSummary, rounds)
     if (prior?.recentOnly) {
       throw new ApiError('protocol', { key: 'compressionFailedRestoreRequired' })
     }
-    const connection = sessionCompressionConnection(session)
-    const saved = session.retainedCompressionCheckpoint
-    const resume = pendingSelection(rounds, prior, saved)
-    const automatic = planCompression(rounds, prior, connection)
+    const chatConnection = sessionCompressionConnection(session)
+    const connection = resolveCompressionModelConnection(
+      chatConnection,
+      runOptions?.model ?? prefs.model
+    )
+    const effectivePrior = recompressCovered ? undefined : prior
+    const saved = recompressCovered ? undefined : session.retainedCompressionCheckpoint
+    const resume = recompressCovered ? undefined : pendingSelection(rounds, effectivePrior, saved)
+    const automatic = planCompression(rounds, effectivePrior, chatConnection, undefined, undefined, {
+      threshold: prefs.threshold,
+      keepRecentRounds,
+      density,
+    })
     const continuingSplit =
+      !recompressCovered &&
       !resume &&
-      (unfinishedSplit(rounds, prior, session.compressionCheckpoint) ||
-        uncommittedNotes(rounds, prior, session.compressionCheckpoint))
+      (unfinishedSplit(rounds, effectivePrior, session.compressionCheckpoint) ||
+        uncommittedNotes(rounds, effectivePrior, session.compressionCheckpoint))
     const scope =
       choice ??
-      (!continuingSplit && prior?.deferredRanges?.length
+      (!continuingSplit && effectivePrior?.deferredRanges?.length
         ? { kind: 'deferred' as const, end: automatic.end }
         : undefined)
     const selection =
@@ -707,8 +791,10 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
         : scope &&
           chooseRanges(
             rounds.length,
-            prior,
-            refusalGroups(rounds, prior, session.compressionCheckpoint, saved),
+            effectivePrior,
+            recompressCovered
+              ? []
+              : refusalGroups(rounds, effectivePrior, session.compressionCheckpoint, saved),
             scope
           )
     if (choice && (!selection || resume || continuingSplit)) {
@@ -718,7 +804,7 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       ? undefined
       : selection
         ? selectedWork(rounds, selection, saved)
-        : retainedRetryWork(rounds, prior, saved)
+        : retainedRetryWork(rounds, effectivePrior, saved)
     const controller = new AbortController()
     const epoch = getHistoryEpoch()
     const model = compressionModelInfo(connection)
@@ -759,7 +845,11 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
       const plan = work
         ? { start: 0, end: work.rounds.length }
         : model.estimated
-          ? planCompression(rounds, prior, connection)
+          ? planCompression(rounds, effectivePrior, chatConnection, undefined, undefined, {
+              threshold: prefs.threshold,
+              keepRecentRounds,
+              density,
+            })
           : automatic
       const { summary } = await compressRounds(
         id,
@@ -770,15 +860,16 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
         controller.signal,
         retention?.progress,
         true,
-        work
+        work,
+        runOptions
       )
       recordCompressionReceipt(id, {
         result: 'saved',
         after: getVisibleMessages(session).at(-1)?.id,
         signature: summary.signature,
-        windowTokens: contextLength(connection),
+        windowTokens: contextLength(chatConnection),
         retried:
-          work && prior && !selection
+          work && prior && !selection && !recompressCovered
             ? {
                 requested: work.rounds.length,
                 processed: compressedRoundCount(summary) - compressedRoundCount(prior),
@@ -821,23 +912,57 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
     }
   }
 
-  const editContextSummary = async (id: string, original: ContextSummary, text: string) => {
+  const editContextSummary = async (
+    id: string,
+    original: ContextSummary,
+    text: string,
+    supplementIndex?: number
+  ) => {
     const session = getSession(id)
     const summary = session && currentContextSummary(session)
+    const trimmed = text.trim()
     if (
+      !session ||
       !summary ||
       summary.recentOnly ||
       summary !== original ||
-      !text.trim() ||
-      text.length > remainingSummaryChars(summary) ||
+      !trimmed ||
       getStreamController(id) ||
       deletingSessions.has(id) ||
       get().importingHistory
     ) {
       return false
     }
+    let nextSummary: ContextSummary
+    if (supplementIndex !== undefined) {
+      const supplements = summary.supplements
+      if (!supplements || supplementIndex < 0 || supplementIndex >= supplements.length) {
+        return false
+      }
+      const nextSupplements = supplements.map((note, idx) =>
+        idx === supplementIndex ? { ...note, text: trimmed } : note
+      )
+      const candidate: ContextSummary = {
+        ...summary,
+        supplements: nextSupplements,
+        updatedAt: Date.now(),
+      }
+      if (!validContextSummaryDetails(candidate)) {
+        return false
+      }
+      nextSummary = candidate
+    } else {
+      if (trimmed.length > remainingSummaryChars(summary)) {
+        return false
+      }
+      nextSummary = { ...summary, text: trimmed, updatedAt: Date.now() }
+    }
+    const rounds = contextRounds(getVisibleMessages(session), session.inherited)
+    const before =
+      summary.historyEstimate?.before ?? estimateContextHistory(rounds, undefined).tokens
+    const after = estimateContextHistory(rounds, nextSummary).tokens
     try {
-      await saveContext(id, { ...summary, text: text.trim(), updatedAt: Date.now() })
+      await saveContext(id, { ...nextSummary, historyEstimate: { before, after } })
       return true
     } catch {
       return false
@@ -848,7 +973,6 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
     const session = getSession(id)
     if (
       !session ||
-      !original.recentOnly ||
       currentContextSummary(session) !== original ||
       getStreamController(id) ||
       deletingSessions.has(id) ||
@@ -856,16 +980,18 @@ export const createCompressionActions = (context: CompressionActionsContext) => 
     ) {
       throw new ApiError('protocol', { key: 'compressionUnavailable' })
     }
-    await saveContext(id, undefined)
+    await saveContext(id, undefined, undefined, undefined, { clearRetained: true })
     logEvent('chat', 'compression.history.restored', {
       sessionId: id,
       coveredRounds: original.coveredRounds,
+      recentOnly: Boolean(original.recentOnly),
     })
   }
 
   return {
     currentContextSummary,
     compressSession,
+    resolveCompressionModelConnection,
     keepApprovedCompression,
     unfinishedSplit,
     saveContext,

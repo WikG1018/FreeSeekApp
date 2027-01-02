@@ -21,7 +21,6 @@ import com.getcapacitor.JSObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.Proxy;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
@@ -86,7 +85,6 @@ public final class AgentGoalService extends Service {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static boolean forgetting;
     private static final OkHttpClient PROVIDER = new OkHttpClient.Builder()
-        .proxy(Proxy.NO_PROXY)
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
@@ -879,6 +877,7 @@ public final class AgentGoalService extends Service {
         try (Response response = call.execute()) {
             JSONObject result = new JSONObject().put("status", response.code()).put("confirmed", true);
             String requestId = response.header("x-request-id");
+            if (requestId == null) requestId = response.header("request-id");
             if (requestId != null && RESPONSE_REQUEST_ID.matcher(requestId).matches()) {
                 result.put("requestId", requestId);
             }

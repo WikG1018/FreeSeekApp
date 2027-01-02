@@ -9,6 +9,7 @@ import {
   useState,
   type MutableRefObject,
 } from 'react'
+import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import { useTranslate } from '../../i18n/index.js'
 import { useAssistantLibrary } from '../../services/assistants/library.js'
 import {
@@ -39,6 +40,7 @@ import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
+import { preloadDonateDialog, preloadSettingsDialog } from '../../app/dialogs.js'
 import { openSettings, useSettingsDialog } from '../settings/settingsDialogState.js'
 import { SupportMark, useDocumentVisible } from '../donate/SupportMark.js'
 import { SidebarUpdate } from '../update/Update.js'
@@ -88,7 +90,7 @@ export const Sider = ({
   const activeId = useChatStore((state) => state.activeId)
   const order = useSettings((state) => state.siderOrder)
   // 排序里的「按类型」依赖 Agent 会话：只有开关开启、或历史里已存在 Agent 会话时才有意义
-  const askChatMode = useSettings((state) => state.askChatMode)
+  const askChatMode = useSettings((state) => state.askChatMode && !isAgentDesktop())
   const hasAgentSessions = useMemo(() => sessions.some((session) => session.mode === 'agent'), [sessions])
   const [now, setNow] = useState(Date.now)
   const [query, setQuery] = useState('')
@@ -129,6 +131,8 @@ export const Sider = ({
     () => groupSessions(ordered.slice(0, visibleCount), now, t, order),
     [ordered, visibleCount, now, t, order]
   )
+  const scrollMeta = useRef({ keyword, order, visibleCount })
+  scrollMeta.current = { keyword, order, visibleCount }
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list) {
@@ -136,8 +140,13 @@ export const Sider = ({
     }
     const update = () => {
       const { scrollTop } = list
-      if (!keyword) {
-        listPosition.current = { order, scrollTop, visibleCount }
+      const meta = scrollMeta.current
+      if (!meta.keyword) {
+        listPosition.current = {
+          order: meta.order,
+          scrollTop,
+          visibleCount: meta.visibleCount,
+        }
       }
       const fade = String(list.scrollHeight - scrollTop - list.clientHeight > 3)
       if (list.dataset.fadeMore !== fade) {
@@ -161,6 +170,19 @@ export const Sider = ({
     return () => {
       observer.disconnect()
       list.removeEventListener('scroll', update)
+    }
+  }, [listPosition])
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list) {
+      return
+    }
+    if (!keyword) {
+      listPosition.current = { order, scrollTop: list.scrollTop, visibleCount }
+    }
+    const fade = String(list.scrollHeight - list.scrollTop - list.clientHeight > 3)
+    if (list.dataset.fadeMore !== fade) {
+      list.dataset.fadeMore = fade
     }
   }, [groups, keyword, listPosition, order, visibleCount])
   const changeOrder = (next: SiderOrder) => {
@@ -421,6 +443,9 @@ export const Sider = ({
           data-support-motion={
             visible && documentVisible && !donationOpen && !settingsOpen && !deleting ? '' : undefined
           }
+          onPointerEnter={preloadDonateDialog}
+          onPointerDown={preloadDonateDialog}
+          onFocus={preloadDonateDialog}
           onClick={onDonate}
           aria-label={t('donateTitle')}
         >
@@ -441,6 +466,9 @@ export const Sider = ({
           className={clsx(styles.settings, styles.settingsOnly)}
           aria-label={t('settings')}
           title={t('settings')}
+          onPointerEnter={preloadSettingsDialog}
+          onPointerDown={preloadSettingsDialog}
+          onFocus={preloadSettingsDialog}
           onClick={() => openSettings()}
         >
           <span className={styles.settingsIcon} aria-hidden="true">

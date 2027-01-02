@@ -156,6 +156,11 @@ const branchBackup = (sessions, images = {}) => {
 export const runImportCases = async ({ run }) => {
   await run('Android can review a returned ZIP after process loss without silently importing or reusing the grant', async (page) => {
     await page.waitForFunction(() => !!window.interruptedPicker)
+    // A failed first load must release the temporary read grant and allow a later retry.
+    await page.evaluate(() => window.interruptedPicker({ selection: 'failed-load', readable: true }))
+    await page.waitForFunction(() => window.releasedPickers.includes('failed-load'))
+    assert.deepEqual(await page.evaluate(() => window.releasedPickers), ['failed-load'])
+    await page.evaluate(() => { window.__blockSettingsChunk = false })
     await page.evaluate(() => window.interruptedPicker({ selection: 'cancel', readable: true }))
     const resume = page.getByRole('dialog', { name: '选文件时，系统重启了 FreeSeek' })
     await resume.getByRole('button', { name: '取消' }).click()
@@ -182,7 +187,20 @@ export const runImportCases = async ({ run }) => {
     await resume.getByRole('button', { name: '取消' }).click()
     await page.waitForFunction(() => window.releasedPickers.includes('gone'))
   }, async (context) => {
+    let blockSettings = true
+    await context.route('**/dialog-settings.*.js', async route => {
+      if (blockSettings) {
+        const stillBlocked = await route.request().frame()?.page()?.evaluate(() => window.__blockSettingsChunk).catch(() => true)
+        if (stillBlocked !== false) {
+          await route.abort('failed')
+          return
+        }
+        blockSettings = false
+      }
+      await route.continue()
+    })
     await context.addInitScript(() => {
+      window.__blockSettingsChunk = true
       window.releasedPickers = []
       document.addEventListener('click', e => {
         if (e.target.type === 'file') window.lastPickerType = e.target.accept

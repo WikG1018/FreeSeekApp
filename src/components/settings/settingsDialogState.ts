@@ -100,6 +100,19 @@ export const parentSettingsPage = (page: SettingsPageId): SettingsPageId => {
   return 'home'
 }
 
+/** 设置页所属的侧栏一级目录；任意深度的子页面都会归到它的一级入口。 */
+export const topLevelSettingsPage = (page: SettingsPageId): SettingsPageId => {
+  let current = page
+  for (let depth = 0; depth < 16; depth += 1) {
+    const parent = parentSettingsPage(current)
+    if (parent === current || parent === 'home') {
+      return current
+    }
+    current = parent
+  }
+  return current
+}
+
 /**
  * 设置页状态：open 控制挂载，closing 播放退出动画后再真正卸载。
  * 默认打开一级目录；account 用于首次配置与 401 引导。
@@ -123,6 +136,11 @@ useSettingsDialog.subscribe((current, previous) => {
   }
 })
 
+const isWideSettingsViewport = () =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(min-width: 900px) and (min-height: 540px)').matches
+
 export const openSettings = (
   page: SettingsPageId = 'home',
   { showTutorial = false, backToConversation = false, installRuntimeOnOpen = false, providerModelTarget }: {
@@ -132,7 +150,13 @@ export const openSettings = (
     providerModelTarget?: ModelSelection
   } = {}
 ) => useSettingsDialog.setState({
-  open: true, closing: false, page, showTutorial, backToConversation, installRuntimeOnOpen, providerModelTarget,
+  open: true,
+  closing: false,
+  page: page === 'home' && isWideSettingsViewport() ? 'account' : page,
+  showTutorial,
+  backToConversation,
+  installRuntimeOnOpen,
+  providerModelTarget,
 })
 
 export const openProviderModelSettings = (target: ModelSelection) => {
@@ -163,6 +187,26 @@ export const finishCloseSettings = () => {
 
 /** 是否有设置页处于打开状态（Android 返回键应先关闭它，不能直接退出 App） */
 export const hasSettingsOpen = () => useSettingsDialog.getState().open
+
+let backFromPage: (() => void) | undefined
+export const bindSettingsBack = (back: () => void) => {
+  backFromPage = back
+  return () => {
+    if (backFromPage === back) {backFromPage = undefined}
+  }
+}
+
+/** The app owns Back even before the first settings chunk has mounted. */
+export const handleSettingsBack = () => {
+  if (!hasSettingsOpen()) {return false}
+  if (backFromPage) {
+    backFromPage()
+  } else {
+    // No page, unsaved edits or exit animation yet.
+    useSettingsDialog.setState({ open: false, closing: false })
+  }
+  return true
+}
 
 /** 没有 API Key 时打开「API 服务」页，返回是否已有 Key */
 export const ensureApiKey = () => {

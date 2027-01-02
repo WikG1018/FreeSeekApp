@@ -582,18 +582,36 @@ export const compactTaskResults = (body: Json, protocol: ProviderProfile['protoc
           .map((block) => {
             const part = object(block)
             if (part.type === 'tool_result') {
-              const content = !recent && Array.isArray(part.content)
-                ? part.content.filter(item => object(item).type !== 'image') : part.content
-              return { ...part, content: clip(content, recent) }
+              const content = Array.isArray(part.content)
+                ? part.content
+                    .filter((item) => recent || object(item).type !== 'image')
+                    .map((item) => {
+                      const entry = object(item)
+                      return entry.type === 'text'
+                        ? { ...entry, text: clip(entry.text, recent) }
+                        : item
+                    })
+                : clip(part.content, recent)
+              return { ...part, content }
             }
             if (part.functionResponse) {
               const response = object(part.functionResponse)
               const result = object(response.response)
+              const nextResult: Json = { ...result }
+              if (typeof result.output === 'string') {
+                nextResult.output = clip(result.output, recent)
+              }
+              if (typeof result.error === 'string') {
+                nextResult.error = clip(result.error, recent)
+              }
+              if (typeof result.text === 'string') {
+                nextResult.text = clip(result.text, recent)
+              }
               return {
                 ...part,
                 functionResponse: {
                   ...response,
-                  response: { ...result, text: clip(result.text, recent) },
+                  response: nextResult,
                 },
               }
             }

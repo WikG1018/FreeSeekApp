@@ -4,7 +4,6 @@ import { Component, useLayoutEffect, type ReactNode } from 'react'
 import { App } from './app/App.js'
 import { setupTheme } from './app/theme.js'
 import { detectFlexSpacing } from './app/layoutSupport.js'
-import { ensureKatex } from './services/markdown/katex.js'
 import { initUpdateChecker } from './services/update.js'
 import { initDiagnostics } from './services/diagnostics/log.js'
 import { diagnosticError, logEvent } from './services/diagnostics/log.js'
@@ -27,7 +26,6 @@ document.documentElement.toggleAttribute(
 )
 initDiagnostics()
 detectFlexSpacing()
-ensureKatex()
 setupTheme()
 initAppIcon()
 initUpdateChecker()

@@ -51,6 +51,13 @@ const server = createServer(async (request, response) => {
 })
 
 const siblingCache = 'other-site-cache'
+const openSettings = async (tab) => {
+  const button = tab.getByTestId('sider-footer').getByRole('button', { name: '设置', exact: true })
+  if (!(await button.isVisible())) {
+    await tab.locator('[aria-controls="mobile-sider"]').click()
+  }
+  await button.click()
+}
 server.listen(0, '127.0.0.1')
 await once(server, 'listening')
 const origin = 'http://127.0.0.1:' + server.address().port
@@ -194,10 +201,76 @@ try {
     'scopes keep separate shell caches'
   )
   assert.equal(composerReady, true, 'the app must open offline after just one online visit')
+  // No settings route has been opened yet. Both its CSS and JS must work from the shell.
+  await openSettings(offline)
+  await offline.getByTestId('settings-directory').waitFor({ timeout: 5000 })
+  await offline.getByText('数据管理', { exact: true }).click()
+  await offline.getByText('导入历史对话', { exact: true }).waitFor({ timeout: 5000 })
+  assert.deepEqual(failures.filter((item) => item.path?.includes('/dialog-')), [])
+  console.log('PASS settings and backup entry available on first offline open')
   console.log(
     'PASS production PWA cold offline startup, separate cache scopes and network-only responses'
   )
   await context.close()
+
+  // A failed dynamic import must not poison subsequent opens for the life of the tab.
+  const interrupted = await browser.newContext({
+    locale: 'zh-CN', viewport: { width: 390, height: 844 }, serviceWorkers: 'block',
+  })
+  try {
+    await interrupted.addInitScript(() => {
+      for (const key of ['notice-version', 'onboarded', 'author-note-seen', 'role-voice-intro-seen', 'theme-intro-seen']) {
+        localStorage.setItem('freeseek:' + key, '1')
+      }
+    })
+    const tab = await interrupted.newPage()
+    const settingsScript = /\/dialog-settings\.[a-f0-9]+\.js$/
+    let offline = true
+    let retries = 0
+    const block = Promise.withResolvers()
+    await tab.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) {return route.abort()}
+      if (settingsScript.test(url.pathname)) {
+        // Warm-up, pointer entry and an explicit open can each start the import.
+        if (offline) return route.abort('internetdisconnected')
+        retries++
+        return block.promise.then(() => route.continue())
+      }
+      return route.continue()
+    })
+    const warmup = tab.waitForEvent('requestfailed', request => settingsScript.test(request.url()))
+    await tab.goto(origin + '/free-a/')
+    await tab.getByTestId('chat-composer').waitFor()
+    await warmup
+    const error = tab.getByText('暂时打不开，请再试一次。', { exact: true })
+    assert.equal(await error.isVisible(), false, 'a failed background warm-up must stay silent')
+    await openSettings(tab)
+    await error.waitFor({ timeout: 5000 })
+    offline = false
+    const pending = tab.waitForRequest(settingsScript, { timeout: 5000 })
+    await openSettings(tab)
+    await pending
+    await tab.evaluate(() => new Promise((resolve) => {
+      window.addEventListener('popstate', () => requestAnimationFrame(() => resolve()), { once: true })
+      history.back()
+    }))
+    const loaded = tab.waitForResponse(settingsScript, { timeout: 5000 })
+    block.resolve()
+    await (await loaded).finished()
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    assert.equal(await tab.getByTestId('mobile-sider').getAttribute('aria-hidden'), 'false',
+      'back during a slow settings import must leave the drawer open')
+    assert.equal(await tab.getByTestId('settings-directory').count(), 0)
+    await openSettings(tab)
+    await tab.getByTestId('settings-directory').waitFor({ timeout: 5000 })
+    assert.equal(await error.isVisible(), false)
+    assert.equal(retries, 1, 'a successful retry must be shared and cached')
+    console.log('PASS reopening settings retries a failed chunk in the same tab')
+    console.log('PASS back before settings finish loading does not close the drawer or reopen settings')
+  } finally {
+    await interrupted.close()
+  }
 
   // The development harness imports all polyfills. Exercise the real bootstrap on partially
   // modern runtimes, where the startup APIs existed but newer array methods did not.

@@ -11,6 +11,16 @@ on:
       - 'android/runtime/src/main/**'
       - 'android/variables.gradle'
       - '.github/workflows/android-compat.yml'
+  pull_request:
+    branches: [master, main]
+    paths:
+      - 'android/app/src/**'
+      - 'android/app/build.gradle'
+      - 'android/linkFixture/**'
+      - 'android/settings.gradle'
+      - 'android/runtime/src/main/**'
+      - 'android/variables.gradle'
+      - '.github/workflows/android-compat.yml'
 permissions:
   contents: read
 jobs:

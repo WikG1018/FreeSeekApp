@@ -1,8 +1,16 @@
-import { useEffect, useRef } from 'react'
-import { useTranslate } from '../../i18n/index.js'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
+import { useChatStore } from '../../services/chat/store.js'
+import { useSettings, type FsTheme } from '../../services/settings.js'
 import { isStartupVisible, startupEndedEvent } from '../../services/startup.js'
 import { useAppMark } from '../../services/appIcon.js'
 import { listenMediaQuery } from '../../utils/mediaQuery.js'
+import {
+  nextWelcomeGreeting,
+  pickWelcomeGreeting,
+  resolveWelcomeMood,
+  timeSlotForHour,
+} from './welcomeGreeting.js'
 import whaleLogo from './WhaleLogo.module.css'
 import styles from './Welcome.module.css'
 
@@ -12,7 +20,39 @@ const REPLY_MS = 1140
 const GREETING_DELAY = 75
 const GREETING_TRAVEL = 390
 const GREETING_CYCLE = 620
+const GREETING_SWAP_EXIT_MS = 115
+const CLOCK_REFRESH_MS = 60_000
 const bubbleDelays = [80, 138, 220]
+
+// Wave Han/Kana character-by-character while keeping Latin/Arabic/Cyrillic/Vietnamese words connected.
+const GREETING_PART_RE =
+  /\p{Script=Han}[，。！？、…]?|[\p{Script=Hiragana}\p{Script=Katakana}][、。！？]?|[\p{L}\p{N}\p{M}'’-]+[,.:;!?؟،]?|\S[，。！？、…]?|\s+/gu
+
+const themeSignatureGreeting: Partial<Record<FsTheme, TranslationKey>> = {
+  dawn: 'welcomeGreetingDawn',
+  dusk: 'welcomeGreetingDusk',
+  firefly: 'welcomeGreetingFirefly',
+}
+
+let lastShownGreeting: TranslationKey | undefined
+
+const pickInitialGreeting = (
+  candidates: readonly TranslationKey[],
+  moodKey: TranslationKey,
+  previous?: TranslationKey
+): TranslationKey => {
+  if (!previous && (moodKey === 'welcomeMoodNewYear' || moodKey === 'welcomeMoodReturning')) {
+    return candidates[0] ?? 'welcomeMessageChat250808'
+  }
+  const contextual = candidates.filter((key) => key !== 'welcomeMessageChat250808')
+  return pickWelcomeGreeting(contextual.length ? contextual : candidates, previous)
+}
+
+const sameDateBucket = (a: Date, b: Date) =>
+  a.getFullYear() === b.getFullYear() &&
+  a.getMonth() === b.getMonth() &&
+  a.getDate() === b.getDate() &&
+  timeSlotForHour(a.getHours()) === timeSlotForHour(b.getHours())
 
 const beat = (age: number, duration: number, peak: number) => {
   if (age <= 0 || age >= duration) {
@@ -47,12 +87,105 @@ const transform = (el: HTMLElement, x: number, y: number, angle: number) => {
 export const WelcomeWhales = ({ active }: { active: boolean }) => {
   const startupMarkUrl = useAppMark()
   const t = useTranslate()
+  const sessions = useChatStore((state) => state.sessions)
+  const fsTheme = useSettings((state) => state.fsTheme)
   const root = useRef<HTMLDivElement>(null)
   const respond = useRef<(() => void) | null>(null)
   const clock = useRef({ time: 0, taps: [] as number[] })
-  const greeting = t('welcomeMessageChat250808')
-  // Keep Latin words and closing punctuation together when the greeting wraps.
-  const parts = greeting.match(/[A-Za-z0-9]+[,.!?]?|\S[，。！？、]?|\s+/gu) ?? []
+  const swapTimer = useRef<number>()
+  const [now, setNow] = useState(() => new Date())
+
+  const sessionCount = sessions.length
+  const lastSessionUpdatedAt = useMemo(() => {
+    let latest = 0
+    for (const session of sessions) {
+      if (session.updatedAt > latest) {
+        latest = session.updatedAt
+      }
+    }
+    return latest > 0 ? latest : undefined
+  }, [sessions])
+
+  const mood = useMemo(
+    () => resolveWelcomeMood({ now, sessionCount, lastSessionUpdatedAt, fsTheme }),
+    [now, sessionCount, lastSessionUpdatedAt, fsTheme]
+  )
+
+  const [greetingKey, setGreetingKey] = useState<TranslationKey>(() => {
+    const initial = pickInitialGreeting(mood.candidates, mood.moodKey, lastShownGreeting)
+    lastShownGreeting = initial
+    return initial
+  })
+  const [greetingCycle, setGreetingCycle] = useState(0)
+  const [switching, setSwitching] = useState(false)
+  const prevTheme = useRef<FsTheme>(fsTheme)
+
+  useEffect(() => () => window.clearTimeout(swapTimer.current), [])
+
+  useEffect(() => {
+    if (!active) {
+      return
+    }
+    const refreshClock = () => {
+      if (document.visibilityState !== 'visible') {
+        return
+      }
+      const fresh = new Date()
+      setNow((current) => (sameDateBucket(current, fresh) ? current : fresh))
+    }
+    const timer = window.setInterval(refreshClock, CLOCK_REFRESH_MS)
+    document.addEventListener('visibilitychange', refreshClock)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshClock)
+    }
+  }, [active])
+
+  useEffect(() => {
+    const themeChanged = prevTheme.current !== fsTheme
+    prevTheme.current = fsTheme
+    if (themeChanged) {
+      const signature = themeSignatureGreeting[fsTheme]
+      if (signature && mood.candidates.includes(signature)) {
+        window.clearTimeout(swapTimer.current)
+        setSwitching(false)
+        lastShownGreeting = signature
+        setGreetingKey(signature)
+        setGreetingCycle((count) => count + 1)
+        return
+      }
+    }
+    if (!mood.candidates.includes(greetingKey)) {
+      window.clearTimeout(swapTimer.current)
+      setSwitching(false)
+      const replacement = pickWelcomeGreeting(mood.candidates, greetingKey)
+      lastShownGreeting = replacement
+      setGreetingKey(replacement)
+      setGreetingCycle((count) => count + 1)
+    }
+  }, [fsTheme, greetingKey, mood.candidates])
+
+  const cycleGreeting = () => {
+    const commitNext = () => {
+      setGreetingKey((current) => {
+        const next = nextWelcomeGreeting(mood.candidates, current)
+        lastShownGreeting = next
+        return next
+      })
+      setGreetingCycle((count) => count + 1)
+      setSwitching(false)
+    }
+    window.clearTimeout(swapTimer.current)
+    if (switching || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      commitNext()
+      return
+    }
+    setSwitching(true)
+    swapTimer.current = window.setTimeout(commitNext, GREETING_SWAP_EXIT_MS)
+  }
+
+  const greeting = t(greetingKey)
+  const parts = useMemo(() => greeting.match(GREETING_PART_RE) ?? [], [greeting])
 
   useEffect(() => {
     const brand = root.current
@@ -135,16 +268,16 @@ export const WelcomeWhales = ({ active }: { active: boolean }) => {
       active && inView && !isStartupVisible() && document.visibilityState === 'visible'
     const shouldTick = () =>
       visible() && ((!reduced.matches && canSplit) || timeline.taps.length > 0)
-    const tick = (now: number) => {
+    const tick = (nowTime: number) => {
       frame = 0
       if (!shouldTick()) {
         last = null
         return
       }
       if (last !== null) {
-        timeline.time += now - last
+        timeline.time += nowTime - last
       }
-      last = now
+      last = nowTime
       if (timeline.taps.length) {
         timeline.taps = timeline.taps.filter((tap) => timeline.time - tap < REPLY_MS)
       }
@@ -197,10 +330,10 @@ export const WelcomeWhales = ({ active }: { active: boolean }) => {
       document.removeEventListener('visibilitychange', sync)
       window.removeEventListener(startupEndedEvent, sync)
     }
-  }, [active, greeting])
+  }, [active, greeting, greetingCycle])
 
   return (
-    <div className={styles.whales} ref={root}>
+    <div className={styles.whales} ref={root} data-slot={mood.slot}>
       <button
         type="button"
         className={styles.whaleButton}
@@ -242,21 +375,40 @@ export const WelcomeWhales = ({ active }: { active: boolean }) => {
           <span data-whale-bubble="" />
         </span>
       </button>
-      <h1 className={styles.greeting} data-startup-greeting="" aria-label={greeting}>
-        {parts.map((part, index) =>
-          part.trim() ? (
-            <span
-              key={index}
-              className={styles.greetingPart}
-              data-greeting-part=""
-              aria-hidden="true"
-            >
-              {part}
-            </span>
-          ) : (
-            part
-          )
-        )}
+      <h1
+        className={styles.greeting}
+        data-startup-greeting=""
+        data-greeting-key={greetingKey}
+      >
+        <button
+          type="button"
+          className={styles.greetingTrigger}
+          data-testid="welcome-greeting-trigger"
+          data-switching={switching ? 'out' : undefined}
+          aria-label={`${greeting} · ${t('welcomeNextGreeting')}`}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={cycleGreeting}
+        >
+          {parts.map((part, index) =>
+            part.trim() ? (
+              <span
+                key={`${greetingCycle}-${greetingKey}-${index}`}
+                className={styles.greetingPart}
+                data-greeting-part=""
+                aria-hidden="true"
+              >
+                <span
+                  className={styles.greetingGlyph}
+                  style={{ '--greeting-i': Math.min(index, 18) } as CSSProperties}
+                >
+                  {part}
+                </span>
+              </span>
+            ) : (
+              part
+            )
+          )}
+        </button>
       </h1>
     </div>
   )

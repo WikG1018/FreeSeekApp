@@ -1,7 +1,7 @@
 const { labelsFor } = require('./language.cjs')
 // Only an explicit close of this window can ask the renderer to flush a snapshot.
 // A late result must not close a window the user chose to keep open.
-const protectWindowClose = (window, ipc, dialog, language, diagnostics) => {
+const protectWindowClose = (window, ipc, dialog, language, diagnostics, onCancel) => {
   const renderer = window.webContents
   let ready = false
   let closing = false
@@ -34,6 +34,7 @@ const protectWindowClose = (window, ipc, dialog, language, diagnostics) => {
       }).catch(() => ({ response: 0 }))
       if (choice.response !== 1 || window.isDestroyed()) {
         waiting = false
+        onCancel?.()
         return
       }
     }

@@ -26,7 +26,7 @@ export default {
   instructions: '手順を見る',
   handbook: '利用ガイド',
   availability:
-    'ウェブ版では13言語を選べます。Android 版と Windows 版の v3.5.6 で選べるのは簡体字中国語と英語です。',
+    'Android 版、Windows 版、ウェブ版はいずれも 13 言語に対応しています。端末の設定に合わせることも、FreeSeek だけ別の言語にすることもできます。',
   manual: {
     custom:
       'OpenAI 互換のサービスを使う場合は「{customPath}」に接続先、キー、モデル ID を入力し、「{providerTestModel}」を選びます。ウェブ版だけ接続できない場合は、このサイトからのブラウザー接続を提供元が許可しているか確認してください。',

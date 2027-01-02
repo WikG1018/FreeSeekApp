@@ -103,14 +103,15 @@ const resolveSide = (spaceAbove: number, spaceBelow: number, preferred: Side, ne
 }
 
 /**
- * The dialog can slide beneath a portal without resizing the trigger. Observe
- * only its transform transition, including one already running at menu open.
+ * Dialog transitions and the inner settings page animation both move an anchor
+ * without resizing it. Follow only those two surfaces, never animated descendants.
  */
 const followDialog = (anchor: HTMLElement | null, update: () => void) => {
   const surface = anchor?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')
   if (!surface) {
     return
   }
+  const page = anchor?.closest<HTMLElement>('[data-settings-page]')
   let frame: number | undefined
   const measure = () => {
     frame = undefined
@@ -118,7 +119,7 @@ const followDialog = (anchor: HTMLElement | null, update: () => void) => {
     if (surface.getAnimations?.().some((motion) =>
       'transitionProperty' in motion && motion.transitionProperty === 'transform' &&
       motion.playState === 'running'
-    )) {
+    ) || page?.getAnimations?.().some(motion => motion.playState === 'running')) {
       frame = requestAnimationFrame(measure)
     }
   }
@@ -127,7 +128,15 @@ const followDialog = (anchor: HTMLElement | null, update: () => void) => {
       measure()
     }
   }
+  const onAnimation = (event: AnimationEvent) => {
+    if (event.target === page && frame === undefined) {
+      measure()
+    }
+  }
   frame = requestAnimationFrame(measure)
+  page?.addEventListener('animationstart', onAnimation)
+  page?.addEventListener('animationend', onAnimation)
+  page?.addEventListener('animationcancel', onAnimation)
   surface.addEventListener('transitionrun', onTransition)
   surface.addEventListener('transitionend', onTransition)
   surface.addEventListener('transitioncancel', onTransition)
@@ -135,6 +144,9 @@ const followDialog = (anchor: HTMLElement | null, update: () => void) => {
     if (frame !== undefined) {
       cancelAnimationFrame(frame)
     }
+    page?.removeEventListener('animationstart', onAnimation)
+    page?.removeEventListener('animationend', onAnimation)
+    page?.removeEventListener('animationcancel', onAnimation)
     surface.removeEventListener('transitionrun', onTransition)
     surface.removeEventListener('transitionend', onTransition)
     surface.removeEventListener('transitioncancel', onTransition)

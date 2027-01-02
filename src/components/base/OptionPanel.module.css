@@ -15,9 +15,18 @@
   border-radius: var(--fs-shape-card, 16px);
   background: var(--fs-settings-surface);
   color: var(--dsw-alias-label-primary);
-  box-shadow: 0 8px 26px rgba(16, 26, 45, 0.14);
+  box-shadow: var(--fs-shadow-float), var(--fs-dark-edge, none);
   outline: none;
-  animation: settle 130ms var(--fs-ease-out) backwards;
+  transform-origin: center bottom;
+  animation: settle 155ms var(--fs-ease-emphasized) backwards;
+}
+.panel[data-pointer-side='top'] {
+  transform-origin: center top;
+}
+.panel[data-kind='field'],
+.panel[data-kind='compression'],
+.panel[data-kind='details'] {
+  animation-name: settle-field;
 }
 .panel[data-kind='actions'] {
   width: 194px;
@@ -28,7 +37,7 @@
 }
 .panel[data-closing] {
   pointer-events: none;
-  animation: settle-out 115ms var(--fs-ease-out) both;
+  animation: settle-out 115ms var(--fs-ease-exit) both;
 }
 @keyframes settle-out {
   from {
@@ -36,7 +45,7 @@
     opacity: var(--fs-panel-exit-opacity, 1);
   }
   to {
-    transform: translateY(3px);
+    transform: translateY(3px) scale(0.98);
     opacity: 0;
   }
 }
@@ -60,6 +69,12 @@
 }
 .panel[data-kind='artifacts'] {
   width: 325px;
+}
+@media (max-width: 480px) {
+  .panel[data-kind='progress'],
+  .panel[data-kind='artifacts'] {
+    width: calc(var(--panel-available-width) - 24px);
+  }
 }
 .panel[data-kind='compression'] {
   max-width: min(440px, calc(var(--panel-available-width) - 20px));
@@ -122,7 +137,14 @@
 }
 @keyframes settle {
   from {
-    transform: translateY(3px);
+    opacity: 0;
+    transform: translateY(4px) scale(0.976);
+  }
+}
+@keyframes settle-field {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 }
 .option {
@@ -142,6 +164,9 @@
   font: inherit;
   font-size: 14px;
   cursor: pointer;
+  transition:
+    background-color var(--fs-duration-fast) var(--fs-ease-out),
+    color var(--fs-duration-fast) var(--fs-ease-out);
 }
 .option[aria-selected='true'],
 .option[data-emphasis]:enabled {
@@ -245,6 +270,7 @@
   font-size: 13px;
   text-align: start;
   cursor: pointer;
+  transition: background-color var(--fs-duration-fast) var(--fs-ease-out);
 }
 .empty {
   margin: 12px 10px;
@@ -253,12 +279,16 @@
 }
 :global([data-legacy-spacing]) .option > * + *,
 :global([data-legacy-spacing]) .filter input {
-  margin-left: 8px;
+  margin-inline-start: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .panel {
     animation: none;
+  }
+  .option,
+  .manage {
+    transition: none;
   }
 }
 
@@ -267,7 +297,7 @@
   padding: 5px;
   background: var(--fs-settings-surface);
   border: 1px solid var(--fs-line);
-  box-shadow: 0 6px 22px rgba(15, 27, 50, 0.14);
+  box-shadow: var(--fs-shadow-float), var(--fs-dark-edge, none);
 }
 .panel[data-kind='field'] .option {
   min-height: 44px;

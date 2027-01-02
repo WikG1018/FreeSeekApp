@@ -1,7 +1,7 @@
 import { decimalText } from '../../i18n/numbers.js'
 import { containsCredential, useAssistantLibrary } from '../../services/assistants/library.js'
 import { selectSession } from '../../services/chat/store.js'
-import { openMemoryEditor } from '../settings/MemoryDialogs.js'
+import { openMemoryEditor } from '../settings/memoryEditorState.js'
 import clsx from 'clsx'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'

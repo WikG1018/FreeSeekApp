@@ -58,6 +58,8 @@ export const useOptionPanel = (
   const exiting = useRef<HTMLElement>()
   const open = expanded && !disabled
   const editing = useRef(false)
+  const imeOpen = useRef(false)
+  const lastPointerTouch = useRef(false)
   useLayoutEffect(() => {
     if (disabled) {
       setOpen(false)
@@ -125,7 +127,16 @@ export const useOptionPanel = (
     setOpen(false)
     if (restoreFocus) {
       const target = editing.current && editorRef?.current ? editorRef.current : anchorRef.current
-      target?.focus({ preventScroll: true })
+      // Never call editor.focus() again when it already holds DOM focus (Android WebView leaves
+      // activeElement on the textarea after hiding the soft keyboard, so re-focusing pops the IME),
+      // and never programmatically bounce touch focus back into a textarea when the IME was closed.
+      if (target && document.activeElement !== target) {
+        if (target === editorRef?.current && lastPointerTouch.current && !imeOpen.current) {
+          anchorRef.current?.focus({ preventScroll: true })
+        } else {
+          target.focus({ preventScroll: true })
+        }
+      }
     }
     onClose?.()
   }
@@ -164,6 +175,7 @@ export const useOptionPanel = (
     }
   }, [open, positioned, floatingRef, focusFirst])
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    lastPointerTouch.current = false
     const panel = event.currentTarget
     const items = Array.from(
       panel.querySelectorAll<HTMLElement>('[data-panel-item]:not(:disabled)')
@@ -225,6 +237,7 @@ export const useOptionPanel = (
             data-testid="option-panel"
             onKeyDown={keyDown}
             onPointerDown={(event) => {
+              lastPointerTouch.current = event.pointerType === 'touch'
               if (
                 editing.current &&
                 document.activeElement === editorRef?.current &&
@@ -252,6 +265,7 @@ export const useOptionPanel = (
       'aria-controls': open ? id : undefined,
       'aria-haspopup': 'dialog' as const,
       onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
+        lastPointerTouch.current = event.pointerType === 'touch'
         if (
           event.button === 0 &&
           editorRef?.current &&
@@ -260,12 +274,18 @@ export const useOptionPanel = (
           event.preventDefault()
         }
       },
+      onKeyDown: () => {
+        lastPointerTouch.current = false
+      },
       onClick: () => {
         if (open) {
           close()
         } else {
           editing.current = Boolean(
             editorRef?.current && document.activeElement === editorRef.current
+          )
+          imeOpen.current = Boolean(
+            editorRef?.current?.closest('[data-ime-open], [data-ime-compact]')
           )
           // Long model lists need the space of a landscape IME. Attachment actions fit beside each other.
           if (

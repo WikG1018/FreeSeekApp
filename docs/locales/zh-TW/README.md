@@ -4,11 +4,11 @@
 
 故事寫到一半，人物和伏筆都還在舊對話裡？把對話帶進 FreeSeek，填入自己的金鑰就能接著寫。你也可以替旁白和主角挑選不同的聲音，聽聽這一幕演起來如何。
 
-**[開啟網頁版](https://wikg1018.github.io/FreeSeekApp/) · [下載 Android 版](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [下載 Windows 版](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[開啟網頁版](https://wikg1018.github.io/FreeSeekApp/) · [下載 Android 版](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [下載 Windows 版](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 軟體免費且開放原始碼。閱讀匯入的對話不需要金鑰，API 費用由服務商收取。
 
-> 網頁版提供 13 種介面語言。Android 和 Windows 的 v3.5.6 安裝版仍提供簡體中文與英文。
+> Android、Windows 和網頁版皆支援 13 種介面語言。你可以跟隨系統語言，也可以為 FreeSeek 單獨選擇語言。
 
 ## 看看實際操作
 

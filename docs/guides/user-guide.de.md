@@ -8,7 +8,7 @@ Nimm die APK für Android oder das x64-Installationsprogramm für Windows. Die W
 
 Öffne die Webversion auf dem iPhone oder iPad in Safari. Wähle im Teilen-Menü „Zum Home-Bildschirm“. Nutze künftig denselben Zugang und exportiere die Chats vor einem Browserwechsel als ZIP-Datei.
 
-> Die Webversion bietet 13 Sprachen. Die Installationspakete v3.5.6 für Android und Windows enthalten vereinfachtes Chinesisch und Englisch.
+> FreeSeek ist unter Android, Windows und im Web in 13 Sprachen verfügbar. Du kannst die Systemsprache übernehmen oder eine andere Sprache wählen.
 
 ## App-Sprache
 

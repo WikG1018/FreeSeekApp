@@ -1075,6 +1075,7 @@ const reconstructHistoryIndex = async (
     throw error
   }
   recordHistoryCheckpoint(true, rebuilt.length)
+  bumpUsageDataVersion('reset')
   logEvent(
     'storage',
     'history.index-rebuilt',
@@ -1146,6 +1147,7 @@ export const repairHistoryStateAndIndex = async (): Promise<HistoryRepair> => {
     const state: HistoryRepair['state'] =
       index.activeCount > 0 && index.alternateCount > 0 ? 'conflict' : 'one-store'
     recordHistoryCheckpoint(true, rebuilt.length)
+    bumpUsageDataVersion('reset')
     logEvent(
       'storage',
       'history.repaired',
@@ -1550,6 +1552,65 @@ type UsageIndexRow = {
 type UsageRow = Pick<UsageIndexRow, 'id' | 'usageOriginId' | 'entries'> & { title: string; createdAt: number }
 type UsagePage = (ids: string[]) => Promise<{ count: number; records: Session[] }>
 const usageRows = new Map<string, UsageIndexRow>()
+let usageDataVersion = 0
+let usageResetVersion = 0
+const usageObservers = new Set<() => void>()
+export const getUsageDataVersion = () => usageDataVersion
+export const getUsageResetVersion = () => usageResetVersion
+export const watchUsageData = (update: () => void) => {
+  usageObservers.add(update)
+  return () => {usageObservers.delete(update)}
+}
+
+type UsageChange = 'update' | 'reset'
+const invalidateUsage = (change: UsageChange) => {
+  usageDataVersion += 1
+  if (change === 'reset') {usageResetVersion = usageDataVersion}
+  for (const update of usageObservers) {update()}
+}
+
+// The presence checkpoint may stay unchanged for edits to an existing chat.
+// Announce committed changes without sending a title, identifier or usage data.
+const usageSignal = 'freeseek:usage-changed'
+let usageChannel: BroadcastChannel | undefined
+const multipleWindows = typeof window !== 'undefined' && !Capacitor.isNativePlatform()
+if (multipleWindows) {
+  if (typeof BroadcastChannel === 'function') {
+    try {
+      usageChannel = new BroadcastChannel(usageSignal)
+      usageChannel.onmessage = ({data}) => {
+        if (data === 'update' || data === 'reset') {invalidateUsage(data)}
+      }
+    } catch {
+      // Embedded browsers can disallow opening a channel.
+    }
+  }
+  window.addEventListener('storage', (event) => {
+    if (event.key === usageSignal) {
+      invalidateUsage(event.newValue?.startsWith('update:') ? 'update' : 'reset')
+    } else if (
+      event.key === null ||
+      event.key === 'freeseek:history-verified' ||
+      event.key === 'freeseek:history-had-conversations'
+    ) {
+      invalidateUsage('reset')
+    }
+  })
+}
+const bumpUsageDataVersion = (change: UsageChange = 'update') => {
+  invalidateUsage(change)
+  if (!multipleWindows) {return}
+  try {
+    if (usageChannel) {
+      usageChannel.postMessage(change)
+    } else {
+      localStorage.setItem(usageSignal, change + ':' + createId())
+    }
+  } catch {
+    // Notification is best-effort and must never turn a committed save into a failure.
+  }
+}
+
 const usageMatches = (
   row: UsageIndexRow | undefined,
   summary?: StoredSessionSummary
@@ -1559,9 +1620,9 @@ const usageMatches = (
   row.revision === summary.revision &&
   row.vaultRevision === summary.vaultRevision
 
-// On Android a cold read of large conversations has to pass through the WebView
-// in chunks. Save a disposable projection separately, never in the chat-list
-// records or in the critical path of a chat save. Other platforms use RAM only.
+// Save a disposable per-session usage projection in historyState across all
+// platforms so cold Usage opens avoid scanning full message bodies, while never
+// touching the chat-list records or the critical path of a chat save.
 const pendingUsage = new Map<string, UsageIndexRow>()
 const forgetUsage = (id: string) => {
   pendingUsage.delete(id)
@@ -1592,11 +1653,6 @@ const flushUsage = async () => {
       }
       const view = await historyTransaction('readwrite')
       try {
-        if (!('usagePage' in view.sessions)) {
-          pendingUsage.clear()
-          await view.tx.done
-          return
-        }
         for (const row of batch) {
           // A delete, replacement or background sync may have won the race.
           if (usageMatches(row, await view.summaries.get(row.id))) {
@@ -1660,7 +1716,7 @@ const readUsageSnapshot = async (
     for (const id of ids) {
       reuse(usageRows.get(id), index.get(id))
     }
-    if (accelerated && native.usagePage && !usageRows.size && result.size < ids.length) {
+    if (accelerated && !usageRows.size && result.size < ids.length) {
       readingIndex = true
       for (const stored of await state.getAll(usageKeys())) {
         if (!stored || typeof stored !== 'object' || !('usageIndex' in stored)) {
@@ -1736,13 +1792,17 @@ const readUsageSnapshot = async (
           await read(cursor.value)
         }
       } else {
-        for (const id of missing) {
+        for (let start = 0; start < missing.length; start += 16) {
           signal?.throwIfAborted()
-          const value = await sessions.get(id)
-          if (!value) {
-            throw new Error('Missing usage source')
+          const batchIds = missing.slice(start, start + 16)
+          const values = await Promise.all(batchIds.map((id) => sessions.get(id)))
+          for (const value of values) {
+            signal?.throwIfAborted()
+            if (!value) {
+              throw new Error('Missing usage source')
+            }
+            await read(value)
           }
-          await read(value)
         }
       }
     }
@@ -1761,7 +1821,7 @@ const readUsageSnapshot = async (
     })
     for (const row of fresh) {
       usageRows.set(row.id, row)
-      if (native.usagePage && row.entries.length <= 256 && JSON.stringify(row).length <= 65536) {
+      if (row.entries.length <= 256 && JSON.stringify(row).length <= 65536) {
         pendingUsage.set(row.id, row)
       }
     }
@@ -1891,6 +1951,7 @@ export const saveSession = async (
     delete committed.compressionRevision
   }
   editVersions.set(session, committed)
+  bumpUsageDataVersion()
   recordHistoryCheckpoint(true, newSessionCount)
   committedForSync()
   if (newSessionCount !== undefined) {
@@ -2008,6 +2069,7 @@ export const recordCompressionProgress = (
       abortTransaction(history.tx)
       throw error
     }
+    bumpUsageDataVersion()
     if (conflict) {
       throw new ChangedSessionError()
     }
@@ -2059,6 +2121,7 @@ export const renameSession = async (id: string, title: string): Promise<void> =>
     })(),
     tx.done,
   ])
+  bumpUsageDataVersion()
   committedForSync()
   if (historyVaultAvailable()) {
     await (await import('./historyVault.js')).protectChangedSession(id)
@@ -2093,7 +2156,7 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
         const incomplete = await state.get(INCOMPLETE_FILE_REFERENCES_KEY)
         await sessions.delete(sessionId)
         await summaries.delete(sessionId)
-        if ('usagePage' in sessions) {await state.delete(usageKey(sessionId))}
+        await state.delete(usageKey(sessionId))
         await state.delete(compressionKey(sessionId))
         await deletePendingSends(state, sessionId)
         if (receipt) {
@@ -2125,6 +2188,7 @@ const deleteSessionRecord = async (sessionId: string, receipt?: VaultReceipt): P
     tx.done,
   ])
   forgetUsage(sessionId)
+  bumpUsageDataVersion('reset')
   if (sessionCount !== undefined) {
     recordHistoryCheckpoint(Boolean(remainingKnown), remainingKnown, 'delete')
     logEvent('storage', 'history.delete-committed', { sessionCount })
@@ -2450,7 +2514,7 @@ const commitStagedRecords = async (allowEmpty: boolean, receipt?: VaultReceipt):
       history.state.delete(INCOMPLETE_STAGING_KEY),
       history.state.delete(INCOMPLETE_FILE_REFERENCES_KEY),
       history.state.delete(compressionKeys()),
-      'usagePage' in history.sessions && history.state.delete(usageKeys()),
+      history.state.delete(usageKeys()),
       history.state.delete(pendingSendKeys()),
       history.state.delete(allPendingOriginalKeys()),
       history.sessions.clear(),
@@ -2463,6 +2527,7 @@ const commitStagedRecords = async (allowEmpty: boolean, receipt?: VaultReceipt):
   }
   usageRows.clear()
   pendingUsage.clear()
+  bumpUsageDataVersion('reset')
   recordHistoryCheckpoint(imported.length > 0, imported.length, 'replace')
   if (imported.length) { committedForSync() }
   logEvent('storage', 'history.replacement-committed', {
@@ -2721,7 +2786,7 @@ const commitMergedRecords = async (
           await summaries.add(summary)
         }
         await state.delete(compressionKey(summary.id))
-        if ('usagePage' in sessions) {await state.delete(usageKey(summary.id))}
+        await state.delete(usageKey(summary.id))
         await deletePendingSends(state, summary.id)
       }
       if (expected && replacedFiles.size && !await state.get(INCOMPLETE_FILE_REFERENCES_KEY)) {
@@ -2786,7 +2851,7 @@ const commitMergedRecords = async (
       for (const summary of imported) {
         await summaries.put(summary)
         await state.delete(compressionKey(summary.id))
-        if ('usagePage' in sessions) {await state.delete(usageKey(summary.id))}
+        await state.delete(usageKey(summary.id))
         await deletePendingSends(state, summary.id)
       }
       keep = await diskKeys(stagingFiles)
@@ -2818,6 +2883,7 @@ const commitMergedRecords = async (
   }
   if (imported.length) {
     for (const summary of imported) {forgetUsage(summary.id)}
+    bumpUsageDataVersion('reset')
     recordHistoryCheckpoint(true, merged.length)
     if (!expected && imported.length) { committedForSync() }
   }

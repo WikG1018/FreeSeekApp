@@ -1041,6 +1041,11 @@ export const initChat = (allowEmpty = false): Promise<void> => {
   initTask = (async () => {
     try {
       const legacyId = readActiveSession()
+      // 路由偏好只读 historyState 的独立键，与摘要表校验并行启动以省去一次串行 IndexedDB 往返。
+      const routeTask = db.loadStartupRoute().catch((error: unknown) => {
+        logEvent('storage', 'active-session.checkpoint-read-failed', diagnosticError(error), 'warn')
+        return undefined
+      })
       const summaries = await db.loadSessionSummaries({
         previousSelection: Boolean(legacyId),
         allowEmpty,
@@ -1067,10 +1072,7 @@ export const initChat = (allowEmpty = false): Promise<void> => {
       } else if (protect && !allowEmpty) {
         startupHistoryCheck = 'checking'
       }
-      const route = await db.loadStartupRoute().catch((error: unknown) => {
-        logEvent('storage', 'active-session.checkpoint-read-failed', diagnosticError(error), 'warn')
-        return undefined
-      })
+      const route = await routeTask
       logEvent('storage', 'sessions.loaded', { sessionCount: summaries.length })
       if (epoch === historyEpoch) {
         // 仅在选择恢复上次对话时读取保存的会话 ID。
@@ -1281,7 +1283,9 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
   }
   const epoch = historyEpoch
   const started = performance.now()
-  set((state) => ({ sessionLoadErrors: { ...state.sessionLoadErrors, [id]: false } }))
+  if (get().sessionLoadErrors[id]) {
+    set((state) => ({ sessionLoadErrors: { ...state.sessionLoadErrors, [id]: false } }))
+  }
   const load = { promise: Promise.resolve() }
   const originalSummary = get().sessions.find((item) => item.id === id)
   sessionLoads.set(id, load)
@@ -1867,6 +1871,22 @@ export const cancelInherit = () => {
     logEvent('chat', 'session.inheritance-cancelled')
   }
   set({ inheritFrom: null })
+}
+
+/** 提前将即将打开的会话载入内存缓存，消除点击后的「正在加载对话…」闪烁。 */
+export const prefetchSession = (id: string) => {
+  const state = get()
+  if (
+    state.importingHistory ||
+    !state.ready ||
+    Object.hasOwn(state.sessionCache, id) ||
+    sessionLoads.has(id) ||
+    deletingSessions.has(id) ||
+    !state.sessions.some((session) => session.id === id)
+  ) {
+    return
+  }
+  void ensureSessionLoaded(id)
 }
 
 export const selectSession = (id: string, messageId?: string, matchedText?: string) => {
@@ -3172,6 +3192,7 @@ export type CompressionActionsContext = typeof compressionActionsContext
 const {
   currentContextSummary,
   compressSession,
+  resolveCompressionModelConnection,
   keepApprovedCompression,
   unfinishedSplit,
   saveContext,
@@ -3187,6 +3208,7 @@ export {
   compressionProgressMessage,
   compressionPreflight,
   compressSession,
+  resolveCompressionModelConnection,
   editContextSummary,
   restoreFullContext,
 }
@@ -3262,6 +3284,7 @@ const replyStreamContext = {
   unfinishedSplit,
   saveContext,
   compressRounds,
+  resolveCompressionModelConnection,
   recordCompressionReceipt,
   queueWrites,
   refreshRequest,

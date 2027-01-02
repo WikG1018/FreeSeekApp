@@ -19,6 +19,22 @@
   color: var(--fs-secondary-text);
 }
 
+.loading {
+  animation: usageLoadingReveal 120ms var(--fs-ease-out) 80ms both;
+}
+
+@keyframes usageLoadingReveal {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading {
+    animation: usageLoadingReveal 0s 80ms both;
+  }
+}
+
 /* 主卡：总花费 */
 .hero {
   padding: 16px 18px;

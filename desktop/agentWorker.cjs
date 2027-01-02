@@ -114,7 +114,7 @@ const writeArtifact = async (runId, effect, signal) => {
     !data.length ||
     data.length > 2 * 1024 * 1024 ||
     typeof effect.name !== 'string' ||
-    !/^[^\x00-\x1f\\/:"*?<>|]{1,90}$/.test(effect.name)
+    !/^[^\p{Cc}\\/:"*?<>|]{1,90}$/u.test(effect.name)
   ) {
     return { error: 'invalid-artifact' }
   }

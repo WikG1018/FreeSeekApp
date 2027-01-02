@@ -196,7 +196,14 @@ const requestAsset = (address, range, signal) =>
     request.on('close', () => signal.removeEventListener('abort', abort))
     request.on('error', fail)
     request.on('redirect', (_status, _method, url) => {
-      const next = new URL(url)
+      let next
+      try {
+        next = new URL(url, address)
+      } catch {
+        fail(new Error('Windows update redirect refused'))
+        request.abort()
+        return
+      }
       if (
         ++redirects <= 5 &&
         next.protocol === 'https:' &&
@@ -207,7 +214,7 @@ const requestAsset = (address, range, signal) =>
       ) {
         request.followRedirect()
       } else {
-        reject(new Error('Windows update redirect refused'))
+        fail(new Error('Windows update redirect refused'))
         request.abort()
       }
     })

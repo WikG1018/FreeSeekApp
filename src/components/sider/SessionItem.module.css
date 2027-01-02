@@ -57,6 +57,9 @@
   /* 普通对话：青色系，与 Agent 的主题蓝形成冷暖区分 */
   color: var(--fs-chat-ink);
   background: var(--fs-chat-wash);
+  transition:
+    background-color var(--fs-duration-fast) var(--fs-ease-out),
+    color var(--fs-duration-fast) var(--fs-ease-out);
 }
 .item[data-session-mode='agent'] .kind {
   color: var(--fs-brand-ink);
@@ -126,6 +129,7 @@
   color: var(--fs-secondary-text);
   font: inherit;
   cursor: pointer;
+  transition: background-color var(--fs-duration-fast) var(--fs-ease-out);
 }
 
 .matchRow {
@@ -361,6 +365,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .item,
+  .kind,
+  .matchRow,
+  .matchToggle,
+  .matchPager button,
   .action button {
     transition: none;
   }

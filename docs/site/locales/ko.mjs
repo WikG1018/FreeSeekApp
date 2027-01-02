@@ -26,7 +26,7 @@ export default {
   instructions: '순서 보기',
   handbook: '사용 안내서',
   availability:
-    '웹에서는 13개 언어를 선택할 수 있습니다. Android와 Windows용 v3.5.6 설치판에는 중국어 간체와 영어가 제공됩니다.',
+    'Android, Windows, 웹에서 모두 13개 언어를 지원합니다. 시스템 언어를 따르거나 FreeSeek에서 사용할 언어를 따로 선택할 수 있습니다.',
   manual: {
     custom:
       'OpenAI 호환 서비스를 쓰려면 {customPath} 메뉴에서 서비스 주소, 키, 모델 ID를 입력한 다음 {providerTestModel} 버튼을 누르세요. 웹에서만 연결이 안 된다면 제공업체가 이 사이트의 브라우저 요청을 허용하는지 확인하세요.',

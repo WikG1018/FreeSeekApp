@@ -77,8 +77,8 @@
 }
 
 .metric:last-child:not(:only-child) {
-  padding-left: 14px;
-  border-left: 1px solid var(--fs-line);
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid var(--fs-line);
 }
 
 .metric dd {
@@ -86,7 +86,7 @@
   color: var(--dsw-alias-label-primary);
   font-size: 17px;
   font-variant-numeric: tabular-nums;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1.4;
 }
 

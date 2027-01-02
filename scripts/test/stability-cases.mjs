@@ -57,6 +57,96 @@ export const runStabilityCases = async ({ run, behavior, uploads, maxActive, roo
     assert.deepEqual(result.titles, ['替换'])
   })
 
+  await run('usage index persists across reload and shares a versioned ledger cache across views', async page => {
+    await page.evaluate(async () => {
+      const { db, usage, fixtures: f } = window.__audit
+      const answer = (id, n) => f.assistant(id, '持久索引验证正文', {
+        usage: { input_tokens: 80, cache_creation_input_tokens: 0, cache_read_input_tokens: 40, output_tokens: n },
+      })
+      await db.saveSession(f.session({ id: 'persist-a', title: '持久 A', messages: [answer('pa', 12)] }))
+      await db.saveSession(f.session({ id: 'persist-b', title: '持久 B', messages: [answer('pb', 28)] }))
+      await usage.collectUsage()
+      await new Promise(resolve => setTimeout(resolve, 120))
+    })
+    await page.reload()
+    await page.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+    const result = await page.evaluate(async () => {
+      const { db, usage } = window.__audit
+      const reads = []
+      for (const method of ['get', 'getAll', 'openCursor']) {
+        const old = IDBObjectStore.prototype[method]
+        IDBObjectStore.prototype[method] = function (...args) {
+          if (this.name === 'sessions' || this.name === 'sessionsStaging') reads.push([method, args[0]])
+          return old.apply(this, args)
+        }
+      }
+      const [stats, models] = await Promise.all([usage.collectUsage(), usage.collectModelUsage()])
+      const coldReadsAfterReload = reads.splice(0)
+      const peekFresh = usage.peekUsageStats()?.fresh === true && usage.peekModelUsage()?.fresh === true
+      await db.renameSession('persist-a', '已重命名 A')
+      const peekStaleAfterRename = usage.peekUsageStats()?.fresh === false
+      const afterRename = await usage.collectUsage()
+      return {
+        coldReadsAfterReload,
+        peekFresh,
+        peekStaleAfterRename,
+        outputTokens: stats.total.outputTokens,
+        modelCount: models.length,
+        renamedTitle: afterRename.sessions.find(s => s.id === 'persist-a')?.title,
+      }
+    })
+    assert.deepEqual(result.coldReadsAfterReload, [])
+    assert.equal(result.peekFresh, true)
+    assert.equal(result.peekStaleAfterRename, true)
+    assert.equal(result.outputTokens, 40)
+    assert.ok(result.modelCount >= 1)
+    assert.equal(result.renamedTitle, '已重命名 A')
+  })
+
+  for (const localOnly of [false, true]) {
+    await run('visible usage updates after another tab edits and deletes one chat (' +
+      (localOnly ? 'storage' : 'broadcast') + ')', async page => {
+      const append = n => page.evaluate(async tokens => {
+        const { db, fixtures: f } = window.__audit
+        const row = (await db.loadSession('shared-usage')) ?? f.session({ id: 'shared-usage' })
+        row.title = '账目 ' + tokens
+        row.updatedAt = Date.now()
+        row.messages.push(f.assistant('reply-' + tokens, 'fixture', {
+          usage: { input_tokens: 80, cache_creation_input_tokens: 0, cache_read_input_tokens: 40, output_tokens: tokens },
+        }))
+        await db.saveSession(row)
+      }, n)
+      await append(11)
+      const other = await page.context().newPage()
+      try {
+        await other.goto(page.url())
+        await other.waitForFunction(() => window.__audit?.store.useChatStore.getState().ready)
+        await other.evaluate(() => window.__audit.settingsDialog.openSettings('usage'))
+        const screen = other.locator('[data-settings-page="usage"]')
+        const check = async (title, total) => {
+          await screen.getByText(title, { exact: true }).waitFor()
+          assert.equal(await other.evaluate(() => window.__audit.usage.peekUsageStats()?.stats.total.outputTokens), total)
+        }
+        await check('账目 11', 11)
+        await append(31)
+        await check('账目 31', 42)
+        await append(51)
+        await check('账目 51', 93)
+        await page.evaluate(() => window.__audit.db.deleteSession('shared-usage'))
+        await other.waitForFunction(() => window.__audit.usage.peekUsageStats()?.stats.total.requests === 0)
+        await screen.getByText('账目 51', { exact: true }).waitFor({ state: 'detached' })
+      } finally {
+        await other.close()
+      }
+    }, async context => {
+      if (localOnly) {
+        await context.addInitScript(() => {
+          Object.defineProperty(window, 'BroadcastChannel', { configurable: true, value: undefined })
+        })
+      }
+    })
+  }
+
   await run('draft attachment previews read originals without sending or changing the draft', async page => {
     await page.evaluate(async () => {
       const a = window.__audit

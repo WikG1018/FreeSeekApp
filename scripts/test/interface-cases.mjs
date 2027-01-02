@@ -1699,15 +1699,40 @@ export const runInterfaceCases = async ({ run }) => {
       const field = page
         .locator('[data-settings-page=providerConnection]')
         .getByRole('button', { name: '接口协议', exact: true })
+      // Open during the settings slide, then finish it without scrolling or resizing.
+      await field.evaluate((el) => {
+        const layer = el.closest('[data-settings-page]')
+        const slide = layer.getAnimations()[0] ?? layer.animate(
+          [{ transform: 'translateX(12px)' }, { transform: 'none' }], { duration: 180 }
+        )
+        slide.pause()
+        slide.currentTime = 0
+        window.__settingsSlide = slide
+      })
       await field.click()
       const panel = page.getByTestId('option-panel')
       assert.equal(await panel.getByRole('option').count(), 4)
-      const menuBox = await panel.boundingBox(),
-        fieldBox = await field.boundingBox()
-      assert.ok(menuBox.height < 265)
-      assert.ok(
-        Math.abs(menuBox.width - fieldBox.width) < 2 && Math.abs(menuBox.x - fieldBox.x) < 2
-      )
+      const verifyBounds = async () => {
+        const rects = await field.evaluate((el) => {
+          const menu = document.querySelector('[data-testid="option-panel"]')
+          const a = el.getBoundingClientRect(), b = menu.getBoundingClientRect()
+          return {
+            x: a.x, menuX: b.x, width: a.width, menuWidth: b.width, height: b.height,
+            shadow: getComputedStyle(menu).boxShadow,
+          }
+        })
+        assert.ok(rects.height < 265)
+        assert.notEqual(rects.shadow, 'none')
+        assert.ok(Math.abs(rects.menuWidth - rects.width) < 2 && Math.abs(rects.menuX - rects.x) < 2,
+          'field and popup should align: ' + JSON.stringify(rects))
+      }
+      await verifyBounds()
+      await page.evaluate(async () => {
+        window.__settingsSlide.play()
+        await window.__settingsSlide.finished
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      })
+      await verifyBounds()
       assert.ok(await panel.getByText('/chat/completions', { exact: true }).isVisible())
       await page.keyboard.press('End')
       await page.keyboard.press('Enter')
@@ -1749,7 +1774,7 @@ export const runInterfaceCases = async ({ run }) => {
               .getAnimations({ subtree: true })
               .filter((animation) => animation.effect.getTiming().iterations === Infinity).length
         ),
-        5
+        2
       )
       await trigger.click()
       const donate = page.getByRole('dialog', { name: '感谢开发者', exact: true })
@@ -2579,8 +2604,20 @@ export const runInterfaceCases = async ({ run }) => {
     async (page) => {
       const whale = page.getByTestId('welcome-whale')
       await whale.waitFor()
-      const greeting = page.getByRole('heading', { name: '你好，我能帮什么忙吗？', exact: true })
+      const greeting = page.locator('h1[data-startup-greeting]')
       await greeting.waitFor()
+      assert.ok((await greeting.textContent())?.trim().length > 0)
+      assert.equal(await page.getByTestId('welcome-mood').count(), 0)
+      const trigger = page.getByTestId('welcome-greeting-trigger')
+      await trigger.waitFor()
+      const firstGreetingKey = await greeting.getAttribute('data-greeting-key')
+      const firstGreetingText = (await greeting.textContent())?.trim()
+      await trigger.click()
+      await page.waitForFunction(
+        (prev) => document.querySelector('h1[data-startup-greeting]')?.getAttribute('data-greeting-key') !== prev,
+        firstGreetingKey
+      )
+      assert.notEqual((await greeting.textContent())?.trim(), firstGreetingText)
       const current = () =>
         whale
           .locator('[data-whale-ride]')
@@ -2650,8 +2687,9 @@ export const runInterfaceCases = async ({ run }) => {
   await run(
     'release brand color reaches the packaged whale, the selected chat and markdown links in both themes',
     async (page) => {
-      const heading = page.getByRole('heading', { name: '你好，我能帮什么忙吗？', exact: true })
+      const heading = page.locator('h1[data-startup-greeting]')
       await heading.waitFor()
+      assert.ok((await heading.textContent())?.trim().length > 0)
       const art = await page.evaluate(async () => {
         const img = document.querySelector('[data-whale-ride] img')
         await img.decode()
@@ -2803,6 +2841,7 @@ export const runInterfaceCases = async ({ run }) => {
       window.__audit.settingsDialog.openSettings('about')
     })
     const about = page.locator('[data-settings-page="about"]')
+    await about.waitFor()
     const github = about.getByRole('button', { name: 'GitHub 项目', exact: true })
     const x = about.getByRole('button', { name: 'X', exact: true })
     const xiaohongshu = about.getByRole('button', { name: '小红书', exact: true })

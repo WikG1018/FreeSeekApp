@@ -4,11 +4,11 @@
 
 登場人物も、まだ回収していない伏線も、前の会話に残っています。履歴をFreeSeekに移して、書きかけの章から再開しましょう。ナレーションとせりふを別々の声で聴くこともできます。
 
-**[ウェブで開く](https://wikg1018.github.io/FreeSeekApp/) · [Android版](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Windows版](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[ウェブで開く](https://wikg1018.github.io/FreeSeekApp/) · [Android版](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Windows版](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 アプリは無料でオープンソースです。履歴の閲覧にキーは不要です。APIの利用料はサービス提供元にお支払いください。
 
-> ウェブ版では13言語を選べます。Android 版と Windows 版の v3.5.6 で選べるのは簡体字中国語と英語です。
+> Android 版、Windows 版、ウェブ版はいずれも 13 言語に対応しています。端末の設定に合わせることも、FreeSeek だけ別の言語にすることもできます。
 
 ## 実際の画面を見てみる
 

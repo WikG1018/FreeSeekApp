@@ -132,6 +132,36 @@ export const runNativeBrowserCases = async (run) => {
     }
   )
 
+  await run('agent dynamic document keeps rendered text when secondary requests stall', async (page) => {
+    const result = await page.evaluate(async (fixture) => {
+      const { origin, requests, stopped } = new Function('paths', 'return (' + fixture + ')(paths)')({
+        '/partial': {
+          body: '<!doctype html><html><body><main>Waiting</main>' +
+            '<script>document.querySelector("main").textContent = "Already rendered";' +
+            'fetch("/optional.json").then(r => r.text())</script>' +
+            '<script src="/optional.js"></script></body></html>',
+        },
+        '/optional.json': { wait: true },
+        '/optional.js': { wait: true },
+      })
+      const value = await window.__audit.readNativeBrowser(
+        new URL(origin + '/partial'), new AbortController().signal, 3500
+      )
+      return {
+        error: value.error,
+        text: value.snapshot?.text,
+        partial: value.snapshot?.truncated,
+        requested: requests.map(({ url }) => new URL(url).pathname),
+        stopped: requests.slice(1).every(({ id }) => stopped.includes(id)),
+      }
+    }, installFixture.toString())
+    assert.deepEqual(result.requested, ['/partial', '/optional.json', '/optional.js'])
+    assert.equal(result.error, undefined)
+    assert.match(result.text, /Already rendered/)
+    assert.equal(result.partial, true)
+    assert.equal(result.stopped, true)
+  })
+
   await run('agent dynamic document cancels a native resource read when stopped', async (page) => {
     const result = await page.evaluate((fixture) => {
       const { origin, requests, stopped } = new Function(

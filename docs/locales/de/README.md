@@ -4,11 +4,11 @@
 
 Mitten im Kapitel aufgehört? Übernimm das Gespräch samt Figuren und offenen Fragen in FreeSeek. Mit deinem API-Schlüssel schreibst du die nächste Szene. Gib dem Erzähler und jeder Figur eine eigene Stimme und hör dir den Dialog an.
 
-**[Im Web öffnen](https://wikg1018.github.io/FreeSeekApp/) · [Für Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Für Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[Im Web öffnen](https://wikg1018.github.io/FreeSeekApp/) · [Für Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Für Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 Die App ist kostenlos und quelloffen. Zum Nachlesen brauchst du keinen Schlüssel. Die API-Nutzung rechnet dein Anbieter ab.
 
-> Die Webversion bietet 13 Sprachen. Die Installationspakete v3.5.6 für Android und Windows enthalten vereinfachtes Chinesisch und Englisch.
+> FreeSeek ist unter Android, Windows und im Web in 13 Sprachen verfügbar. Du kannst die Systemsprache übernehmen oder eine andere Sprache wählen.
 
 ## FreeSeek in Aktion
 

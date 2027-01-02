@@ -25,19 +25,25 @@ import { sessionRoles } from '../../services/speech/roleTable.js'
 import { roleVoiceProfile } from '../../services/speech/roleVoiceProfile.js'
 import { describeReadAloudError, previewRoleVoice } from '../../services/speech/readAloud.js'
 import { showToast } from '../base/toastState.js'
+import { LazyBoundary, lazyDialog } from '../base/LazyBoundary.js'
 import { RoleVoiceButton, type RoleEdit } from './RoleVoice.js'
-import { RoleVoiceDialog } from './RoleVoiceDialog.js'
 import { conversationRounds, sessionArtifacts } from '../../services/tasks/sessionArtifacts.js'
 import { IconLinkOutline16, IconNewChatOutline20 } from '../base/icons.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
 import { applyComposerHandoff } from '../chatInput/composerHandoff.js'
 import { MessageList } from '../messages/MessageList.js'
-import { ConversationShare } from '../messages/ConversationShare.js'
 import { MobileHeader } from './MobileHeader.js'
 import { SessionAssistant, useSessionAgent } from './SessionAssistant.js'
 import { SessionArtifactsButton } from './SessionArtifacts.js'
 import { SessionTitle } from './SessionTitle.js'
 import styles from './SessionView.module.css'
+
+const RoleVoiceDialog = lazyDialog(async () =>
+  (await import(/* webpackChunkName: 'dialog-voices' */ './RoleVoiceDialog.js')).RoleVoiceDialog
+)
+const ConversationShare = lazyDialog(async () =>
+  (await import(/* webpackChunkName: 'dialog-share' */ '../messages/ConversationShare.js')).ConversationShare
+)
 
 const formatTokens = (value: number) =>
   value >= 1000 ? `${decimalText(value / 1000, 1)}k` : String(value)
@@ -280,15 +286,17 @@ export const SessionView = ({
         </div>
       )}
       {editing && hasVoice && (
-        <RoleVoiceDialog
-          role={editing.role}
-          roles={roles}
-          profile={roleProfile}
-          extraVoice={roleVoice.extraVoice}
-          extrasShareVoice={roleVoice.extrasShareVoice}
-          onClose={() => setRoleEdit(undefined)}
-          onSave={(next, sample) => saveSessionVoiceRole(session.id, next, sample)}
-        />
+        <LazyBoundary name="role-voice" onDismiss={() => setRoleEdit(undefined)}>
+          <RoleVoiceDialog
+            role={editing.role}
+            roles={roles}
+            profile={roleProfile}
+            extraVoice={roleVoice.extraVoice}
+            extrasShareVoice={roleVoice.extrasShareVoice}
+            onClose={() => setRoleEdit(undefined)}
+            onSave={(next, sample) => saveSessionVoiceRole(session.id, next, sample)}
+          />
+        </LazyBoundary>
       )}
       <MessageList
         session={session}
@@ -303,15 +311,17 @@ export const SessionView = ({
         </div>
       </div>
       {activeShare && (
-        <ConversationShare
-          key={session.id}
-          anchor={activeShare.anchor}
-          entries={activeShare.entries}
-          versions={activeShare.versions}
-          title={title}
-          branched={!!origin}
-          close={() => setShare(undefined)}
-        />
+        <LazyBoundary name="conversation-share" onDismiss={() => setShare(undefined)}>
+          <ConversationShare
+            key={session.id}
+            anchor={activeShare.anchor}
+            entries={activeShare.entries}
+            versions={activeShare.versions}
+            title={title}
+            branched={!!origin}
+            close={() => setShare(undefined)}
+          />
+        </LazyBoundary>
       )}
       {assistantOpen && (
         <SessionAssistant

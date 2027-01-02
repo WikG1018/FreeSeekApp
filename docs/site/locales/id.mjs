@@ -26,7 +26,7 @@ export default {
   instructions: 'Lihat langkahnya',
   handbook: 'Panduan pengguna',
   availability:
-    'Versi web menyediakan 13 bahasa. Paket instalasi v3.5.6 untuk Android dan Windows masih menggunakan bahasa Mandarin sederhana atau bahasa Inggris.',
+    'FreeSeek mendukung 13 bahasa di Android, Windows, dan web. Anda bisa mengikuti bahasa sistem atau memilih bahasa lain di aplikasi.',
   manual: {
     custom:
       'Untuk layanan yang kompatibel dengan API OpenAI, buka {customPath}. Masukkan alamat layanan, kunci, dan ID model lalu pilih {providerTestModel}. Jika hanya versi web yang gagal, periksa apakah penyedia mengizinkan permintaan peramban dari situs ini.',

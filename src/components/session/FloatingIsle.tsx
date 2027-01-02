@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import styles from './FloatingIsle.module.css'
 
 /**
@@ -11,7 +12,8 @@ import styles from './FloatingIsle.module.css'
  *
  * 只在欢迎页 / 空状态启用：对话页正文密度高，背景会干扰阅读。
  */
-export const FloatingIsle = ({ active }: { active: boolean }) => (
+export const FloatingIsle = memo(function FloatingIsle({ active }: { active: boolean }) {
+  return (
   <div className={styles.isle} aria-hidden="true" data-paused={!active || undefined}>
     <svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMax slice" focusable="false">
       <defs>
@@ -21,12 +23,22 @@ export const FloatingIsle = ({ active }: { active: boolean }) => (
           <radialGradient id="fsIsle-sunH" cx="50%" cy="50%" r="50%">
             <stop offset="0" stopColor="var(--fs-isle-sun)" stopOpacity=".5"/><stop offset=".5" stopColor="var(--fs-isle-sun)" stopOpacity=".16"/><stop offset="1" stopColor="var(--fs-isle-sun)" stopOpacity="0"/>
           </radialGradient>
+          <radialGradient id="fsIsle-shadowG" cx="50%" cy="50%" r="50%">
+            <stop offset="0" stopColor="rgb(var(--fs-isle-shadow))" stopOpacity=".18"/><stop offset=".58" stopColor="rgb(var(--fs-isle-shadow))" stopOpacity=".08"/><stop offset="1" stopColor="rgb(var(--fs-isle-shadow))" stopOpacity="0"/>
+          </radialGradient>
+          <radialGradient id="fsIsle-mistG" cx="50%" cy="50%" r="50%">
+            <stop offset="0" stopColor="#fff" stopOpacity=".32"/><stop offset=".55" stopColor="#fff" stopOpacity=".12"/><stop offset="1" stopColor="#fff" stopOpacity="0"/>
+          </radialGradient>
+          <radialGradient id="fsIsle-winGlowG" cx="50%" cy="50%" r="50%">
+            <stop offset="0" stopColor="var(--fs-isle-window)" stopOpacity=".42"/><stop offset=".5" stopColor="var(--fs-isle-window)" stopOpacity=".16"/><stop offset="1" stopColor="var(--fs-isle-window)" stopOpacity="0"/>
+          </radialGradient>
+          <radialGradient id="fsIsle-flyGlowG" cx="50%" cy="50%" r="50%">
+            <stop offset="0" stopColor="var(--fs-isle-window)" stopOpacity=".4"/><stop offset=".45" stopColor="var(--fs-isle-window)" stopOpacity=".14"/><stop offset="1" stopColor="var(--fs-isle-window)" stopOpacity="0"/>
+          </radialGradient>
           <linearGradient id="fsIsle-lawnG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--fs-isle-near)"/><stop offset="1" stopColor="var(--fs-isle-near-2)"/></linearGradient>
           <linearGradient id="fsIsle-soilG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--fs-isle-soil-1)"/><stop offset="1" stopColor="var(--fs-isle-soil-3)"/></linearGradient>
           <linearGradient id="fsIsle-rockG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--fs-isle-rock-1)"/><stop offset="1" stopColor="var(--fs-isle-rock-3)"/></linearGradient>
           <linearGradient id="fsIsle-fallG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--fs-isle-water-1)" stopOpacity=".9"/><stop offset="1" stopColor="var(--fs-isle-water-2)" stopOpacity=".25"/></linearGradient>
-          <filter id="fsIsle-b6" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
-          <filter id="fsIsle-b14" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="14"/></filter>
         </defs>
         <rect width="1440" height="900" fill="url(#fsIsle-skyG)"/>
         <g opacity="var(--fs-isle-sun-op)">
@@ -67,7 +79,7 @@ export const FloatingIsle = ({ active }: { active: boolean }) => (
           </g></g>
         </g>
         <g transform="translate(720, 640)">
-          <ellipse cx="0" cy="238" rx="250" ry="26" fill="rgb(var(--fs-isle-shadow))" opacity=".16" filter="url(#fsIsle-b14)"/>
+          <ellipse cx="0" cy="238" rx="276" ry="44" fill="url(#fsIsle-shadowG)"/>
           <path d="M-330 34 L330 34 L262 118 L120 196 L-6 236 L-150 176 L-262 104 Z" fill="url(#fsIsle-rockG)"/>
           <path d="M120 196 L262 118 L330 34 L196 34 L120 120 Z" fill="var(--fs-isle-rock-3)" opacity=".45"/>
           <path d="M-6 236 L120 196 L196 34 L60 34 Z" fill="var(--fs-isle-rock-3)" opacity=".28"/>
@@ -89,7 +101,7 @@ export const FloatingIsle = ({ active }: { active: boolean }) => (
           <path className={`${styles.water} ${styles.w2}`} d="M-6 -10 Q44 -5 96 -12" fill="none" stroke="#fff" strokeWidth="2.2" opacity=".5" strokeLinecap="round"/>
           <path d="M196 -12 L224 -12 L216 168 L190 168 Z" fill="url(#fsIsle-fallG)"/>
           <path className={styles.water} d="M202 -10 L208 -10 L205 150 L199 150 Z" fill="#fff" opacity=".35"/>
-          <ellipse cx="203" cy="176" rx="34" ry="12" fill="#fff" opacity=".3" filter="url(#fsIsle-b6)"/>
+          <ellipse cx="203" cy="176" rx="46" ry="22" fill="url(#fsIsle-mistG)"/>
           <g transform="translate(-10, -22)">
             <ellipse cx="0" cy="18" rx="52" ry="7" fill="rgb(var(--fs-isle-shadow))" opacity=".2"/>
             <path d="M-48 16 Q0 -22 48 16 L48 26 Q0 -8 -48 26 Z" fill="var(--fs-isle-rock-1)"/>
@@ -111,8 +123,8 @@ export const FloatingIsle = ({ active }: { active: boolean }) => (
             <rect className={`${styles.win} ${styles.w2}`} x="62" y="38" width="18" height="18" rx="4" fill="var(--fs-isle-window)"/>
             <path d="M17 38 L17 56 M8 47 L26 47" stroke="var(--fs-isle-house-2)" strokeWidth="2" opacity=".7"/>
             <path d="M71 38 L71 56 M62 47 L80 47" stroke="var(--fs-isle-house-2)" strokeWidth="2" opacity=".7"/>
-            <circle cx="17" cy="47" r="22" fill="var(--fs-isle-window)" style={{ opacity: 'calc(var(--fs-isle-window-glow) * .34)' }} filter="url(#fsIsle-b6)"/>
-            <circle cx="71" cy="47" r="22" fill="var(--fs-isle-window)" style={{ opacity: 'calc(var(--fs-isle-window-glow) * .34)' }} filter="url(#fsIsle-b6)"/>
+            <circle cx="17" cy="47" r="32" fill="url(#fsIsle-winGlowG)" style={{ opacity: 'var(--fs-isle-window-glow)' }}/>
+            <circle cx="71" cy="47" r="32" fill="url(#fsIsle-winGlowG)" style={{ opacity: 'var(--fs-isle-window-glow)' }}/>
           </g>
           <g transform="translate(176, -92)">
             <ellipse cx="0" cy="96" rx="26" ry="6" fill="rgb(var(--fs-isle-shadow))" opacity=".18"/>
@@ -158,13 +170,14 @@ export const FloatingIsle = ({ active }: { active: boolean }) => (
             <circle cx="46" cy="-6" r="3" fill="var(--fs-isle-sun)"/><circle cx="240" cy="-8" r="3.2" fill="var(--fs-isle-sun)"/><circle cx="252" cy="-3" r="2.4" fill="#fff" opacity=".9"/>
           </g>
           <g style={{ display: 'var(--fs-isle-firefly)' }}>
-            <g className={styles.fly}><circle cx="-286" cy="-112" r="4.5" fill="var(--fs-isle-window)" opacity=".3" filter="url(#fsIsle-b6)"/><circle cx="-286" cy="-112" r="3" fill="var(--fs-isle-window)"/></g>
-            <g className={`${styles.fly} ${styles.f2}`}><circle cx="-146" cy="-142" r="4" fill="var(--fs-isle-window)" opacity=".3" filter="url(#fsIsle-b6)"/><circle cx="-146" cy="-142" r="2.6" fill="var(--fs-isle-window)"/></g>
-            <g className={`${styles.fly} ${styles.f3}`}><circle cx="34" cy="-124" r="4.5" fill="var(--fs-isle-window)" opacity=".3" filter="url(#fsIsle-b6)"/><circle cx="34" cy="-124" r="3" fill="var(--fs-isle-window)"/></g>
-            <g className={`${styles.fly} ${styles.f4}`}><circle cx="150" cy="-156" r="4" fill="var(--fs-isle-window)" opacity=".3" filter="url(#fsIsle-b6)"/><circle cx="150" cy="-156" r="2.6" fill="var(--fs-isle-window)"/></g>
-            <g className={`${styles.fly} ${styles.f5}`}><circle cx="268" cy="-104" r="4.5" fill="var(--fs-isle-window)" opacity=".3" filter="url(#fsIsle-b6)"/><circle cx="268" cy="-104" r="3" fill="var(--fs-isle-window)"/></g>
+            <g className={styles.fly}><circle cx="-286" cy="-112" r="14" fill="url(#fsIsle-flyGlowG)"/><circle cx="-286" cy="-112" r="3" fill="var(--fs-isle-window)"/></g>
+            <g className={`${styles.fly} ${styles.f2}`}><circle cx="-146" cy="-142" r="12" fill="url(#fsIsle-flyGlowG)"/><circle cx="-146" cy="-142" r="2.6" fill="var(--fs-isle-window)"/></g>
+            <g className={`${styles.fly} ${styles.f3}`}><circle cx="34" cy="-124" r="14" fill="url(#fsIsle-flyGlowG)"/><circle cx="34" cy="-124" r="3" fill="var(--fs-isle-window)"/></g>
+            <g className={`${styles.fly} ${styles.f4}`}><circle cx="150" cy="-156" r="12" fill="url(#fsIsle-flyGlowG)"/><circle cx="150" cy="-156" r="2.6" fill="var(--fs-isle-window)"/></g>
+            <g className={`${styles.fly} ${styles.f5}`}><circle cx="268" cy="-104" r="14" fill="url(#fsIsle-flyGlowG)"/><circle cx="268" cy="-104" r="3" fill="var(--fs-isle-window)"/></g>
           </g>
         </g>
     </svg>
   </div>
-)
+  )
+})

@@ -105,7 +105,7 @@
   background: var(--fs-settings-canvas);
   color: var(--fs-secondary-text);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 600;
   overflow-wrap: break-word;
 }
 
@@ -283,7 +283,7 @@
   border: none;
   background: transparent;
   font: inherit;
-  font-weight: 550;
+  font-weight: 500;
   font-size: 14px;
   color: var(--fs-accent-text);
   cursor: pointer;

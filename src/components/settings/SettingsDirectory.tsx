@@ -15,9 +15,12 @@ import {
   IconSettingsOutline16,
   IconUserOutline16,
 } from '../base/icons.js'
+import { prewarmScreenTime } from '../../services/screenTime.js'
+import { prewarmUsageLedger } from '../../services/usage.js'
+import { prewarmStorageUsage } from './StorageUsage.js'
 import { Row, Section } from './SettingsRows.js'
 import { themeModeLabels, themeStyleLabels } from './appearanceOptions.js'
-import { parentSettingsPage, type SettingsPageId } from './settingsDialogState.js'
+import { topLevelSettingsPage, type SettingsPageId } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
 export const pageTitles: Record<SettingsPageId, TranslationKey> = {
@@ -87,6 +90,12 @@ const groups = [
   },
 ] as const
 
+const preloaders: Partial<Record<SettingsPageId, () => void>> = {
+  usage: prewarmUsageLedger,
+  screenTime: prewarmScreenTime,
+  data: prewarmStorageUsage,
+}
+
 export const SettingsDirectory = ({
   open,
   active,
@@ -129,16 +138,9 @@ export const SettingsDirectory = ({
               icon={<Icon />}
               value={rail ? undefined : values[id]}
               onClick={() => open(id)}
+              onPreload={preloaders[id]}
               target={id}
-              current={
-                rail &&
-                (active === id ||
-                  parentSettingsPage(active) === id ||
-                  (id === 'data' && parentSettingsPage(active) === 'dataSync') ||
-                  (id === 'assistantSettings' && active === 'agentEdit') ||
-                  (id === 'usage' && active === 'usageModel') ||
-                  (id === 'account' && active.startsWith('provider')))
-              }
+              current={rail && (active === id || topLevelSettingsPage(active) === id)}
             />
           ))}
         </Section>

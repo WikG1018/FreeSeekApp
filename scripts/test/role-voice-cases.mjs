@@ -2129,7 +2129,9 @@ export const runRoleVoiceCases = async (run) => {
     await trigger.click()
     await missing.click()
     await settings.waitFor()
-    await page.waitForFunction(() => window.__speechSettingsBackListeners.length > 1)
+    // The app routes one native Back event to the topmost layer, including a pending open.
+    const backListenerCount = () => page.evaluate(() => window.__speechSettingsBackListeners.length)
+    assert.equal(await backListenerCount(), 1)
     await page.evaluate(() => window.__speechSettingsBack())
     await settings.waitFor({ state: 'hidden' })
     assert.equal(await page.evaluate(() => window.__audit.store.useChatStore.getState().activeId), 'rv-ui')
@@ -2139,6 +2141,7 @@ export const runRoleVoiceCases = async (run) => {
     await missing.click()
     await settings.getByLabel('服务地址').fill('https://tts.example/v1')
     await settings.getByLabel('API 密钥').fill('panel-voice-fixture')
+    assert.equal(await backListenerCount(), 1, 'reopening speech settings must not stack native listeners')
     await settings.getByRole('button', { name: '保存配音设置', exact: true }).click()
     await settings.waitFor({ state: 'hidden' })
     assert.equal(await page.evaluate(() => window.__audit.settingsDialog.useSettingsDialog.getState().open), false)

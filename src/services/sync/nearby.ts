@@ -11,6 +11,7 @@ type Options = { available: () => boolean; received: () => void }
 const purpose = 'FreeSeek1/discovery'
 const heartbeat = 30_000
 const afterEdit = 4000
+const maxSeenNonces = 512
 
 // The joining device knocks. The original host only listens on a temporary TCP
 // port after receiving an authenticated knock and only while it has work to do.
@@ -25,6 +26,16 @@ export const startNearby = ({ available, received }: Options) => {
   let timer: ReturnType<typeof setTimeout> | undefined
   let controller: AbortController | undefined
   let running: Promise<void> | undefined
+  const seenNonces = new Set<string>()
+  const rememberNonce = (key: string) => {
+    if (seenNonces.has(key)) { return false }
+    if (seenNonces.size >= maxSeenNonces) {
+      const oldest = seenNonces.values().next().value
+      if (oldest !== undefined) { seenNonces.delete(oldest) }
+    }
+    seenNonces.add(key)
+    return true
+  }
   const close = () => bridge.close({ id }).catch(() => {})
   const send = async (peer: Peer, type: 'wake' | 'knock' | 'offer', ticket: string, target?: Target, port?: number) => {
     const envelope = encoder.encode(JSON.stringify({ type, ticket, port, nonce: randomId() }))
@@ -109,7 +120,8 @@ export const startNearby = ({ available, received }: Options) => {
       try {
         message = JSON.parse(decode(await unseal(peer.key, data, purpose)))
       } catch { continue }
-      if (!isObject(message) || !hexId(message.ticket) || stopped || !available()) { return }
+      if (!isObject(message) || !hexId(message.ticket) || !hexId(message.nonce) || stopped || !available()) { return }
+      if (!rememberNonce(peer.device.id + ':' + message.nonce)) { return }
       const { ticket, type } = message
       if (type === 'wake' && !peer.device.host) {
         await send(peer, 'knock', epoch, { address, port })

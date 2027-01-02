@@ -26,7 +26,7 @@ export default {
   instructions: 'Ver o passo a passo',
   handbook: 'Guia de uso',
   availability:
-    'A versão web oferece 13 idiomas. Os instaladores v3.5.6 para Android e Windows incluem chinês simplificado e inglês.',
+    'O FreeSeek está disponível em 13 idiomas no Android, no Windows e na web. Você pode usar o idioma do sistema ou escolher outro no aplicativo.',
   manual: {
     custom:
       'Para usar um serviço compatível com a API da OpenAI, abra {customPath}, informe o endereço do serviço, a chave e o ID do modelo e selecione {providerTestModel}. Se só falhar na web, confira se o provedor permite solicitações deste site pelo navegador.',

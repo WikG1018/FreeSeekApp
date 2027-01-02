@@ -1,22 +1,23 @@
 const { app, dialog, ipcMain, Menu, powerMonitor, Tray, utilityProcess } = require('electron')
 const path = require('node:path')
+const { labelsFor, systemLanguage } = require('./language.cjs')
 
 const channels = ['permission', 'start', 'snapshot', 'control', 'file', 'forget']
-const registerAgentHost = (isTrusted, openWindow) => {
+const registerAgentHost = (isTrusted, openWindow, getLocale = () => systemLanguage(app.getLocale())) => {
   let worker,
     initializing,
     workingId,
     hiddenWindow,
     tray,
     trayStatus,
+    trayLocale,
     quitting = false,
     waitingToQuit = false,
     closing = false
   let seq = 0
   let mark = path.join(__dirname, '..', 'dist', 'startup-mark.png')
   const pending = new Map()
-  const chinese = app.getLocale().toLowerCase().startsWith('zh')
-  const label = (zh, en) => (chinese ? zh : en)
+  const labels = () => labelsFor(getLocale())
 
   const request = (method, args) =>
     new Promise((resolve, reject) => {
@@ -28,11 +29,7 @@ const registerAgentHost = (isTrusted, openWindow) => {
       pending.set(id, { resolve, reject, timeout })
       worker.postMessage({ seq: id, method, args })
     })
-  const pauseFailure = () =>
-    dialog.showErrorBox(
-      'FreeSeek',
-      label('未能保存目标进度，请重试。', 'Could not save goal progress. Please try again.')
-    )
+  const pauseFailure = () => dialog.showErrorBox('FreeSeek', labels().goalSaveFailed)
   const pauseActive = async () => {
     const id = workingId
     if (worker && id) {
@@ -60,7 +57,8 @@ const registerAgentHost = (isTrusted, openWindow) => {
   }
   const updateTray = () => {
     const nextStatus = workingId ? 'running' : hiddenWindow ? 'hidden' : undefined
-    if (trayStatus === nextStatus) {
+    const nextLocale = getLocale()
+    if (trayStatus === nextStatus && trayLocale === nextLocale) {
       return
     }
     if (!nextStatus) {
@@ -72,25 +70,23 @@ const registerAgentHost = (isTrusted, openWindow) => {
         tray.on('click', openWindow)
       }
       const running = nextStatus === 'running'
-      tray.setToolTip(
-        running ? label('FreeSeek · 目标在后台运行', 'FreeSeek · Goal is running') : 'FreeSeek'
-      )
-      const items = [{ label: label('打开 FreeSeek', 'Open FreeSeek'), click: openWindow }]
+      const text = labels()
+      tray.setToolTip(running ? text.goalTrayRunning : 'FreeSeek')
+      const items = [{ label: text.openApp, click: openWindow }]
       if (running) {
         items.push({
-          label: label('暂停目标', 'Pause goal'),
+          label: text.pauseGoal,
           click: () => void pauseActive().catch(pauseFailure),
         })
       }
       items.push({
-        label: running
-          ? label('暂停并退出', 'Pause and quit')
-          : label('退出 FreeSeek', 'Quit FreeSeek'),
+        label: running ? text.pauseAndQuit : text.quitApp,
         click: () => void quit(),
       })
       tray.setContextMenu(Menu.buildFromTemplate(items))
     }
     trayStatus = nextStatus
+    trayLocale = nextLocale
   }
 
   const ensureWorker = () => {
@@ -153,6 +149,12 @@ const registerAgentHost = (isTrusted, openWindow) => {
   })
 
   return {
+    cancelQuit() {
+      quitting = false
+    },
+    setLocale() {
+      updateTray()
+    },
     setIcon(next) {
       mark = next
       tray?.setImage(next)
@@ -175,15 +177,12 @@ const registerAgentHost = (isTrusted, openWindow) => {
           return
         }
         closing = true
+        const text = labels()
         void dialog
           .showMessageBox(window, {
             type: 'question',
-            message: label('目标仍在运行', 'Your goal is running'),
-            buttons: [
-              label('继续在托盘运行', 'Continue in tray'),
-              label('暂停并退出', 'Pause and quit'),
-              label('取消', 'Cancel'),
-            ],
+            message: text.goalRunning,
+            buttons: [text.continueInTray, text.pauseAndQuit, text.cancel],
             defaultId: 0,
             cancelId: 2,
           })

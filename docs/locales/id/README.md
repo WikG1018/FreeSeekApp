@@ -4,11 +4,11 @@
 
 Terhenti di tengah bab? Pindahkan obrolan ke FreeSeek supaya nama tokoh dan petunjuk cerita tetap ada. Masukkan kunci API Anda, lanjutkan adegannya, lalu pilih suara berbeda untuk narator dan setiap tokoh.
 
-**[Buka di web](https://wikg1018.github.io/FreeSeekApp/) · [Untuk Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Untuk Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[Buka di web](https://wikg1018.github.io/FreeSeekApp/) · [Untuk Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Untuk Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 Aplikasi ini gratis dan bersumber terbuka. Membaca riwayat tidak memerlukan kunci. Penyedia layanan menagih biaya pemakaian API.
 
-> Versi web menyediakan 13 bahasa. Paket instalasi v3.5.6 untuk Android dan Windows masih menggunakan bahasa Mandarin sederhana atau bahasa Inggris.
+> FreeSeek mendukung 13 bahasa di Android, Windows, dan web. Anda bisa mengikuti bahasa sistem atau memilih bahasa lain di aplikasi.
 
 ## Lihat cara kerjanya
 

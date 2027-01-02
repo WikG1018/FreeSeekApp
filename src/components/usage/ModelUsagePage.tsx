@@ -1,5 +1,6 @@
 import { displayLocale, decimalText } from '../../i18n/numbers.js'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { getUsageDataVersion, watchUsageData } from '../../services/chat/db.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { beginDiagnosticOperation, diagnosticError } from '../../services/diagnostics/log.js'
 import { providerModelLabel, useProviders, type ProviderProfile } from '../../services/providers.js'
@@ -8,6 +9,7 @@ import {
   collectModelUsage,
   formatCacheHitRate,
   hasUsageEstimate as hasEstimate,
+  peekModelUsage,
   totalCacheCounts,
   sumUsage,
   usageTokenCount,
@@ -45,15 +47,28 @@ type LoadState = { rows: ModelUsage[] | null; failed: boolean }
 
 export const useModelUsage = (active: boolean) => {
   const pricing = usePricing()
+  const version = useSyncExternalStore(watchUsageData, getUsageDataVersion)
   const [retry, setRetry] = useState(0)
-  const [state, setState] = useState<LoadState>({ rows: null, failed: false })
+  const [state, setState] = useState<LoadState>(() => ({
+    rows: peekModelUsage()?.models ?? null,
+    failed: false,
+  }))
   useEffect(() => {
     if (!active) {
       return
     }
+    const cached = peekModelUsage()
+    if (cached?.fresh) {
+      setState((previous) =>
+        previous.rows === cached.models && !previous.failed
+          ? previous
+          : { rows: cached.models, failed: false }
+      )
+      return
+    }
     const controller = new AbortController()
     const finish = beginDiagnosticOperation('usage', 'models.read')
-    setState({ rows: null, failed: false })
+    setState({ rows: cached?.models ?? null, failed: false })
     void collectModelUsage(controller.signal)
       .then((rows) => {
         finish(controller.signal.aborted ? 'cancelled' : 'completed', { modelCount: rows.length })
@@ -68,8 +83,9 @@ export const useModelUsage = (active: boolean) => {
         }
       })
     return () => controller.abort()
-  }, [active, pricing, retry])
-  return { ...state, retry: () => setRetry((value) => value + 1) }
+  }, [active, pricing, retry, version])
+  const liveRows = state.rows ?? (active ? (peekModelUsage()?.models ?? null) : null)
+  return { rows: liveRows, failed: state.failed, retry: () => setRetry((value) => value + 1) }
 }
 
 type Translator = ReturnType<typeof useTranslate>
@@ -178,34 +194,45 @@ export const ModelUsagePage = ({
 }) => {
   const t = useTranslate()
   const profiles = useProviders((state) => state.profiles)
-  if (!source.rows) {
-    return <Feedback source={source} />
-  }
-  const providers = [...new Set(source.rows.map((row) => row.providerId))]
-  const options = [
-    { value: 'all', label: t('usageModelAllProviders') },
-    ...providers.map((id) => ({
-      value: providerKey(id),
-      label: connectionName(
-        id,
-        profiles.find((item) => item.id === id),
-        t
-      ),
-    })),
-  ]
+  const sourceRows = source.rows
+  const options = useMemo(() => {
+    if (!sourceRows) {
+      return []
+    }
+    const providers = [...new Set(sourceRows.map((row) => row.providerId))]
+    return [
+      { value: 'all', label: t('usageModelAllProviders') },
+      ...providers.map((id) => ({
+        value: providerKey(id),
+        label: connectionName(
+          id,
+          profiles.find((item) => item.id === id),
+          t
+        ),
+      })),
+    ]
+  }, [sourceRows, profiles, t])
   const provider = options.some((option) => option.value === filters.provider)
     ? filters.provider
     : 'all'
-  const rows = source.rows
-    .flatMap((row) => {
-      if (provider !== 'all' && provider !== providerKey(row.providerId)) {
-        return []
-      }
-      const totals = sumUsage(withinPeriod(row.days, filters.period))
-      return totals.requests ? [{ row, totals, tokens: usageTokenCount(totals) }] : []
-    })
-    .sort((a, b) => b.tokens - a.tokens || b.totals.requests - a.totals.requests)
-  const overall = sumUsage(rows.map(({ totals }) => totals))
+  const { rows, overall } = useMemo(() => {
+    if (!sourceRows) {
+      return { rows: [], overall: sumUsage([]) }
+    }
+    const computed = sourceRows
+      .flatMap((row) => {
+        if (provider !== 'all' && provider !== providerKey(row.providerId)) {
+          return []
+        }
+        const totals = sumUsage(withinPeriod(row.days, filters.period))
+        return totals.requests ? [{ row, totals, tokens: usageTokenCount(totals) }] : []
+      })
+      .sort((a, b) => b.tokens - a.tokens || b.totals.requests - a.totals.requests)
+    return { rows: computed, overall: sumUsage(computed.map(({ totals }) => totals)) }
+  }, [sourceRows, provider, filters.period])
+  if (!sourceRows) {
+    return <Feedback source={source} />
+  }
   const max = Math.max(1, rows[0]?.tokens ?? 0)
   return (
     <div className={styles.page}>
@@ -326,25 +353,32 @@ export const ModelUsageDetail = ({
   const profiles = useProviders((state) => state.profiles)
   const locale = useSettings((state) => state.locale)
   const [active, select] = useState<number>()
+  const dateFormat = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        month: 'numeric',
+        day: 'numeric',
+        timeZone: 'UTC',
+      }),
+    [locale]
+  )
+  const row = useMemo(
+    () => source.rows?.find((item) => item.key === modelKey),
+    [source.rows, modelKey]
+  )
+  const data = useMemo(() => (row ? withinPeriod(row.days, period) : []), [row, period])
+  const total = useMemo(() => sumUsage(data), [data])
+  const points = useMemo(() => (row ? trendPoints(data, period) : []), [row, data, period])
   if (!source.rows) {
     return <Feedback source={source} />
   }
-  const row = source.rows.find((item) => item.key === modelKey)
   if (!row) {
     return <p className={styles.feedback}>{t('usageModelEmpty')}</p>
   }
-  const data = withinPeriod(row.days, period)
   const identity = getIdentity(row, profiles, t)
-  const total = sumUsage(data)
   const tokens = usageTokenCount(total)
-  const points = trendPoints(data, period)
   const max = Math.max(1, ...points.map(usageTokenCount))
   const point = points.find((item) => item.start === active) ?? points.at(-1)
-  const dateFormat = new Intl.DateTimeFormat(locale, {
-    month: 'numeric',
-    day: 'numeric',
-    timeZone: 'UTC',
-  })
   const label = ({ start, end }: { start: number; end: number }) =>
     start === end
       ? dateFormat.format(start)

@@ -51,7 +51,7 @@ button.line,
   padding: 3px 0;
 }
 .headText {
-  font-weight: 570;
+  font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
 .process[data-state='complete'] .headText {
@@ -218,7 +218,7 @@ button.line,
 .row[data-live] .label,
 .row[data-live] .symbol {
   color: var(--fs-brand-ink);
-  font-weight: 550;
+  font-weight: 500;
 }
 .row[data-status='failed'] .symbol,
 .row[data-issue] .label {
@@ -282,12 +282,14 @@ button.line,
     animation: pulse 1.9s ease-in-out infinite;
   }
   .content {
-    animation: arrive 0.17s var(--fs-ease-out);
+    animation: arrive 190ms var(--fs-ease-emphasized) both;
   }
   .line,
   .heading,
   .pause {
-    transition: background-color 0.14s var(--fs-ease-out);
+    transition:
+      background-color var(--fs-duration-quick) var(--fs-ease-out),
+      color var(--fs-duration-quick) var(--fs-ease-out);
   }
   :global([data-motion-paused]) .row[data-live] .symbol,
   :global([data-motion-paused]) .row[data-live] .label,
@@ -307,7 +309,7 @@ button.line,
   @keyframes arrive {
     from {
       opacity: 0;
-      transform: translateY(3px);
+      transform: translateY(4px);
     }
   }
 }

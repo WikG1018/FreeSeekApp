@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { isAgentDesktop } from '../../services/tasks/agentPlatform.js'
 import {
@@ -17,9 +18,9 @@ import styles from './PersonaPicker.module.css'
 
 type Scope = { session?: Session; onManage?: () => void }
 
-export const PersonaPicker = ({ session, onManage }: Scope) => {
+export const PersonaPicker = memo(function PersonaPicker({ session, onManage }: Scope) {
   const t = useTranslate()
-  const library = usePersonas()
+  const library = usePersonas(useShallow((s) => ({ personas: s.personas, defaultId: s.defaultId })))
   const { personas, defaultId } = library
   const profiles = useAssistantLibrary((s) => s.data.agents)
   const agent = useChatStore((s) => s.draftAgent)
@@ -191,4 +192,4 @@ export const PersonaPicker = ({ session, onManage }: Scope) => {
       )}
     </>
   )
-}
+})

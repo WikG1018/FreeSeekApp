@@ -32,10 +32,18 @@ let nextResource = 0
 let started = false
 const pendingResources = new Map<number, (reply: ResourceReply) => void>()
 
-const readResource = (url: string, purpose: 'script' | 'data') => {
+const readResource = (url: string, purpose: 'script' | 'data', expires: number) => {
+  const remaining = expires - Date.now()
+  if (remaining <= 0) {return Promise.resolve<ResourceReply>({})}
   const id = ++nextResource
   return new Promise<ResourceReply>((resolve) => {
-    pendingResources.set(id, resolve)
+    const finish = (reply: ResourceReply) => {
+      clearTimeout(timer)
+      pendingResources.delete(id)
+      resolve(reply)
+    }
+    const timer = setTimeout(() => finish({}), remaining)
+    pendingResources.set(id, finish)
     channel.postMessage({ type: 'resource', id, url, purpose })
   })
 }
@@ -83,7 +91,11 @@ const getJson = <T>(context: QuickJSContext, fn: QuickJSHandle, limit: number): 
 
 const render = async (request: Extract<BrowserWorkerInput, { type: 'start' }>) => {
   const page = new URL(request.url)
-  const expires = Date.now() + Math.min(15_000, request.timeoutMs)
+  // Worker startup and Wasm initialization count toward the parent's timeout.
+  // Reserve part of that same budget to collect and deliver an already rendered page.
+  const start = Date.now()
+  const deadline = Math.min(start + 15_000, request.deadline)
+  const expires = deadline - Math.min(500, Math.max(0, Math.ceil((deadline - start) / 8)))
   const module = await loadQuickJS()
   const runtime = module.newRuntime({
     memoryLimitBytes: 24 * 1024 * 1024,
@@ -141,7 +153,7 @@ const render = async (request: Extract<BrowserWorkerInput, { type: 'start' }>) =
     results.dispose()
   }
   const asset = async (url: string) => {
-    const response = await readResource(url, 'script')
+    const response = await readResource(url, 'script', expires)
     if (!response.text || response.status !== 200 || response.truncated) {
       incomplete = true
       return undefined
@@ -222,7 +234,7 @@ const render = async (request: Extract<BrowserWorkerInput, { type: 'start' }>) =
       }
       const deferred = context.newPromise()
       deferreds.add(deferred)
-      const job = readResource(target.href, 'data')
+      const job = readResource(target.href, 'data', expires)
         .then((response) => {
           if (!available || !context.alive || !deferred.alive) {
             return
@@ -334,16 +346,19 @@ const render = async (request: Extract<BrowserWorkerInput, { type: 'start' }>) =
       incomplete ||= Boolean(tick.error)
       tick.dispose()
       if (inFlight.size) {
+        // Every read, including module imports, has the same resource deadline.
         await Promise.race(inFlight)
       } else if (pendingTimers || runtime.hasPendingJob()) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 16))
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, Math.min(16, Math.max(1, expires - Date.now())))
+        )
       } else {
         break
       }
     }
     // Extraction is read-only. A page-defined getter cannot schedule a new native request now.
     available = false
-    nextSlice()
+    sliceEnd = Math.min(deadline, Date.now() + 900)
     const view = getJson<DocumentView>(context, snapshot, 900_000)
     if (
       (!view.text && !view.links.length) ||
@@ -367,7 +382,9 @@ const render = async (request: Extract<BrowserWorkerInput, { type: 'start' }>) =
     for (const deferred of deferreds) {
       deferred.dispose()
     }
-    pendingResources.clear()
+    for (const finish of pendingResources.values()) {
+      finish({})
+    }
     for (const handle of handles) {
       handle.dispose()
     }
@@ -379,9 +396,7 @@ const render = async (request: Extract<BrowserWorkerInput, { type: 'start' }>) =
 channel.onmessage = (event) => {
   const message = event.data
   if (message.type === 'resource-result') {
-    const resolve = pendingResources.get(message.id)
-    pendingResources.delete(message.id)
-    resolve?.(message.result)
+    pendingResources.get(message.id)?.(message.result)
     return
   }
   if (!started) {

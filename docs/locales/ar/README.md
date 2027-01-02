@@ -4,11 +4,11 @@
 
 هل توقفت في منتصف فصل؟ انقل المحادثة إلى FreeSeek لتحتفظ بأسماء الشخصيات وخيوط القصة. أضف مفتاحك واكتب المشهد التالي، ثم اختر صوتًا للراوي وصوتًا لكل شخصية.
 
-**[افتح على الويب](https://wikg1018.github.io/FreeSeekApp/) · [لأندرويد](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [لويندوز](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[افتح على الويب](https://wikg1018.github.io/FreeSeekApp/) · [لأندرويد](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [لويندوز](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 التطبيق مجاني ومفتوح المصدر. يمكنك قراءة المحادثات المستوردة دون مفتاح. يتولى مزوّد الخدمة احتساب رسوم استخدام API.
 
-> تتوفر واجهة الويب بثلاث عشرة لغة. تتضمن حزم التثبيت للإصدار v3.5.6 على Android وWindows الصينية المبسطة والإنجليزية.
+> يدعم FreeSeek على أندرويد وويندوز والويب 13 لغة. يمكنك استخدام لغة النظام أو اختيار لغة أخرى للتطبيق.
 
 ## جرّب هذه الخطوات
 

@@ -1,0 +1,4 @@
+Choose which messages to summarize and which to keep in full. Save templates, pick a model, edit summaries or undo compression.
+The composer moves with the keyboard. Settings, search, long chats and usage reports load faster.
+Review pending memory hints or clear them. Questions and quotes are less likely to become preferences.
+Choose from 13 languages and preview four themes. Improved offline recovery, updates, local network sync and Agent page reading.

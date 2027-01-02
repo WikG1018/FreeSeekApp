@@ -184,6 +184,10 @@ export const useStartupGuidance = (ready: boolean, blocked: boolean, recovering:
   const finishOnboarding = useCallback(() => {
     setLaunch((state) => state && { ...state, onboarding: null, open: false })
   }, [])
+  // A page that failed to load has not been seen. Offer it again on the next launch.
+  const deferIntro = useCallback(() => {
+    setLaunch((state) => state && { ...state, intro: null, open: false })
+  }, [])
   const finishIntro = useCallback((feature: UpgradeIntro) => {
     markIntroHandled(feature, 'dismissed')
     setLaunch((state) =>
@@ -199,6 +203,7 @@ export const useStartupGuidance = (ready: boolean, blocked: boolean, recovering:
     recoveredOnLaunch: recoveryAtStartup.current,
     hasExistingContent: launch?.hasExistingContent ?? false,
     finishOnboarding,
+    deferIntro,
     finishIntro,
   }
 }

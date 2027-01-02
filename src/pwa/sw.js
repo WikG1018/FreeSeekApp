@@ -1,6 +1,7 @@
 /* Offline shell for the web app. Each deployment path has its own cache. */
 const BUILD = '__FREESEEK_WEB_BUILD__'
 const STARTUP_FILES = /* FreeSeek startup assets */ []
+const DIALOG_FILES = /* FreeSeek dialog assets */ []
 const LANGUAGE_PACKS = /* FreeSeek language packs */ {}
 const scope = new URL(self.registration.scope)
 const languageKey = new URL('./__active_language__', scope).href
@@ -29,7 +30,7 @@ self.addEventListener('install', (event) => {
       const cache = await caches.open(cacheName)
       // Leave the previous worker active if a deployment is still missing a startup file.
       try {
-        await cache.addAll(['./', ...STARTUP_FILES].map(stagedRequest))
+        await cache.addAll(['./', ...STARTUP_FILES, ...DIALOG_FILES].map(stagedRequest))
       } catch (error) {
         await caches.delete(cacheName).catch(() => {})
         throw error

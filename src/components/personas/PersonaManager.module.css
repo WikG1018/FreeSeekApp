@@ -163,7 +163,7 @@
   padding: 0 12px;
   color: var(--fs-accent-text);
   font: inherit;
-  font-weight: 550;
+  font-weight: 500;
   font-size: 14px;
   border-color: var(--fs-accent-line);
   background: var(--fs-accent-wash);
@@ -199,7 +199,7 @@
 .item {
   position: relative;
   gap: 2px;
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 .item + .item::before {
   content: '';
@@ -231,7 +231,7 @@
 }
 .itemHeader strong {
   font-size: 15px;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1.5;
 }
 .itemHeader small {
@@ -299,7 +299,7 @@
 .identity input {
   height: 28px;
   font-size: 16px;
-  font-weight: 550;
+  font-weight: 500;
 }
 .identity:focus-within .label,
 .example {
@@ -322,7 +322,7 @@
   min-height: 45px;
   gap: 9px;
   color: inherit;
-  font-weight: 550;
+  font-weight: 500;
   font-size: 14px;
 }
 .caption .error {

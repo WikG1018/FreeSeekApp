@@ -236,7 +236,16 @@ public class WorkspaceFilesPlugin extends Plugin {
             call.reject("invalid reader viewport");
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("reader viewport unavailable");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed() || getBridge() == null || getBridge().getWebView() == null) {
+                call.reject("reader viewport unavailable");
+                return;
+            }
             WebView webView = getBridge().getWebView();
             int[] location = new int[2];
             webView.getLocationInWindow(location);
@@ -491,6 +500,8 @@ public class WorkspaceFilesPlugin extends Plugin {
                 view.putExtra("entry", entry);
                 view.putExtra("label", call.getString("label", "Preview"));
                 view.putExtra("back", call.getString("back", "Back"));
+                // The preview runs in its own process and may have a different system language.
+                view.putExtra("layoutDirection", AppLanguage.current(getContext()).getConfiguration().getLayoutDirection());
                 view.putExtra("loading", call.getString("loading", "Loading"));
                 view.putExtra("failed", call.getString("failed", "Could not load preview"));
                 view.putExtra("dark", Boolean.TRUE.equals(call.getBoolean("dark")));

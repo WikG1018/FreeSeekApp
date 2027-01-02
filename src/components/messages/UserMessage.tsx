@@ -9,7 +9,7 @@ import type { UserMessage as UserMessageType } from '../../services/chat/types.j
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
-import { openMemoryEditor } from '../settings/MemoryDialogs.js'
+import { openMemoryEditor } from '../settings/memoryEditorState.js'
 import { useSessionAgent } from '../session/SessionAssistant.js'
 import {
   BranchSwitcher,

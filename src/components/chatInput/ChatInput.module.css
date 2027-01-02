@@ -101,13 +101,14 @@
   box-sizing: border-box;
   min-height: var(--fs-chat-chip-height);
   padding: 4px 7px;
-  border-radius: 15px;
+  border-radius: var(--fs-shape-chip, 15px);
   border: 1px solid var(--fs-line);
   background: var(--fs-floating-surface);
   transition:
     background-color var(--fs-duration-quick) var(--fs-ease-out),
     border-color var(--fs-duration-quick) var(--fs-ease-out),
-    color var(--fs-duration-quick) var(--fs-ease-out);
+    color var(--fs-duration-quick) var(--fs-ease-out),
+    transform var(--fs-duration-fast) var(--fs-ease-out);
 }
 .toolFace svg {
   width: 14px;
@@ -265,7 +266,10 @@
   }
 }
 .tool:active:not([aria-disabled='true']) .toolFace {
-  transform: translateY(1px);
+  transform: scale(0.96);
+}
+.modelTrigger:active:enabled .modelSurface {
+  transform: scale(0.97);
 }
 .modelTrigger {
   position: relative;
@@ -285,14 +289,13 @@
   z-index: -1;
   inset: 7px 0;
   border: 1px solid var(--fs-line);
-  /* 高度 30px：半径必须 ≤ 15px，否则圆角会被压成椭圆、
-     四角外凸形成多余的蓝色弧边 */
-  border-radius: 15px;
+  border-radius: var(--fs-shape-chip, 15px);
   background: var(--fs-floating-surface);
   pointer-events: none;
   transition:
     background-color var(--fs-duration-fast) var(--fs-ease-out),
-    border-color var(--fs-duration-fast) var(--fs-ease-out);
+    border-color var(--fs-duration-fast) var(--fs-ease-out),
+    transform var(--fs-duration-fast) var(--fs-ease-out);
 }
 .modelTrigger[aria-expanded='true'] .modelSurface {
   background: var(--fs-accent-wash);
@@ -372,11 +375,13 @@ button:disabled .modelReason {
   background: var(--fs-composer-surface);
   box-shadow: var(--fs-floating-shadow);
   transition:
-    border-color var(--fs-duration-quick) var(--fs-ease-out),
+    border-color 220ms var(--fs-ease-out),
+    box-shadow 240ms var(--fs-ease-out),
     border-radius var(--fs-duration-slow) var(--fs-ease-out);
 }
 .surface:focus-within {
   border-color: var(--fs-accent-line);
+  box-shadow: var(--fs-glow, var(--fs-floating-shadow));
 }
 .surfaceDetails {
   display: flex;
@@ -483,6 +488,9 @@ button:disabled .modelReason {
   left: 0;
   height: var(--editor-full-height);
   max-height: var(--editor-full-height);
+  box-shadow: none;
+}
+.surfaceSlot[data-expanded] .surface:focus-within {
   box-shadow: none;
 }
 
@@ -729,15 +737,23 @@ button:disabled .modelReason {
   left: 5px;
   border-radius: 50%;
   background: var(--dsw-alias-button-primary-fill);
-  transition: transform 120ms var(--fs-ease-out);
+  transition:
+    transform var(--fs-duration-fast) var(--fs-ease-out),
+    background-color var(--fs-duration-fast) var(--fs-ease-out);
 }
 .sendButton svg {
   position: relative;
   width: 17px;
   height: 17px;
 }
+@media (hover: hover) {
+  .sendButton:hover:enabled::before {
+    background: var(--dsw-alias-button-primary-hover);
+    transform: scale(1.04);
+  }
+}
 .sendButton:active:enabled::before {
-  transform: scale(0.93);
+  transform: scale(0.92);
 }
 .sendButton:disabled {
   opacity: 0.4;
@@ -749,16 +765,25 @@ button:disabled .modelReason {
 }
 @media (prefers-reduced-motion: no-preference) {
   .sendButton {
-    transition: opacity 140ms var(--fs-ease-out);
+    transition: opacity 150ms var(--fs-ease-out);
   }
   .sendButton svg {
-    animation: composer-action-in 140ms var(--fs-ease-out) both;
+    animation: composer-action-in 175ms var(--fs-ease-spring) both;
+  }
+  .attachment {
+    animation: attachment-in 190ms var(--fs-ease-emphasized) both;
   }
 }
 @keyframes composer-action-in {
   from {
-    opacity: 0.45;
-    transform: scale(0.88);
+    opacity: 0;
+    transform: scale(0.78);
+  }
+}
+@keyframes attachment-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
   }
 }
 @media (max-width: 360px) {
@@ -808,8 +833,16 @@ button:disabled .modelReason {
   .modelSurface,
   .modelTrigger svg,
   .sendButton::before,
+  .remove,
   .surface {
     transition: none;
+  }
+  .tool:active:not([aria-disabled='true']) .toolFace,
+  .modelTrigger:active:enabled .modelSurface,
+  .sendButton:hover:enabled::before,
+  .sendButton:active:enabled::before,
+  .remove:active {
+    transform: none;
   }
 }
 :global([data-ime-compact]) .mirror {
@@ -970,7 +1003,12 @@ button:disabled .modelReason {
   filter: drop-shadow(0 0 0.5px rgba(0, 0, 0, 0.2));
   cursor: pointer;
   opacity: 0;
-  transition: opacity var(--fs-duration-base) var(--fs-ease-out);
+  transition:
+    opacity var(--fs-duration-base) var(--fs-ease-out),
+    transform var(--fs-duration-fast) var(--fs-ease-out);
+}
+.remove:active {
+  transform: scale(0.9);
 }
 
 /* 不可重试时删除按钮常显，提示需要先删除 */

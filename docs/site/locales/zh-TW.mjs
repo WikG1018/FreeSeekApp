@@ -25,7 +25,7 @@ export default {
   instructions: '查看步驟',
   handbook: '使用指南',
   availability:
-    '網頁版提供 13 種介面語言。Android 和 Windows 的 v3.5.6 安裝版仍提供簡體中文與英文。',
+    'Android、Windows 和網頁版皆支援 13 種介面語言。你可以跟隨系統語言，也可以為 FreeSeek 單獨選擇語言。',
   manual: {
     custom:
       '使用相容於 OpenAI 的服務時，在「{customPath}」輸入服務商提供的網址、金鑰和模型 ID，再點「{providerTestModel}」。如果只有網頁版連不上，請確認服務商是否允許瀏覽器從本站連線。',

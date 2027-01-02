@@ -366,8 +366,11 @@ export function resumeLearning(blocked: (id: string) => boolean) {
     }
   }
   useSettings.subscribe((s, old) => {
-    if (s.apiKey !== old.apiKey && useAssistantLibrary.getState().data.jobs.length) {
-      void clearPendingHints().catch((error) => warnRecoveryFailure('storage', 'assistant.clear-hints-failed', error))
+    if (s.apiKey !== old.apiKey) {
+      // Use the persisted queue, including hints queued just before the key changed.
+      void clearPendingHints('deepseek').catch((error) =>
+        warnRecoveryFailure('storage', 'assistant.clear-hints-failed', error)
+      )
     }
   })
   document.addEventListener('visibilitychange', resume)
@@ -489,6 +492,7 @@ async function drain() {
       postings.set(key, group)
     }
   }
+  const orphaned: string[] = []
   for (const newer of candidates) {
     const latest = newer.item
     if (latest.attempted) {
@@ -509,12 +513,20 @@ async function drain() {
     }
     const [providerId, revision] = latest.connection.split(':')
     const ref: ConnectionRef = providerId === 'deepseek' ? { providerId } : { providerId, revision }
-    const connection = resolveConnection(ref, latest.model)
-    if (
-      memoryConnectionGrant(connection).connection !== latest.connection ||
-      (connection.kind === 'deepseek' && !connection.apiKey)
-    ) {
-      return
+    let connection: Connection
+    try {
+      connection = resolveConnection(ref, latest.model)
+    } catch {
+      // A removed connection must not hold up other eligible groups or change destination.
+      orphaned.push(latest.id)
+      continue
+    }
+    if (memoryConnectionGrant(connection).connection !== latest.connection) {
+      orphaned.push(latest.id)
+      continue
+    }
+    if (connection.kind === 'deepseek' && !connection.apiKey) {
+      continue
     }
     const inputRoom =
       Math.min(8192, contextInputBudget(connection, 0.8) ?? 4096) -
@@ -556,6 +568,7 @@ async function drain() {
     const granted = (data: typeof library) =>
       data.automatic &&
       data.epoch === library.epoch &&
+      (connection.kind !== 'deepseek' || connection.apiKey === useSettings.getState().apiKey) &&
       job.allowed() &&
       sources.every(
         ({ item: j }) =>
@@ -599,7 +612,7 @@ async function drain() {
         }
       }),
       useSettings.subscribe((state, old) => {
-        if (state.apiKey !== old.apiKey) {
+        if (connection.kind === 'deepseek' && state.apiKey !== old.apiKey) {
           revoke()
         }
       }),
@@ -740,6 +753,21 @@ async function drain() {
       usageHandlers.delete(latest.sessionId)
       rerun = rerun || hints.length - sources.length >= 2
     }
+    if (orphaned.length) {
+      await discardMemoryJobs(orphaned)
+    }
     return
   }
+  if (orphaned.length) {
+    await discardMemoryJobs(orphaned)
+  }
+}
+
+export const runMemoryMaintenanceNow = () => {
+  if (active) {
+    return
+  }
+  window.clearTimeout(timer)
+  timer = undefined
+  wake(0)
 }

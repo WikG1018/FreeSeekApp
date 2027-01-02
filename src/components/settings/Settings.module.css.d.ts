@@ -90,6 +90,8 @@ declare const styles: {
   readonly textButton: string
   readonly themeChoice: string
   readonly themeChoices: string
+  readonly themeStyleGrid: string
+  readonly themeStyleHeading: string
   readonly themeSwatch: string
   readonly title: string
   readonly toggleThumb: string

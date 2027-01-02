@@ -8,7 +8,7 @@ Android 請使用 APK，Windows 請選 x64 安裝程式。網頁版能否連線�
 
 在 iPhone 或 iPad 上用 Safari 開啟網頁版，從「分享」選「加入主畫面」。之後請從同一入口開啟，換瀏覽器前先匯出 ZIP。
 
-> 網頁版提供 13 種介面語言。Android 和 Windows 的 v3.5.6 安裝版仍提供簡體中文與英文。
+> Android、Windows 和網頁版皆支援 13 種介面語言。你可以跟隨系統語言，也可以為 FreeSeek 單獨選擇語言。
 
 ## 介面語言
 

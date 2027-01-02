@@ -254,6 +254,32 @@
   margin-top: 10px;
   border-top: 1px solid var(--fs-line);
 }
+.supplementHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.supplementEditBtn {
+  border: 0;
+  background: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fs-accent-text);
+  cursor: pointer;
+  flex: none;
+}
+.supplementEditBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.supplementEditBtn:focus-visible {
+  outline: 2px solid var(--fs-focus);
+}
 @media (pointer: coarse) {
   .entry .actions button,
   .entry .modelInfo button,

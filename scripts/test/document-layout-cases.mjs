@@ -375,7 +375,7 @@ export const runDocumentLayoutCases = async (run) => {
     const enter = page.locator('[data-settings-target="appearance"]')
     await enter.click()
     const screen = page.locator('[data-settings-page="appearance"]')
-    const selected = screen.getByRole('button', { name: '主题风格' })
+    const selected = screen.getByRole('radiogroup', { name: '主题风格' })
     await selected.waitFor()
     for (const label of ['主题风格', '经典蓝（默认）', '跟随系统']) {
       const height = await screen.getByText(label, { exact: true }).evaluate(el =>

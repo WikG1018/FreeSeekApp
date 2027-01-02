@@ -6,9 +6,20 @@
   width: calc(50vw - 4rem);
   max-width: 390px;
   height: 100%;
-  border-left: 1px solid var(--dsw-alias-border-l2);
+  border-inline-start: 1px solid var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .panel {
+    animation: searchPanelIn 200ms var(--fs-ease-emphasized) both;
+  }
+}
+@keyframes searchPanelIn {
+  from {
+    opacity: 0;
+    transform: translateX(calc(14px * var(--fs-inline-sign, 1)));
+  }
 }
 
 .header {
@@ -50,8 +61,10 @@
   border-radius: 12px;
   transition: background-color var(--fs-duration-base) var(--fs-ease-out);
 
-  &:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
+  @media (hover: hover) {
+    &:hover {
+      background: var(--dsw-alias-interactive-bg-hover);
+    }
   }
 }
 

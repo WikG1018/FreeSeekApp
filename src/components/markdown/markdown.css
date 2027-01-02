@@ -166,9 +166,12 @@
 }
 
 .ds-markdown blockquote {
-  border-inline-start: 2px solid var(--dsw-alias-label-caption);
-  margin: 16px 0 0;
-  padding-inline-start: 14px;
+  border-inline-start: 3px solid var(--fs-accent-line);
+  border-start-end-radius: 10px;
+  border-end-end-radius: 10px;
+  background: var(--dsw-alias-markdown-placeholder);
+  margin: 16px 0;
+  padding: 8px 14px;
 }
 
 .ds-markdown table {
@@ -179,19 +182,27 @@
 }
 .ds-markdown th {
   text-align: start;
-  padding: 10px 16px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--dsw-alias-border-l3);
   border-top: none;
+  background: var(--dsw-alias-markdown-code-block-banner);
+  color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-markdown-table-head);
+  font-weight: 600;
   max-width: 320px;
   max-width: min(40vw, 320px);
   min-width: 68px;
 }
 .ds-markdown th:first-child {
-  padding-inline-start: 0;
+  padding-inline-start: 10px;
+  border-start-start-radius: 8px;
+}
+.ds-markdown th:last-child {
+  padding-inline-end: 10px;
+  border-start-end-radius: 8px;
 }
 .ds-markdown td {
-  padding: 10px 16px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
   font: var(--dsw-font-markdown-table);
   max-width: 320px;
@@ -200,11 +211,15 @@
   vertical-align: top;
 }
 .ds-markdown td:first-child {
-  padding-inline-start: 0;
+  padding-inline-start: 10px;
 }
-.ds-markdown td:last-child,
-.ds-markdown th:last-child {
-  padding-inline-end: 0;
+.ds-markdown td:last-child {
+  padding-inline-end: 10px;
+}
+@media (hover: hover) {
+  .ds-markdown tbody tr:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .ds-markdown pre {
@@ -315,7 +330,7 @@
   height: 14px;
   padding: 0 4px;
   min-width: 14px;
-  font-variant: tabular-nums;
+  font-variant-numeric: tabular-nums;
   border-radius: 6px 6px 6px 0;
   box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l1);
   box-sizing: border-box;
@@ -334,12 +349,14 @@
   margin: 0 2px;
   cursor: pointer;
   + .ds-markdown-cite {
-    margin-left: 0;
+    margin-inline-start: 0;
   }
 }
 
-.ds-markdown-cite:hover {
-  background: var(--dsw-alias-markdown-citation);
+@media (hover: hover) {
+  .ds-markdown-cite:hover {
+    background: var(--dsw-alias-markdown-citation);
+  }
 }
 
 .ds-markdown .md-code-block {

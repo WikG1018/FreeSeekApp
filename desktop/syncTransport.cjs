@@ -44,15 +44,13 @@ const privateIp = (ip) =>
   net.isIPv4(ip) &&
   /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(ip)
 
-const localAddress = () => {
+const virtualAdapter =
+  /virtual|vmware|vbox|hyper-v|vethernet|tun\d*|tap\d*|wintun|utun|vpn|tailscale|zerotier|wireguard|docker|clash|mihomo|sing-box|loopback|npcap|radmin/i
+
+const localAddress = (interfaces = os.networkInterfaces()) => {
   // Bind one LAN interface, never a wildcard or an adapter used for a VPN/VM.
-  const entries = Object.entries(os.networkInterfaces())
-    .filter(
-      ([name]) =>
-        !/virtual|vmware|vbox|hyper-v|vethernet|tun\d*|tap\d*|vpn|tailscale|zerotier|wireguard|docker/i.test(
-          name
-        )
-    )
+  const entries = Object.entries(interfaces)
+    .filter(([name]) => !virtualAdapter.test(name))
     .sort(([a], [b]) => Number(/wi-?fi|wlan|无线/i.test(b)) - Number(/wi-?fi|wlan|无线/i.test(a)))
   for (const [, addresses] of entries) {
     const address = addresses?.find((item) => !item.internal && privateIp(item.address))
@@ -569,4 +567,4 @@ const registerSyncTransport = (isMainFrame) => {
   }
 }
 
-module.exports = { registerSyncTransport, createSyncTransport, createSecretStore, planDav }
+module.exports = { registerSyncTransport, createSyncTransport, createSecretStore, planDav, localAddress }

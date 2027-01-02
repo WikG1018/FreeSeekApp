@@ -1,5 +1,4 @@
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
-import { create } from 'zustand'
 import { useSettingsLeave } from './useSettingsLeave.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
@@ -22,6 +21,11 @@ import { Modal, closeTopModal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
 import { closeSettings } from './settingsDialogState.js'
+import {
+  closeMemoryEditor,
+  useMemoryEditor,
+  type MemoryDraft as Draft,
+} from './memoryEditorState.js'
 import { SettingsDisclosure } from './SettingsDisclosure.js'
 import { SwitchRow } from './SettingsRows.js'
 import styles from './AssistantSettings.module.css'
@@ -40,13 +44,7 @@ export const assistantErrorKey = (error: unknown): TranslationKey => {
   return keys[error.reason]
 }
 
-type Draft = Pick<MemoryNote, 'text' | 'agentId' | 'source' | 'pinned'>
-const useMemoryEditor = create(() => ({ entry: null as { draft: Draft; old?: MemoryNote } | null }))
-export const openMemoryEditor = (draft: Partial<Draft> = {}, old?: MemoryNote) =>
-  useMemoryEditor.setState({
-    entry: { draft: { text: '', pinned: false, ...draft }, old },
-  })
-const closeEditor = () => useMemoryEditor.setState({ entry: null })
+const closeEditor = closeMemoryEditor
 
 const MemoryEditor = ({ draft, old }: { draft: Draft; old?: MemoryNote }) => {
   const t = useTranslate()

@@ -11,6 +11,7 @@ const {
   createSyncTransport,
   createSecretStore,
   planDav,
+  localAddress,
 } = require('../../desktop/syncTransport.cjs')
 
 const id = 'a'.repeat(32)
@@ -253,4 +254,23 @@ test('encrypted credential slot serializes changes and refuses unavailable or un
   await transport.call('clearSecret')
   assert.equal(await hasSecret(), false)
   assert.deepEqual(await read(), {})
+})
+
+test('LAN adapter selection skips common TUN and loopback virtual interfaces', () => {
+  const virtual = {
+    Clash: [{ address: '172.19.0.1', internal: false }],
+    Mihomo: [{ address: '10.0.0.2', internal: false }],
+    'sing-box': [{ address: '172.20.0.1', internal: false }],
+    Wintun: [{ address: '10.1.0.2', internal: false }],
+    'Npcap Loopback Adapter': [{ address: '192.168.56.1', internal: false }],
+  }
+  assert.throws(() => localAddress(virtual), fault('SYNC_NO_LAN'))
+  const ethernet = { Ethernet: [{ address: '192.168.1.28', internal: false }] }
+  assert.equal(localAddress({ ...virtual, ...ethernet }), '192.168.1.28')
+  const ip = localAddress({
+    ...virtual,
+    ...ethernet,
+    'Wi-Fi': [{ address: '192.168.1.42', internal: false }],
+  })
+  assert.equal(ip, '192.168.1.42')
 })

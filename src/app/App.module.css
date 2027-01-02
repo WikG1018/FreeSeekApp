@@ -145,6 +145,22 @@
   margin-bottom: auto;
 }
 
+.loadingHint {
+  animation: loadingHintReveal 120ms var(--fs-ease-out) 80ms both;
+}
+
+@keyframes loadingHintReveal {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loadingHint {
+    animation: loadingHintReveal 0s 80ms both;
+  }
+}
+
 .secondaryAction {
   min-height: 44px;
   border: none;

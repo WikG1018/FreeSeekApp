@@ -52,14 +52,16 @@
     border-radius: 15px;
   }
 
-  &:hover {
-    background-color: var(--dsw-alias-interactive-bg-hover);
+  @media (hover: hover) {
+    &:hover {
+      background-color: var(--dsw-alias-interactive-bg-hover);
+    }
   }
 }
 
 .editable {
   width: var(--draft-card-width, 240px);
-  padding-right: 24px;
+  padding-inline-end: 24px;
   .content {
     padding-block: 0;
   }
@@ -83,7 +85,7 @@
   flex-shrink: 0;
   width: 28px;
   height: 28px;
-  margin-right: 10px;
+  margin-inline-end: 10px;
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -143,7 +145,7 @@
 .remove {
   position: absolute;
   top: 4px;
-  right: 4px;
+  inset-inline-end: 4px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -167,4 +169,13 @@
 .subCaption.errorDescription {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+  .remove {
+    transition: none;
+  }
 }

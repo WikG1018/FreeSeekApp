@@ -4,7 +4,7 @@ const { EventEmitter } = require('node:events')
 const { setImmediate: turn } = require('node:timers/promises')
 const { protectWindowClose } = require('../../desktop/closeGuard.cjs')
 
-const fixture = (language = true) => {
+const fixture = (language = true, onCancel) => {
   const ipc = new EventEmitter()
   const window = new EventEmitter()
   const requests = []
@@ -34,7 +34,7 @@ const fixture = (language = true) => {
       return { response: choice }
     },
   }
-  protectWindowClose(window, ipc, dialog, () => language, { record() {} })
+  protectWindowClose(window, ipc, dialog, () => language, { record() {} }, onCancel)
   const main = { sender: renderer, senderFrame: frame }
   ipc.emit('freeseek:close-ready', main)
   return {
@@ -71,6 +71,16 @@ test('a failed save defaults to staying open and escape never approves exit', as
   reply(requests[1].id, false)
   await turn()
   assert.equal(window.isDestroyed(), true)
+})
+
+test('cancelling an unsaved close notifies the caller so quit state can reset', async () => {
+  let cancelled = 0
+  const { window, requests, reply } = fixture(true, () => cancelled++)
+  window.close()
+  reply(requests[0].id, 'draft-unsaved')
+  await turn()
+  assert.equal(cancelled, 1)
+  assert.equal(window.isDestroyed(), false)
 })
 
 test('unsent drafts get a specific warning and are not closed by default', async () => {
@@ -112,7 +122,12 @@ test('desktop prompts support every app language without changing the default cl
   for (const bad of [null, true, 'constructor', '__proto__', '../languages']) {
     assert.equal(supportedLanguage(bad),false)
   }
+  assert.equal(Object.keys(languages).length, 13)
   for (const [locale,labels] of Object.entries(languages)) {
+    for (const key of ['goalSaveFailed', 'goalTrayRunning', 'openApp', 'pauseGoal',
+      'pauseAndQuit', 'quitApp', 'goalRunning', 'continueInTray', 'cancel']) {
+      assert.ok(labels[key]?.trim(), locale + ' missing ' + key)
+    }
     assert.deepEqual(Object.keys(labels), Object.keys(languages['en-US']))
     assert.equal(supportedLanguage(locale),true)
     assert.equal(labelsFor(locale),labels)

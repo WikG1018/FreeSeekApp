@@ -172,13 +172,18 @@ public class AndroidProviderTest {
                 try {
                     try (Socket socket = server.accept()) {
                         request(socket.getInputStream()); OutputStream output = socket.getOutputStream();
-                        output.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " + payload.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                        output.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                            "Request-Id: fallback-id\r\nX-Ds-Request-Id: synthetic-ds\r\n" +
+                            "Content-Length: " + payload.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                         for (int offset = 0; offset < payload.length; offset += 13) output.write(payload, offset, Math.min(13, payload.length - offset));
                         output.flush();
                     }
                     try (Socket socket = server.accept()) {
                         socket.setSoTimeout(8000); request(socket.getInputStream());
-                        socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 999999\r\nConnection: close\r\n\r\ndata: start\n\n".getBytes(StandardCharsets.US_ASCII)); socket.getOutputStream().flush();
+                        socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                            "Request-Id: fallback-id\r\nX-Request-Id: preferred-id\r\nX-Ds-Request-Id: invalid value\r\n" +
+                            "Content-Length: 999999\r\nConnection: close\r\n\r\ndata: start\n\n").getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().flush();
                         try { if (socket.getInputStream().read() == -1) disconnected.countDown(); } catch (SocketException closed) { disconnected.countDown(); }
                     }
                 } catch (Throwable error) { failure.set(error); }
@@ -192,6 +197,7 @@ public class AndroidProviderTest {
                   id: 'native-flow', url: '%s/stream', method: 'GET', requestId: '%s',
                   headers: { 'x-api-key': 'SYNTHETIC_TEST_KEY' }
                 }).then(function (response) {
+                  window.__httpIds = [response.requestId, response.dsRequestId];
                   window.__httpStatus = response.status;
                 }).catch(function (error) {
                   window.__httpStatus = error.code || 'START_FAILED';
@@ -199,6 +205,7 @@ public class AndroidProviderTest {
                 """, url, requestId));
             awaitTrue(activity, "window.__httpStatus !== null");
             assertEquals("Native start must return successful headers", "200", evaluate(activity, "window.__httpStatus"));
+            assertEquals("[\"fallback-id\",\"synthetic-ds\"]", evaluate(activity, "window.__httpIds"));
             JSONObject buffered = awaitBufferedResponse(activity, requestId);
             assertEquals(payload.length, buffered.getLong("receivedBytes"));
             assertEquals(payload.length, buffered.getLong("pendingBytes"));
@@ -232,7 +239,10 @@ public class AndroidProviderTest {
                 window.__cancelDone = null;
                 var nativeHttp = Capacitor.Plugins.CustomHttp;
                 nativeHttp.start({ id: 'native-cancel', url: '%s/stall', method: 'GET' })
-                  .then(function () { return nativeHttp.cancel({ id: 'native-cancel' }); })
+                  .then(function (response) {
+                    window.__validIds = response.requestId === 'preferred-id' && !response.dsRequestId;
+                    return nativeHttp.cancel({ id: 'native-cancel' });
+                  })
                   .then(function () {
                     return nativeHttp.read({ id: 'native-cancel' }).then(
                       function () { window.__cancelDone = 'UNEXPECTED_READ'; },
@@ -242,6 +252,7 @@ public class AndroidProviderTest {
                 """, url));
             awaitTrue(activity, "window.__cancelDone !== null");
             assertEquals("\"CANCELLED\"", evaluate(activity, "window.__cancelDone"));
+            assertEquals("true", evaluate(activity, "window.__validIds"));
             assertTrue("Cancelling must close the server connection", disconnected.await(10, TimeUnit.SECONDS));
             worker.join(1000); assertNull(failure.get());
         } finally { activity.runOnUiThread(activity::finish); }

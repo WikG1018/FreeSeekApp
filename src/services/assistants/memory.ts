@@ -1,5 +1,10 @@
 import { continueRequest } from '../language/commands.js'
-import { foreignThird, foreignFiction, foreignReplyLanguage } from '../language/preferences.js'
+import {
+  foreignThird,
+  foreignFiction,
+  foreignPreference,
+  foreignReplyLanguage,
+} from '../language/preferences.js'
 import { prepareWordIndex, semanticMatches } from './wordIndex.js'
 import {
   topicsFor,
@@ -8,6 +13,8 @@ import {
   forgetMatches,
   forgetTopic,
   isForgetRequest,
+  isMemoryEvidence,
+  memoryStatements,
 } from './automaticRules.js'
 import { getVisibleMessages } from '../chat/branches.js'
 import { loadSession } from '../chat/db.js'
@@ -134,19 +141,50 @@ const common = new Set([
   'continue',
   'same',
   'help',
+  'です',
+  'ます',
+  'まし',
+  'した',
+  'して',
+  'てい',
+  'いま',
+  'から',
+  'ので',
+  'こと',
+  'もの',
+  'これ',
+  'それ',
+  'あれ',
+  'くだ',
+  'ださ',
+  'さい',
+  'いつ',
+  'どこ',
+  'なに',
+  'どう',
 ])
 const tokenize = (text: string): string[] => {
   const terms = new Set<string>()
-  for (const part of normalize(text).match(
-    /[\p{Script=Han}]+|[\p{Script=Latin}\p{N}]+|[\p{L}]+/gu
+  for (const token of normalize(text).match(
+    /[\p{Script=Han}]+|[\p{Script=Katakana}ー]+|[\p{Script=Hiragana}]+|[\p{Script=Latin}\p{N}]+|[\p{L}]+/gu
   ) ?? []) {
-    if (/\p{Script=Han}/u.test(part)) {
+    // Overlapping syllables in the same polite ending are not independent subject matches.
+    const part = token.replace(/(?:たい|してい|てい)?(?:です|ます|でした|ました|ください)(?:か|よ|ね)?$/u, '')
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(part)) {
       const chars = Array.from(part)
       for (let i = 1; i < chars.length; i++) {
         const pair = chars[i - 1] + chars[i]
         if (!common.has(pair)) {
           terms.add(pair)
         }
+      }
+      if (
+        /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(part) &&
+        chars.length >= 2 &&
+        chars.length <= 12 &&
+        !common.has(part)
+      ) {
+        terms.add(part)
       }
     } else if (part.length >= 2 && !common.has(part)) {
       terms.add(part)
@@ -238,8 +276,11 @@ const relevantNotes = (
     return []
   }
   const minimum = terms.length > 10 ? 3 : 2
+  const katakana = /[\p{Script=Katakana}ー]+/gu
+  const words = query.match(katakana)
   const exactTerm =
     terms.length === 1 &&
+    !words &&
     query === terms[0] &&
     (/^[\p{Script=Han}]{2}$/u.test(query) || /^[\p{L}\p{N}\p{M}]{2,}$/u.test(query))
   return index
@@ -259,7 +300,12 @@ const relevantNotes = (
             word
           )
       )
-      return matched.length >= minimum || exactTerm || specificWord ? [note] : []
+      // A two-character noun like パン has only one bigram. Match the entire word,
+      // not the same pair at the start of a different word like パンダ.
+      const wholeWord = words && matched.some((word) =>
+        words.includes(word) && normalize(note.text).match(katakana)?.includes(word)
+      )
+      return matched.length >= minimum || exactTerm || specificWord || wholeWord ? [note] : []
     })
 }
 
@@ -268,15 +314,16 @@ export const suggestMemoryNotes = (message: string): string[] => {
   const excerpt =
     message.length > 8000 ? message.slice(0, 4000) + '\n' + message.slice(-4000) : message
   const candidates = new Map<string, string>()
-  for (const sentence of excerpt.split(/[\r\n。！？]+|[.!?](?=\s+[A-Z])/)) {
+  for (const sentence of memoryStatements(excerpt, true)) {
     const line = sentence.trim().replace(/^[-*•]\s+/, '')
+    if (!isMemoryEvidence(line)) {continue}
     const requested =
       /^(?:(?:请|麻烦)?记住[：:\s]+|(?:please\s+)?remember(?:\s+that)?[\s:]+)(.+)$/iu.exec(line)
     const enduring =
       /^(?:以后(?:我|请|都|优先|默认|给我)|我(?:一直|通常|平时|更喜欢|习惯|偏好)|我的(?:偏好|习惯)[是：:]|从现在起|i (?:prefer|usually|always)|my (?:preference|default) is|from now on)/iu.test(
         line
       )
-    const text = (requested?.[1] ?? (enduring ? line : '')).trim()
+    const text = (requested?.[1] ?? (enduring ? line : foreignPreference(line)?.text ?? '')).trim()
     if (text.length >= 3 && text.length <= MEMORY_TEXT_LIMIT && !containsCredential(text)) {
       candidates.set(cleanPhrase(text).replace(/\s+/g, ' '), text)
       if (candidates.size === 3) {
@@ -631,27 +678,28 @@ export const memoryForRequest = async ({
       ) {
         continue
       }
-      if (
-        !tokenize(query).some(
-          (t) =>
-            ![
-              '上次',
-              '之前',
-              '哪个',
-              '选择',
-              '什么',
-              '我们',
-              '最后',
-              '方案',
-              '决定',
-              '之前',
-            ].includes(t) && message.content.includes(t)
-        ) &&
-        !(
-          decisions.length === 1 &&
-          /^(?:上次|之前)(?:我|我们)?(?:两个方案)?(?:选了?|定了?)(?:哪个|哪一个|什么)/u.test(query)
+      const contentLower = message.content.toLowerCase()
+      const decisionStop = new Set([
+        '上次',
+        '之前',
+        '哪个',
+        '哪一个',
+        '选择',
+        '选的',
+        '定的',
+        '什么',
+        '我们',
+        '最后',
+        '方案',
+        '决定',
+      ])
+      const queryTopicTokens = tokenize(query).filter((t) => !decisionStop.has(t))
+      const overlapCount = queryTopicTokens.filter((t) => contentLower.includes(t)).length
+      const genericDecisionAsk =
+        /^(?:上次|之前|以前)(?:我|我们|咱们)?(?:两个方案)?(?:最后|最终)?(?:选了?|选的|定了?|定的|决定(?:了|的)?)(?:方案)?(?:是)?(?:哪个|哪一个|什么)[？?。!！]*$/u.test(
+          query.trim()
         )
-      ) {
+      if (!overlapCount && !genericDecisionAsk) {
         continue
       }
       results.push({
@@ -679,15 +727,14 @@ export const memoryForRequest = async ({
         !latest.conflicts.some((c) => c.id === n.id) &&
         latest.memories.some((m) => m.id === n.id && m.revision === n.revision)
     )
-    // Recency is decisive only for an explicit last-choice question.
-    if (results.length > 1 && /上次|最后|最近|last time/iu.test(query)) {
+    const asksLatest = /上次|最后|最近|last time/iu.test(query)
+    if (results.length > 1) {
       results.sort((a, b) => b.updatedAt - a.updatedAt)
     }
-    if (
-      (results.length === 1 || (results.length > 1 && /上次|最后|最近|last time/iu.test(query))) &&
-      latest.jobs.some((j) => j.id === results[0].id)
-    ) {
-      notes = [results[0], ...notes]
+    const verified = results.filter((item) => latest.jobs.some((j) => j.id === item.revision))
+    const selectedDecisions = asksLatest ? verified.slice(0, 1) : verified.slice(0, 2)
+    if (selectedDecisions.length) {
+      notes = [...selectedDecisions, ...notes]
       while (notes.length && estimatedTokens(formatNotes(notes)) > recallBudget(availableTokens)) {
         notes.pop()
       }

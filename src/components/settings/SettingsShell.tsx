@@ -7,18 +7,19 @@ import {
   type ReactNode,
 } from 'react'
 import { Capacitor } from '@capacitor/core'
-import { App as NativeApp } from '@capacitor/app'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useSettings } from '../../services/settings.js'
 import { useMobileViewport } from '../../app/viewport.js'
 import { listenMediaQuery } from '../../utils/mediaQuery.js'
+import { prewarmScreenTime } from '../../services/screenTime.js'
+import { prewarmUsageLedger } from '../../services/usage.js'
 import { IconChevronLeftOutline16 } from '../base/icons.js'
 import { Button } from '../base/Button.js'
-import { closeTopModal, hasOpenModal } from '../base/Modal.js'
-import { closeTransientPanel, hasTransientPanel } from '../base/transientPanel.js'
-import { registerWebBack } from '../../app/webBack.js'
+import { hasOpenModal } from '../base/Modal.js'
+import { hasTransientPanel } from '../base/transientPanel.js'
 import { useDialogFocus, useRevealDialogInput } from '../base/useDialogFocus.js'
 import {
+  bindSettingsBack,
   closeSettings,
   finishCloseSettings,
   openSettings,
@@ -78,6 +79,17 @@ export const SettingsShell = ({
     const frame = requestAnimationFrame(() => setPresented(true))
     return () => cancelAnimationFrame(frame)
   }, [])
+  // 进入设置默认页后，在首帧绘制完成后立即静默预热用量与时长，切换 tab 即开即现。
+  useEffect(() => {
+    if (closing || (page !== 'home' && page !== 'account')) {
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      prewarmUsageLedger()
+      prewarmScreenTime()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [closing, page])
   useDialogFocus(dialog, () => !closing && !hasOpenModal() && !hasTransientPanel())
   useRevealDialogInput(scroll)
   useLayoutEffect(() => {
@@ -131,6 +143,7 @@ export const SettingsShell = ({
   }
   const backRef = useRef(back)
   backRef.current = back
+  useLayoutEffect(() => bindSettingsBack(() => backRef.current()), [])
   useLayoutEffect(() => {
     const pending = restore.current
     if (!pending || !scroll.current) {
@@ -153,27 +166,7 @@ export const SettingsShell = ({
       }
     }
     document.addEventListener('keydown', key)
-    const sub = Capacitor.isNativePlatform()
-      ? NativeApp.addListener('backButton', () => {
-          if (!closeTransientPanel() && !closeTopModal()) {
-            backRef.current()
-          }
-        })
-      : null
-    // 网页版/PWA：系统返回等同浏览器后退，先关弹层，再逐级返回或关闭设置。
-    const dropWebBack = Capacitor.isNativePlatform()
-      ? undefined
-      : registerWebBack(() => {
-          if (!closeTransientPanel() && !closeTopModal()) {
-            backRef.current()
-          }
-          return true
-        })
-    return () => {
-      document.removeEventListener('keydown', key)
-      dropWebBack?.()
-      void sub?.then((handle) => handle.remove())
-    }
+    return () => document.removeEventListener('keydown', key)
   }, [])
   useEffect(() => {
     if (!closing) {

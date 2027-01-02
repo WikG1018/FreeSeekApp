@@ -602,4 +602,196 @@ export const runCompressionRangeCases = async (run) => {
       }
     }
   )
+
+  await run(
+    'custom compression supports quick entry, style presets, custom instructions, dedicated model, recompression, supplement edits and full restore',
+    async (page) => {
+      await page.setViewportSize({ width: 1280, height: 800 })
+      await page.evaluate(async () => {
+        const a = window.__audit,
+          f = a.fixtures,
+          id = 'custom-compress-e2e'
+        a.settings.setApiKey('synthetic-official')
+        a.settings.setLocale('zh-CN')
+        a.providers.saveProvider(
+          {
+            ...a.providers.emptyProfile(),
+            name: '经济压缩模型',
+            model: 'cheap-mini',
+            models: ['cheap-mini'],
+            url: 'https://cheap-compress.example/v1',
+            contextWindows: { 'cheap-mini': 65536 },
+            modelSettings: { 'cheap-mini': { stream: false, maxOutputTokens: 2048 } },
+          },
+          false
+        )
+        const messages = Array.from({ length: 12 }, (_, i) => [
+          f.user('cc-u' + i, `第 ${i + 1} 轮 · PostgreSQL 索引与接口字段排查：` + '详细日志与性能指标。'.repeat(55)),
+          f.assistant('cc-a' + i, '已记录排查结论与优化建议。'.repeat(40)),
+        ]).flat()
+        await a.seed([f.session({ id, messages })])
+        window.__customCalls = []
+        const original = window.fetch
+        window.fetch = async (url, init) => {
+          const parsedUrl = new URL(String(url), location.href)
+          if (parsedUrl.hostname === 'cheap-compress.example') {
+            const body = JSON.parse(init.body)
+            window.__customCalls.push({
+              host: parsedUrl.hostname,
+              model: body.model,
+              system: body.messages?.[0]?.content ?? '',
+            })
+            return Response.json({
+              model: 'cheap-mini',
+              choices: [
+                {
+                  message: { content: '自定义技术摘要：已保留 PostgreSQL 索引和接口字段。' },
+                  finish_reason: 'stop',
+                },
+              ],
+              usage: { prompt_tokens: 400, completion_tokens: 40 },
+            })
+          }
+          if (String(url).endsWith('/messages')) {
+            const body = JSON.parse(init.body)
+            window.__customCalls.push({
+              host: 'deepseek',
+              model: body.model,
+              system: body.system ?? '',
+            })
+            return a.response('官方模型摘要结果。')
+          }
+          return original(url, init)
+        }
+      })
+
+      // 1. Open ContextUsage popover and launch Custom Compression dialog
+      await page.getByTestId('context-usage').click()
+      const quick = page.getByTestId('context-quick-compress')
+      await quick.waitFor()
+      await quick.getByRole('button', { name: '自定义压缩…' }).click()
+
+      const dialog = page.getByRole('dialog', { name: '自定义压缩' })
+      await dialog.waitFor()
+      await dialog.getByRole('button', { name: /代码与技术/ }).click()
+      await dialog
+        .getByLabel('自定义保留要求')
+        .fill('务必保留 PostgreSQL 索引定义和接口字段')
+      await dialog.getByRole('button', { name: '+ 存为常用模板' }).click()
+      await dialog.getByLabel('模板名称').fill('项目排障模板')
+      await dialog.getByRole('button', { name: '确定', exact: true }).click()
+      await dialog.getByRole('button', { name: '★ 项目排障模板' }).waitFor()
+
+      // Pick dedicated lightweight model
+      await dialog.getByRole('button', { name: '压缩模型' }).click()
+      await page.getByRole('option', { name: /cheap-mini/ }).click()
+      await dialog.getByLabel('记住本次策略为默认').check()
+      // Saving a default fails before any billed request; keep the exact form for retry.
+      await page.evaluate(() => {
+        const original = Storage.prototype.setItem
+        Storage.prototype.setItem = function (key, value) {
+          if (key === 'freeseek:compression-prefs') {
+            Storage.prototype.setItem = original
+            throw new DOMException('fixture', 'QuotaExceededError')
+          }
+          return original.call(this, key, value)
+        }
+      })
+      await dialog.getByRole('button', { name: /开始压缩（8 轮）/ }).click()
+      await dialog.getByRole('alert').filter({ hasText: '设置未保存' }).waitFor()
+      assert.equal(await dialog.getByLabel('自定义保留要求').inputValue(), '务必保留 PostgreSQL 索引定义和接口字段')
+      assert.equal(await page.evaluate(() => window.__customCalls.length), 0)
+      await dialog.getByRole('button', { name: /开始压缩（8 轮）/ }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      await page.evaluate(() => window.__audit.waitIdle())
+
+      // 2. Verify dedicated model + custom instructions + default prefs persisted + recompress + supplement edit + full restore
+      const verified = await page.evaluate(async () => {
+        const a = window.__audit
+        const id = 'custom-compress-e2e'
+        const savedSession = await a.db.loadSession(id)
+        const firstCalls = window.__customCalls.slice()
+        const prefs = a.settings.useSettings.getState().compressionPrefs
+
+        // Recompress covered turns with a different style & instruction (even if summary is longer than previous terse summary)
+        const recompressed = await a.store.compressSession(
+          id,
+          { kind: 'keep', count: 4 },
+          {
+            style: 'story',
+            density: 'detailed',
+            customInstruction: '保留完整时间线',
+            recompressCovered: true,
+          }
+        )
+        const secondCall = window.__customCalls.at(-1)
+
+        // Create a positioned supplement and edit it via editContextSummary(..., 0)
+        const withSupplement = {
+          ...recompressed,
+          supplements: [
+            {
+              ranges: [{ start: 0, end: 2 }],
+              text: '旧补充内容',
+              firstAt: savedSession.messages[0].createdAt,
+              lastAt: savedSession.messages[2].createdAt,
+            },
+          ],
+        }
+        const updatedSession = { ...a.store.useChatStore.getState().sessionCache[id], contextSummary: withSupplement }
+        await a.db.saveSession(updatedSession)
+        a.store.useChatStore.setState((s) => ({
+          sessionCache: {
+            ...s.sessionCache,
+            [id]: updatedSession,
+          },
+        }))
+        const editedSup = await a.store.editContextSummary(id, withSupplement, '已修改的补充摘要', 0)
+        const afterEdit = a.store.useChatStore.getState().sessionCache[id].contextSummary
+
+        // Restore full context from a normal (non-recentOnly) summary
+        await a.store.restoreFullContext(id, afterEdit)
+        const afterRestore = await a.db.loadSession(id)
+
+        return {
+          firstHost: firstCalls[0]?.host,
+          firstModel: firstCalls[0]?.model,
+          firstHasTech: /technical accuracy/i.test(firstCalls[0]?.system ?? ''),
+          firstHasCustom: (firstCalls[0]?.system ?? '').includes('务必保留 PostgreSQL 索引定义和接口字段'),
+          savedTemplateCount: prefs.templates.length,
+          savedModelMode: prefs.model.mode,
+          secondHasStory: /narrative continuity/i.test(secondCall?.system ?? ''),
+          secondHasCustom: (secondCall?.system ?? '').includes('保留完整时间线'),
+          editedSup,
+          supplementText: afterEdit?.supplements?.[0]?.text,
+          restoredCleared: afterRestore?.contextSummary === undefined,
+        }
+      })
+
+      assert.deepEqual(verified, {
+        firstHost: 'cheap-compress.example',
+        firstModel: 'cheap-mini',
+        firstHasTech: true,
+        firstHasCustom: true,
+        savedTemplateCount: 1,
+        savedModelMode: 'fixed',
+        secondHasStory: true,
+        secondHasCustom: true,
+        editedSup: true,
+        supplementText: '已修改的补充摘要',
+        restoredCleared: true,
+      })
+
+      // 3. Verify Settings -> 对话偏好 -> 长对话与压缩 renders upgraded controls and saved template
+      await page.evaluate(() => window.__audit.settingsDialog.openSettings('chat'))
+      await page.getByText('长对话与压缩', { exact: true }).waitFor()
+      await page.getByRole('radio', { name: '70%' }).click()
+      assert.equal(
+        await page.evaluate(() => window.__audit.settings.useSettings.getState().compressionPrefs.threshold),
+        0.7
+      )
+      await page.getByText('自定义压缩模板（1）').click()
+      await page.getByText('项目排障模板', { exact: true }).waitFor()
+    }
+  )
 }

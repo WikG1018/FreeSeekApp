@@ -28,7 +28,6 @@ import { createLatestReminder } from './latestReminder.js'
 import {
   applicableSummary,
   compressedRoundCount,
-  CONTEXT_NEAR_LIMIT,
   compressionEstimateParams,
   compressionRefusals,
   compressionWork,
@@ -150,6 +149,7 @@ export const createReplyStream = (context: ReplyStreamContext) => {
     unfinishedSplit,
     saveContext,
     compressRounds,
+    resolveCompressionModelConnection,
     recordCompressionReceipt,
     queueWrites,
     refreshRequest,
@@ -719,13 +719,20 @@ export const createReplyStream = (context: ReplyStreamContext) => {
               carryoverTokens,
               system: (initial.systemPrompt ?? original.persona?.prompt ?? '') + taskPrompt,
             }
+            const prefs = useSettings.getState().compressionPrefs
+            const planOptions = {
+              threshold: prefs.threshold,
+              keepRecentRounds: prefs.keepRecentRounds,
+              density: prefs.density,
+            }
+            const compressionConnection = resolveCompressionModelConnection(connection, prefs.model)
             let pressure =
               recovering ||
               mode === 'recent' ||
               mode === 'send' ||
               (mode === 'ask' && original.skipCompressionPreflight)
                 ? undefined
-                : planCompression(rounds, summary, connection, current)
+                : planCompression(rounds, summary, connection, current, undefined, planOptions)
             if (
               connection.kind === 'custom' &&
               !summary?.recentOnly &&
@@ -733,23 +740,23 @@ export const createReplyStream = (context: ReplyStreamContext) => {
                 mode === 'compress' ||
                 (pressure &&
                   pressure.limit === undefined &&
-                  pressure.estimatedInput >= DEFAULT_COMPRESSION_WINDOW * CONTEXT_NEAR_LIMIT))
+                  pressure.estimatedInput >= DEFAULT_COMPRESSION_WINDOW * prefs.threshold))
             ) {
               await prepareCompressionLimits(connection, controller.signal)
               if (pressure && contextLength(connection) !== undefined) {
-                pressure = planCompression(rounds, summary, connection, current)
+                pressure = planCompression(rounds, summary, connection, current, undefined, planOptions)
               }
             }
             const recoveryPlan = recovering
-              ? planRecoveryCompression(rounds, summary, connection, rejection)
+              ? planRecoveryCompression(rounds, summary, connection, rejection, planOptions)
               : undefined
             const plan =
               recoveryPlan ??
               (pressure?.near && pressure.limit !== undefined && !pressure.currentTooLarge
-                ? planRecoveryCompression(rounds, summary, connection)
+                ? planRecoveryCompression(rounds, summary, connection, undefined, planOptions)
                 : pressure)
             const skipped = skippedForSend(
-              connection,
+              compressionConnection,
               rounds,
               summary,
               getSession(sessionId)?.compressionCheckpoint,
@@ -780,7 +787,7 @@ export const createReplyStream = (context: ReplyStreamContext) => {
               !manualPending &&
               !summary?.recentOnly &&
               plan &&
-              (!!deferred || compressionWork(plan, rounds, skipped).pending > 0)
+              (!!deferred || compressionWork(plan, rounds, skipped, prefs.keepRecentRounds).pending > 0)
             if (mode === 'recent') {
               summary = recentChatContext(rounds, summary, recentKeep)
               if (!summary) {
@@ -865,10 +872,13 @@ export const createReplyStream = (context: ReplyStreamContext) => {
               const previousCheckpoint = getSession(sessionId)?.compressionCheckpoint
               retention?.showProgress({ phase: 'compressing' })
               try {
+                if (compressionConnection !== connection && compressionConnection.kind === 'custom') {
+                  await prepareCompressionLimits(compressionConnection, controller.signal)
+                }
                 const fill = deferred && selectedWork(rounds, deferred)
                 const compressed = await compressRounds(
                   sessionId,
-                  connection,
+                  compressionConnection,
                   rounds,
                   summary,
                   fill
@@ -881,7 +891,14 @@ export const createReplyStream = (context: ReplyStreamContext) => {
                   controller.signal,
                   retention?.progress,
                   !automaticCompression,
-                  fill
+                  fill,
+                  {
+                    style: prefs.style,
+                    density: prefs.density,
+                    customInstruction: prefs.customInstruction,
+                    keepRecentRounds: prefs.keepRecentRounds,
+                    model: prefs.model,
+                  }
                 )
                 summary = compressed.summary
                 recordCompressionReceipt(sessionId, {
@@ -900,7 +917,7 @@ export const createReplyStream = (context: ReplyStreamContext) => {
                   failure.key === 'compressionFailedRefused' ||
                   (failure.key === 'compressionFailedNoSavings' &&
                     compressionRefusals(
-                      connection,
+                      compressionConnection,
                       rounds,
                       summary,
                       getSession(sessionId)?.compressionCheckpoint

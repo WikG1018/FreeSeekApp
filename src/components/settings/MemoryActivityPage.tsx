@@ -1,11 +1,14 @@
 import { useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
+  clearPendingHints,
   undoAutomaticMemory,
   containsCredential,
   useAssistantLibrary,
   type MemoryActivity,
 } from '../../services/assistants/library.js'
+import { runMemoryMaintenanceNow } from '../../services/assistants/automatic.js'
+import { showToast } from '../base/toastState.js'
 import { loadSession } from '../../services/chat/db.js'
 import { Button } from '../base/Button.js'
 import { assistantErrorKey } from './MemoryDialogs.js'
@@ -100,12 +103,58 @@ const ActivityItem = ({ item }: { item: MemoryActivity }) => {
 export const MemoryActivityPage = () => {
   const t = useTranslate()
   const data = useAssistantLibrary((state) => state.data)
+  const [queueBusy, setQueueBusy] = useState(false)
+  const [queueError, setQueueError] = useState<TranslationKey>()
+  const pendingHints = data.jobs.filter((job) => job.kind === 'hint')
   const activity = data.activity.filter(
     (e) => !containsCredential(e.current.text) && !containsCredential(e.prior?.text ?? '')
   )
   const suggestions = data.suggestions.filter((s) => !containsCredential(s.text))
   return (
     <>
+      {pendingHints.length > 0 && (
+        <Section>
+          <Row label={t('memoryPendingQueue', { count: pendingHints.length })} />
+          <div className={styles.activityActions}>
+            {data.automatic && pendingHints.length >= 2 && (
+              <Button
+                variant="outlined"
+                size="s"
+                disabled={queueBusy || data.result === 'running'}
+                onClick={() => {
+                  runMemoryMaintenanceNow()
+                  showToast({ key: 'memoryMaintenanceTriggered' })
+                }}
+              >
+                {t('memoryRunMaintenanceNow')}
+              </Button>
+            )}
+            <Button
+              variant="outlined"
+              size="s"
+              disabled={queueBusy || data.result === 'running'}
+              onClick={async () => {
+                setQueueBusy(true)
+                setQueueError(undefined)
+                try {
+                  await clearPendingHints()
+                } catch (failure) {
+                  setQueueError(assistantErrorKey(failure))
+                } finally {
+                  setQueueBusy(false)
+                }
+              }}
+            >
+              {t('memoryClearPendingQueue')}
+            </Button>
+            {queueError && (
+              <p role="alert" className={styles.error}>
+                {t(queueError)}
+              </p>
+            )}
+          </div>
+        </Section>
+      )}
       {activity.length ? (
         activity.map((item) => <ActivityItem key={item.id} item={item} />)
       ) : (

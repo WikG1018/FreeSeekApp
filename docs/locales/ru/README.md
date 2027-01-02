@@ -4,11 +4,11 @@
 
 Писали роман и остановились посреди главы? Перенесите чат в FreeSeek вместе с именами героев и подсказками к развязке. Добавьте свой ключ API, допишите сцену и послушайте, как она звучит в разных голосах.
 
-**[Открыть в браузере](https://wikg1018.github.io/FreeSeekApp/) · [Для Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Для Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[Открыть в браузере](https://wikg1018.github.io/FreeSeekApp/) · [Для Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Для Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 Приложение бесплатное, с открытым кодом. Читать старые чаты можно без ключа. За использование API платят поставщику модели.
 
-> В веб-версии доступно 13 языков. В установочных пакетах v3.5.6 для Android и Windows доступны упрощённый китайский и английский.
+> В FreeSeek для Android, Windows и веб-браузера доступно 13 языков. Можно использовать язык системы или выбрать другой язык для приложения.
 
 ## Как это выглядит
 

@@ -8,7 +8,7 @@ Pilih APK untuk Android atau pemasang x64 untuk Windows. Versi web membutuhkan p
 
 Di iPhone atau iPad, buka versi web di Safari lalu pilih Tambah ke Layar Utama dari menu Bagikan. Gunakan ikon yang sama untuk membuka kembali aplikasi. Ekspor ZIP sebelum berpindah peramban.
 
-> Versi web menyediakan 13 bahasa. Paket instalasi v3.5.6 untuk Android dan Windows masih menggunakan bahasa Mandarin sederhana atau bahasa Inggris.
+> FreeSeek mendukung 13 bahasa di Android, Windows, dan web. Anda bisa mengikuti bahasa sistem atau memilih bahasa lain di aplikasi.
 
 ## Bahasa aplikasi
 

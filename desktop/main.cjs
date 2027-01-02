@@ -216,7 +216,9 @@ const createWindow = () => {
     mainWindow = null
   })
   agentHost?.attach(mainWindow)
-  protectWindowClose(mainWindow, ipcMain, dialog, () => menuLocale, diagnostics)
+  protectWindowClose(mainWindow, ipcMain, dialog, () => menuLocale, diagnostics, () => {
+    agentHost?.cancelQuit()
+  })
   void mainWindow.loadURL(HOME).catch(() => {})
 }
 
@@ -281,6 +283,7 @@ if (app.requestSingleInstanceLock()) {
         if (menuLocale !== locale) {
           menuLocale = locale
           Menu.setApplicationMenu(createAppMenu(() => mainWindow, locale))
+          agentHost?.setLocale?.()
         }
       }
       setLanguage(systemLanguage(app.getLocale()))
@@ -295,10 +298,14 @@ if (app.requestSingleInstanceLock()) {
       registerSyncTransport(isMainFrame)
       if (goalSmoke) {
         const { registerAgentHost } = require('./agentHost.cjs')
-        agentHost = registerAgentHost(isMainFrame, () => {
-          if (!mainWindow) createWindow()
-          showMainWindow()
-        })
+        agentHost = registerAgentHost(
+          isMainFrame,
+          () => {
+            if (!mainWindow) createWindow()
+            showMainWindow()
+          },
+          () => menuLocale
+        )
       }
       createWindow()
     })

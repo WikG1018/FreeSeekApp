@@ -1,5 +1,24 @@
 # Release notes
 
+## v3.5.11 — 2027-01-02
+
+Choose what matters in a long conversation
+
+- Tap the usage ring above the composer to summarize a conversation, select a range, or keep recent exchanges in full. Ask for characters and plot clues in a story, or decisions and next steps in a work chat.
+- Save instructions as templates and choose which model writes the summary. You can edit the summary, add details or undo compression. The original conversation stays on your device.
+
+Faster navigation and smoother typing
+
+- On Android, the home screen composer moves with the keyboard. Smaller screens leave more room for the composer and assistant picker.
+- Settings, search, long conversations and usage reports reuse data to reduce loading. The web app now updates usage when the same chat changes in another tab.
+- Greetings change throughout the day. Tap for a new one, or preview all four color themes in Settings.
+
+Memory and everyday tasks
+
+- Check how many memory suggestions are pending, process them now or clear them. Fewer questions and quotations are mistaken for preferences. Changing your DeepSeek key clears pending hints tied to the previous key.
+- Android, Windows, and the web now support all 13 interface languages, including Traditional Chinese, Japanese, Korean and Arabic.
+- Settings recover more reliably after a connection loss. Android update downloads, saving on Windows exit and local network sync have been improved. The mobile Agent can keep text it already read when other parts of a page load slowly.
+
 ## v3.5.6 — 2026-12-27
 
 Find images right in a chat

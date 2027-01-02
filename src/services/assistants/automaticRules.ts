@@ -62,7 +62,7 @@ const formatKey = (topic: string) =>
 
 // Preserve sentence boundaries without attributing quoted speech, example code or Markdown
 // quotes to the user. Skip a sentence containing masked text instead of saving a partial quote.
-function* statements(input: string) {
+export function* memoryStatements(input: string, keepPeriod = false) {
   if (imagined.test(input)) {
     return
   }
@@ -72,19 +72,19 @@ function* statements(input: string) {
       '\uFFFC'
     )
     .replace(/(^|[\s（(：:，,。！？!?])'[^']*(?:'|$)/gu, '$1\uFFFC')
-  const sentences = /[^。！？!?\n；;]+?(?:[。！？!?\n；;]|\.(?=\s)|$)/gu
+  const sentences = /[^。！？!?؟\r\n；;]+?(?:[。！？!?؟\r\n；;]+|\.(?=\s)|$)/gu
   let match: RegExpExecArray | null
   while ((match = sentences.exec(prose))) {
     const raw = match[0].trim()
-    if (!raw || raw.includes('\uFFFC') || /[？?]$/u.test(raw) || /^[>“「『]/u.test(raw)) {
+    if (!raw || raw.includes('\uFFFC') || /[？?؟¿]/u.test(raw) || /^[>“「『]/u.test(raw)) {
       continue
     }
-    yield raw.replace(/[。！!；;.]$/u, '').trim()
+    yield raw.replace(keepPeriod ? /[。！!；;]+$/u : /[。！!；;.]+$/u, '').trim()
   }
 }
 
 export const maintenanceEvidence = (input: string) => {
-  for (const sentence of statements(input)) {
+  for (const sentence of memoryStatements(input)) {
     if (
       !forgetTopic(sentence) &&
       !isForgetRequest(sentence) &&
@@ -100,7 +100,7 @@ export const maintenanceEvidence = (input: string) => {
 }
 
 export const automaticPreference = (input: string, stored = false): AutoPreference | undefined => {
-  for (const sentence of statements(input)) {
+  for (const sentence of memoryStatements(input)) {
     if (!isMemoryEvidence(sentence)) {
       continue
     }
@@ -153,7 +153,7 @@ const parsePreference = (statement: string): AutoPreference | undefined => {
 const thirdPerson =
   /(?:同事|客户|朋友|同学|老板|家人|他|她|别人)(?:说|希望|喜欢|偏好|要求|想|习惯|叫)|(?:他说|她说|转述|据说|请翻译|帮我翻译|(?:he|she|they|my \w+) (?:said|wants?|prefers?|likes?))/iu
 export const sensitiveMemory = (text: string) => foreignSecret(text) ||
-  /(?:验证码|校验码|动态码|短信码|口令|密码|密钥|令牌|卡号|银行卡|信用卡|身份证号?|收货地址|住址|家庭地址|详细地址|门牌号|支付码|安全码|助记词|私钥|(?:api[ _-]?key|access[ _-]?token|verification code|passcode|password|secret key|otp|cvv|credit card|my address|shipping address)\b)\s*(?:是|为|is|[:：=])?\s*[^\s，。]{2,}|(?:路|街|巷|大道)\s*\d{1,5}\s*号|(?:\d[ -]?){15,19}(?!\d)|\b\d{4,8}\s*(?:是我的?|is my)\s*(?:验证码|密码|otp)/iu.test(
+  /(?:验证码|校验码|动态码|短信码|口令|密码|密钥|令牌|卡号|银行卡|信用卡|身份证号?|手机号?|电话号码|收货地址|住址|家庭地址|详细地址|门牌号|支付码|安全码|助记词|私钥|(?:api[ _-]?key|access[ _-]?token|verification code|passcode|password|secret key|otp|cvv|credit card|my address|shipping address)\b)\s*(?:是|为|is|[:：=])?\s*[^\s，。]{2,}|(?:路|街|巷|大道)\s*\d{1,5}\s*号|(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)|(?<!\d)1[3-9]\d{9}(?!\d)|(?:\d[ -]?){15,19}(?!\d)|\b\d{4,8}\s*(?:是我的?|is my)\s*(?:验证码|密码|otp)/iu.test(
     text.normalize('NFKC')
   )
 export const profileTopic = (text: string) => {
@@ -209,7 +209,7 @@ export function preferences(input: string) {
   if (thirdPerson.test(input) || isForgetRequest(input)) {
     return []
   }
-  for (const sentence of statements(input)) {
+  for (const sentence of memoryStatements(input)) {
     const localized = isMemoryEvidence(sentence) ? foreignPreference(sentence) : undefined
     if (localized) {
       found.set(localized.topic ?? localized.text, localized)
@@ -500,11 +500,19 @@ export const supportedConclusion = (text: string, quotes: string[], evidence: st
   }
   const stripped = text
     .toLowerCase()
-    .replace(/(?:喜欢|偏好|希望|通常|用户|prefer|usually|like|[我把的要有先更用请让])/gu, '')
-  return (
-    stripped.length > 0 &&
-    (stripped.match(/[\p{Script=Latin}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Arabic}\p{N}]+|[\u3400-\u9fff]/gu) ?? []).every((t) => joined.includes(t))
-  )
+    .replace(
+      /(?:喜欢|偏好|希望|通常|用户|习惯|倾向|主要|使用|采用|编程|开发|回答|回复|风格|格式|语言|内容|进行|保持|prefer|prefers|usually|always|like|likes|use|uses|using|[我把的要有先更用请让偏习])/gu,
+      ''
+    )
+  const units =
+    stripped.match(
+      /[\p{Script=Latin}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Cyrillic}\p{Script=Arabic}\p{N}]+|[\u3400-\u9fff]/gu
+    ) ?? []
+  if (!units.length) {
+    return false
+  }
+  const matched = units.filter((t) => joined.includes(t)).length
+  return units.length <= 2 ? matched === units.length : matched / units.length >= 0.65
 }
 
 export const decisionEvidence = (text: string) =>

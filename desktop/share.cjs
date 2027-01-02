@@ -27,9 +27,13 @@ const clearExpired = async (root) => {
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || !/^[0-9a-f-]{36}$/.test(entry.name)) continue
     const directory = path.join(root, entry.name)
-    if (now - (await stat(directory)).mtimeMs < 24 * 60 * 60 * 1000) continue
-    for (const file of await readdir(directory, { withFileTypes: true })) {
-      if (file.isFile() && validName(file.name)) await unlink(path.join(directory, file.name))
+    const info = await stat(directory).catch(() => null)
+    if (!info || now - info.mtimeMs < 24 * 60 * 60 * 1000) continue
+    const files = await readdir(directory, { withFileTypes: true }).catch(() => [])
+    for (const file of files) {
+      if (file.isFile() && validName(file.name)) {
+        await unlink(path.join(directory, file.name)).catch(() => {})
+      }
     }
     await rmdir(directory).catch(() => {})
   }

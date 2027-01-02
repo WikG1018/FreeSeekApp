@@ -15,7 +15,7 @@
 - **换台设备接着聊。** 在安卓和 Windows 之间用自己的 WebDAV 网盘同步，也可以同一网络直接互传。两种方式默认关闭。
 - **查资料、做文件。** 联网搜索网页和图片，回看来源。让手机 Agent 按计划生成网页、文档或表格，在「成果」里预览后保存。
 
-也可以接入兼容 OpenAI 接口的模型服务，按需切换模型和思考强度。网页版支持 [13 种界面语言](docs/guides/user-guide.md#切换界面语言)，可跟随系统或单独选择。Android 和 Windows 的 v3.5.6 安装包仍提供简体中文和英文。[查看各端支持的功能](docs/README.md)
+也可以接入兼容 OpenAI 接口的模型服务，按需切换模型和思考强度。安卓、Windows 和网页版都支持 [13 种界面语言](docs/guides/user-guide.md#切换界面语言)，可跟随系统或单独选择。[查看各端支持的功能](docs/README.md)
 
 ## 使用截图
 
@@ -54,5 +54,5 @@
 
 FreeSeek 是基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo) 开发的独立客户端，使用 [MIT 许可](LICENSE)。第三方组件与 MiSans 字体分别见[第三方声明](THIRD_PARTY_NOTICES.md)和[字体许可](docs/fonts/MiSans-License.pdf)。
 
-[android-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk
-[windows-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe
+[android-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk
+[windows-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe

@@ -25,7 +25,7 @@ export type NativeBrowserResult =
 
 export type ResourceReply = { status?: number; text?: string; url?: string; truncated?: boolean }
 export type BrowserWorkerInput =
-  | { type: 'start'; url: string; html: string; truncated: boolean; timeoutMs: number }
+  | { type: 'start'; url: string; html: string; truncated: boolean; deadline: number }
   | { type: 'resource-result'; id: number; result: ResourceReply }
 export type BrowserWorkerOutput =
   | { type: 'resource'; id: number; url: string; purpose: 'script' | 'data' }
@@ -206,7 +206,7 @@ const renderDocument = async (
         url: source.url.href,
         html: source.text,
         truncated: source.truncated,
-        timeoutMs: remaining(),
+        deadline: expires,
       })
     })
   } finally {

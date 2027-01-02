@@ -37,6 +37,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -53,6 +54,8 @@ public class UpdatePlugin extends Plugin {
     private static final Pattern CONTENT_RANGE = Pattern.compile(
         "bytes ([0-9]+)-([0-9]+)/([0-9]+)", Pattern.CASE_INSENSITIVE);
     private static final ExecutorService PROBES = Executors.newFixedThreadPool(MIRRORS.length);
+    // The fallback batch in update.ts checks two metadata sources plus the package mirrors at once.
+    private static final ExecutorService METADATA = Executors.newFixedThreadPool(MIRRORS.length + 2);
     private static final int SAMPLE_BYTES = 96 * 1024;
     // File operations share a worker, including across overlapping Capacitor activity instances.
     private static final ExecutorService PACKAGES = Executors.newSingleThreadExecutor();
@@ -195,10 +198,11 @@ public class UpdatePlugin extends Plugin {
         }
         return new URL(value);
     }
-    private HttpURLConnection connect(URL url, int timeout) throws Exception {
+    private static HttpURLConnection connect(URL url, int timeout) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setConnectTimeout(timeout); connection.setReadTimeout(timeout);
-        connection.setInstanceFollowRedirects(true);
+        connection.setInstanceFollowRedirects(false);
+        connection.setUseCaches(false);
         connection.setRequestProperty("User-Agent", "FreeSeek-Updater");
         return connection;
     }
@@ -215,11 +219,59 @@ public class UpdatePlugin extends Plugin {
         throw new IllegalArgumentException("untrusted update package URL");
     }
 
-    private boolean allowedAssetRedirect(URL initial, URL next) {
+    static boolean allowedAssetRedirect(URL initial, URL next) {
         String host = next.getHost();
         return "https".equals(next.getProtocol()) && next.getPort() == -1 && next.getUserInfo() == null &&
-            (initial.getHost().equals(host) || host.equals("github.com") ||
+            (initial.getHost().equals(host) || host.equals("github.com") || host.equals("api.github.com") ||
                 host.equals("release-assets.githubusercontent.com") || host.equals("objects.githubusercontent.com"));
+    }
+
+    record MetadataConnection(HttpURLConnection http, int status, ScheduledFuture<?> deadline)
+            implements AutoCloseable {
+        @Override public void close() {
+            deadline.cancel(false);
+            http.disconnect();
+        }
+    }
+
+    private static URL redirectTarget(URL initial, URL current, int status, HttpURLConnection connection)
+            throws IOException {
+        if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) return null;
+        String location = connection.getHeaderField("Location");
+        if (location == null || location.trim().isEmpty()) throw new IOException("invalid update redirect");
+        URL next = new URL(current, location);
+        if (!allowedAssetRedirect(initial, next)) throw new IOException("untrusted update redirect");
+        return next;
+    }
+
+    static MetadataConnection openMetadata(URL initial, long endsAt, LongSupplier clock) throws IOException {
+        URL url = initial;
+        for (int hops = 0; hops <= 5; hops++) {
+            int remaining = (int) (endsAt - clock.getAsLong());
+            if (remaining <= 0) throw new SocketTimeoutException("metadata timeout");
+            HttpURLConnection connection = connect(url, remaining);
+            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            // The budget covers the queue, every redirect, headers and the response body.
+            ScheduledFuture<?> deadline = DEADLINES.schedule(connection::disconnect, remaining, TimeUnit.MILLISECONDS);
+            boolean done = false;
+            try {
+                int status = connection.getResponseCode();
+                if (clock.getAsLong() >= endsAt) throw new SocketTimeoutException("metadata timeout");
+                if (!allowedAssetRedirect(initial, connection.getURL())) throw new IOException("untrusted update URL");
+                URL next = redirectTarget(initial, url, status, connection);
+                if (next == null) {
+                    done = true;
+                    return new MetadataConnection(connection, status, deadline);
+                }
+                url = next;
+            } finally {
+                if (!done) {
+                    deadline.cancel(false);
+                    connection.disconnect();
+                }
+            }
+        }
+        throw new IOException("too many update redirects");
     }
 
     private HttpURLConnection openAsset(URL initial, String range, int timeout, boolean download) throws Exception {
@@ -229,8 +281,6 @@ public class UpdatePlugin extends Plugin {
             int remaining = (int) (endsAt - SystemClock.elapsedRealtime());
             if (remaining <= 0) throw new SocketTimeoutException("update connection timed out");
             HttpURLConnection connection = connect(url, remaining);
-            connection.setInstanceFollowRedirects(false);
-            connection.setUseCaches(false);
             connection.setRequestProperty("Accept-Encoding", "identity");
             if (range != null) connection.setRequestProperty("Range", range);
             if (download) activeDownload = connection;
@@ -238,15 +288,12 @@ public class UpdatePlugin extends Plugin {
             try {
                 if (download && cancelled) throw new IOException("download cancelled");
                 int status = connection.getResponseCode();
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                    String location = connection.getHeaderField("Location");
-                    if (location == null) throw new IOException("invalid update redirect");
-                    url = new URL(url, location);
-                    if (!allowedAssetRedirect(initial, url)) throw new IOException("untrusted update redirect");
-                } else {
+                URL next = redirectTarget(initial, url, status, connection);
+                if (next == null) {
                     done = true;
                     return connection;
                 }
+                url = next;
             } finally {
                 if (!done) connection.disconnect();
             }
@@ -377,42 +424,40 @@ public class UpdatePlugin extends Plugin {
 
     @PluginMethod
     public void get(PluginCall call) {
+        long started = SystemClock.elapsedRealtime();
         DiagnosticsLog.record(getContext(), "update", "metadata.started", new JSObject());
-        new Thread(() -> {
-            HttpURLConnection connection = null;
-            java.util.concurrent.ScheduledFuture<?> deadline = null;
+        METADATA.execute(() -> {
             try {
                 int timeout = Math.max(1000, Math.min(30000, call.getInt("timeoutMs", 8000)));
-                long endsAt = android.os.SystemClock.elapsedRealtime() + timeout;
-                connection = connect(metadataUrl(call.getString("url", "")), timeout);
-                final HttpURLConnection active = connection;
-                deadline = DEADLINES.schedule(active::disconnect, timeout, java.util.concurrent.TimeUnit.MILLISECONDS);
-                connection.setRequestProperty("Accept", "application/vnd.github+json");
-                int status = connection.getResponseCode();
-                if (!"https".equals(connection.getURL().getProtocol())) { throw new IllegalStateException("untrusted redirect"); }
-                JSObject metadata = new JSObject(); metadata.put("status", status);
-                metadata.put("source", connection.getURL().getHost());
-                DiagnosticsLog.record(getContext(), "update", "metadata.response", metadata);
-                try (InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
-                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                    if (in != null) {
-                        byte[] buffer = new byte[16 * 1024]; int read;
-                        while (true) {
-                            long remaining = endsAt - android.os.SystemClock.elapsedRealtime();
-                            if (remaining <= 0) { throw new java.net.SocketTimeoutException("metadata timeout"); }
-                            connection.setReadTimeout((int) remaining);
-                            read = in.read(buffer);
-                            if (read == -1) { break; }
-                            if (bytes.size() + read > 2_000_000) { throw new IllegalStateException("response too large"); }
-                            bytes.write(buffer, 0, read);
+                long endsAt = started + timeout;
+                URL initial = metadataUrl(call.getString("url", ""));
+                try (MetadataConnection reply = openMetadata(initial, endsAt, SystemClock::elapsedRealtime)) {
+                    HttpURLConnection connection = reply.http();
+                    int status = reply.status();
+                    JSObject metadata = new JSObject().put("status", status).put("source", connection.getURL().getHost());
+                    DiagnosticsLog.record(getContext(), "update", "metadata.response", metadata);
+                    try (InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        if (in != null) {
+                            byte[] buffer = new byte[16 * 1024];
+                            while (true) {
+                                long remaining = endsAt - SystemClock.elapsedRealtime();
+                                if (remaining <= 0) throw new SocketTimeoutException("metadata timeout");
+                                connection.setReadTimeout((int) remaining);
+                                int read = in.read(buffer);
+                                if (read == -1) break;
+                                if (bytes.size() + read > 2_000_000) throw new IOException("response too large");
+                                bytes.write(buffer, 0, read);
+                            }
                         }
+                        call.resolve(new JSObject().put("status", status).put("body", bytes.toString(StandardCharsets.UTF_8.name())));
                     }
-                    JSObject result = new JSObject(); result.put("status", status);
-                    result.put("body", bytes.toString(StandardCharsets.UTF_8.name())); call.resolve(result);
                 }
-            } catch (Exception error) { DiagnosticsLog.error(getContext(), "update", "metadata.failed", error); call.reject("update request failed", error); }
-            finally { if (deadline != null) { deadline.cancel(false); } if (connection != null) { connection.disconnect(); } }
-        }).start();
+            } catch (Exception error) {
+                DiagnosticsLog.error(getContext(), "update", "metadata.failed", error);
+                call.reject("update request failed", error);
+            }
+        });
     }
 
     @PluginMethod
@@ -560,7 +605,7 @@ public class UpdatePlugin extends Plugin {
             }
             if (cancelled) throw new IOException("download cancelled");
             if (!temporary.renameTo(target)) throw new IOException("cannot publish verified package");
-            if (automatic && offset == 0) rememberPrefetch(getContext(), target);
+            if (automatic) rememberPrefetch(getContext(), target);
             DiagnosticsLog.record(getContext(), "update", "package.verified",
                 new JSObject().put("bytes", target.length()).put("source", url.getHost()));
             pruneCache(target.getParentFile(), version, target.getName(), false);

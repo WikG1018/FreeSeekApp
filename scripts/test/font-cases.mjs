@@ -63,12 +63,12 @@ export const runFontCases = async (run) => {
       const heading = page.getByRole('heading', { name: '中文排版 Proof', exact: true })
       const figure = page.locator('.md-mermaid-diagram svg')
       const formulaLabel = page.locator('.katex .text').filter({ hasText: '中文说明' }).first()
+      const codeBlock = page.locator('.md-code-block pre').first()
       const textSamples = [
         heading,
         page.locator('[data-testid="chat-header"]').getByText('字体验收'),
         page.locator('.ds-markdown a').filter({ hasText: '字号表' }),
         page.getByRole('cell', { name: '123' }),
-        page.locator('.md-code-block pre').first(),
         formulaLabel,
         figure.getByText('节点文字', { exact: true }),
         page.locator('[data-testid="chat-composer"] textarea'),
@@ -76,8 +76,20 @@ export const runFontCases = async (run) => {
       const face = (target) => target.evaluate((node) => getComputedStyle(node).fontFamily)
       const expectApp = async (target) => assert.match(await face(target), /MiSans/)
       const expectSystem = async (target) => assert.match(await face(target), /^system-ui\b/)
+      const expectCodeSystem = async (target) => {
+        const family = await face(target)
+        assert.match(family, /\bmonospace\b/)
+        assert.match(family, /\bsystem-ui\b/)
+        assert.doesNotMatch(family, /MiSans/)
+      }
+      const expectCodeApp = async (target) => {
+        const family = await face(target)
+        assert.match(family, /\bmonospace\b/)
+        assert.match(family, /MiSans/)
+      }
       await figure.waitFor()
       for (const item of textSamples) await expectSystem(item)
+      await expectCodeSystem(codeBlock)
       await page.evaluate(() => document.fonts.ready.then(() => {}))
       const devtools = await page.context().newCDPSession(page)
       await devtools.send('DOM.enable')
@@ -116,6 +128,7 @@ export const runFontCases = async (run) => {
         return svg && svg.id !== drawn
       }, drawn)
       for (const item of textSamples) await expectApp(item)
+      await expectCodeApp(codeBlock)
       assert.match(await face(page.locator('.katex .mathnormal').last()), /KaTeX/)
       await page.evaluate(() => document.fonts.ready.then(() => {}))
       assert.ok((await renderedFamilies()).every(({ isCustomFont, familyName }) => isCustomFont && familyName.includes('MiSans')))

@@ -1,0 +1,193 @@
+.rowCol {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 15px 12px;
+  border-top: 1px solid var(--fs-line);
+}
+
+.rowTitle {
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-primary);
+}
+
+.rowHint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fs-secondary-text);
+}
+
+.segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  background: var(--fs-settings-canvas);
+  border-radius: 12px;
+}
+
+.segBtn {
+  flex: 1 1 64px;
+  min-height: 38px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8.5px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fs-secondary-text);
+  cursor: pointer;
+  transition:
+    background-color var(--fs-duration-quick) var(--fs-ease-out),
+    color var(--fs-duration-quick) var(--fs-ease-out);
+}
+
+.segBtn[data-active='true'] {
+  background: var(--fs-accent-wash);
+  color: var(--fs-accent-text);
+  font-weight: 600;
+}
+
+.segBtn:focus-visible {
+  outline: 2px solid var(--fs-focus);
+  outline-offset: -2px;
+}
+
+.templateList {
+  padding: 4px 15px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.templateItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--fs-settings-canvas);
+  border: 1px solid var(--fs-line);
+}
+
+.templateCopy {
+  min-width: 0;
+  flex: 1;
+}
+
+.templateCopy strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  margin-bottom: 2px;
+}
+
+.templateCopy p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fs-secondary-text);
+  overflow-wrap: anywhere;
+}
+
+.templateActions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+.templateActions button {
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fs-accent-text);
+  cursor: pointer;
+}
+
+.templateActions .dangerBtn {
+  color: var(--fs-destructive-ink);
+}
+
+.templateAdd {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px dashed var(--fs-accent-line);
+  background: var(--fs-accent-wash);
+  color: var(--fs-accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.templateAdd:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.emptyHint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--fs-secondary-text);
+}
+
+.editorForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--dsw-alias-label-primary);
+}
+
+.field input,
+.field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--fs-field-line);
+  background: var(--fs-settings-canvas);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.field textarea {
+  min-height: 88px;
+  resize: none;
+}
+
+.field input:focus,
+.field textarea:focus {
+  outline: 2px solid var(--fs-accent-fill);
+  outline-offset: -1px;
+}
+
+.fieldCount {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--fs-secondary-text);
+  text-align: end;
+}

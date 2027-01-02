@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { selectSession, useChatStore } from '../../services/chat/store.js'
-import { readScreenTime } from '../../services/screenTime.js'
+import { peekScreenTime, readScreenTime } from '../../services/screenTime.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { useSettings } from '../../services/settings.js'
 import { localDayKey } from '../../utils/localDate.js'
@@ -45,7 +45,7 @@ export const ScreenTimePage = () => {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
   const sessions = useChatStore((state) => state.sessions)
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(() => peekScreenTime())
   const [range, setRange] = useState<Range>('week')
   const [limit, setLimit] = useState(PAGE_SIZE)
 

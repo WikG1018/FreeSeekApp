@@ -170,6 +170,8 @@ export const runAttachmentRecallCases = async (run) => {
         const parts = window.parts
         const request = window.started[0]
         const checks = {
+          providerId: response.response.headers.get('x-request-id'),
+          deepSeekId: response.response.headers.get('x-ds-request-id'),
           firstSize: parts[0]?.length, second: parts[1], matches: parts.join('') === expected,
           length: request?.stagedBytes === new TextEncoder().encode(expected).length,
           chunks: request?.chunks, full: Boolean(request?.body),
@@ -182,6 +184,7 @@ export const runAttachmentRecallCases = async (run) => {
         return { ...checks, requests: window.started.length, cancelled: window.cancelled.size }
       })
       assert.deepEqual(result, {
+        providerId: 'synthetic-upstream', deepSeekId: 'synthetic-ds',
         firstSize: 262143, second: '🌊中文测试"}', matches: true, length: true,
         chunks: 2, full: false, aborted: 'AbortError', failure: 'providerRequestBufferFailed',
         requests: 1, cancelled: 3,
@@ -206,7 +209,10 @@ export const runAttachmentRecallCases = async (run) => {
           if (method === 'cancel') window.cancelled.add(args.id)
           if (method === 'start') {
             window.started.push(args)
-            return {status:204,contentType:'application/json'}
+            return {
+              status: 204, contentType: 'application/json',
+              requestId: 'synthetic-upstream', dsRequestId: 'synthetic-ds',
+            }
           }
           return {}
         },

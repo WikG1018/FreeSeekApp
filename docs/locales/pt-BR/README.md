@@ -4,11 +4,11 @@
 
 Parou no meio de um capítulo? Traga a conversa para o FreeSeek com os personagens e as pistas que você já criou. Use sua chave de API para continuar e escolha uma voz para o narrador e outra para cada personagem.
 
-**[Usar na web](https://wikg1018.github.io/FreeSeekApp/) · [Para Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Para Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[Usar na web](https://wikg1018.github.io/FreeSeekApp/) · [Para Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Para Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 O aplicativo é gratuito e de código aberto. Dá para ler o histórico sem chave. O provedor cobra pelo uso da API.
 
-> A versão web oferece 13 idiomas. Os instaladores v3.5.6 para Android e Windows incluem chinês simplificado e inglês.
+> O FreeSeek está disponível em 13 idiomas no Android, no Windows e na web. Você pode usar o idioma do sistema ou escolher outro no aplicativo.
 
 ## Veja como funciona
 

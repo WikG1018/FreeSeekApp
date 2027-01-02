@@ -14,7 +14,7 @@
   border-radius: 14px;
   background: var(--fs-settings-surface);
   color: var(--dsw-alias-label-primary);
-  box-shadow: 0 3px 11px rgba(16, 26, 45, 0.055);
+  box-shadow: var(--fs-shadow-subtle);
   font: inherit;
   font-size: 13px;
   line-height: 1.3;
@@ -158,7 +158,8 @@
 
 .issue > svg {
   flex: none;
-  margin: 1px 5px 0 0;
+  margin-top: 1px;
+  margin-inline-end: 5px;
 }
 
 .inlineError {

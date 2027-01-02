@@ -13,17 +13,21 @@
   }
 }
 
-/* 刚发送的消息：气泡轻微上浮 + 缩放，不干扰历史消息 */
+/* 刚发送的消息：气泡从输入区轻盈弹起落定，不干扰历史消息 */
 @media (prefers-reduced-motion: no-preference) {
   .fresh .bubble {
-    animation: bubbleIn var(--fs-duration-base) var(--fs-ease-out) both;
+    transform-origin: bottom right;
+    animation: bubbleIn 220ms var(--fs-ease-emphasized) both;
+  }
+  :global([dir='rtl']) .fresh .bubble {
+    transform-origin: bottom left;
   }
 }
 
 @keyframes bubbleIn {
   from {
-    opacity: 0.7;
-    transform: translateY(4px) scale(0.985);
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
   }
 }
 

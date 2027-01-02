@@ -45,6 +45,7 @@ body[data-fs-theme='dawn'] {
   --fs-floating-surface: rgba(253, 250, 246, 0.92);
   --fs-floating-border: rgba(120, 96, 72, 0.12);
   --fs-floating-shadow: 0 4px 18px rgba(96, 108, 160, 0.1);
+  --fs-glow: 0 6px 22px rgba(217, 107, 67, 0.14), 0 2px 8px rgba(96, 108, 160, 0.08);
   --fs-composer-surface: rgba(253, 250, 246, 0.96);
 
   /* ── 语义色（覆盖 theme.css 的 --dsw-alias-* / --dsw-specific-*） ── */
@@ -99,6 +100,7 @@ body[data-fs-theme='dawn'] {
 
   /* ── 阴影：冷色蓝紫，与暖底互补 ── */
   --fs-shadow-tint: 96, 108, 160;
+  --fs-shadow-subtle: 0 1px 3px rgba(var(--fs-shadow-tint), 0.1);
   --fs-shadow-soft: 0 2px 6px rgba(var(--fs-shadow-tint), 0.06), 0 8px 20px rgba(var(--fs-shadow-tint), 0.08);
   --fs-shadow-float: 0 4px 12px rgba(var(--fs-shadow-tint), 0.08), 0 16px 36px rgba(var(--fs-shadow-tint), 0.1);
   --fs-shadow-press: 0 1px 2px rgba(var(--fs-shadow-tint), 0.1);
@@ -197,6 +199,7 @@ body[data-fs-theme='dawn'][data-ds-dark-theme='dark'] {
   --fs-floating-surface: rgba(40, 35, 32, 0.9);
   --fs-floating-border: rgba(240, 165, 132, 0.12);
   --fs-floating-shadow: 0 4px 18px rgba(8, 6, 4, 0.4);
+  --fs-glow: 0 6px 22px rgba(8, 6, 4, 0.46), 0 0 20px rgba(240, 165, 132, 0.15);
   --fs-composer-surface: rgba(44, 40, 37, 0.94);
 
   --dsw-alias-bg-base: #1f1b18;
@@ -248,9 +251,11 @@ body[data-fs-theme='dawn'][data-ds-dark-theme='dark'] {
   --dsw-specific-sidebar-nav-item-hover: #282320;
 
   --fs-shadow-tint: 8, 6, 4;
+  --fs-shadow-subtle: 0 1px 3px rgba(var(--fs-shadow-tint), 0.34);
   --fs-shadow-soft: 0 2px 6px rgba(var(--fs-shadow-tint), 0.3), 0 8px 20px rgba(var(--fs-shadow-tint), 0.36);
   --fs-shadow-float: 0 4px 12px rgba(var(--fs-shadow-tint), 0.36), 0 16px 36px rgba(var(--fs-shadow-tint), 0.44);
   --fs-shadow-press: 0 1px 2px rgba(var(--fs-shadow-tint), 0.5);
+  --fs-dark-edge: inset 0 1px 0 rgba(255, 240, 224, 0.06);
 
   --fs-btn-depth: inset 0 -3px 0 rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 
@@ -382,9 +387,11 @@ body[data-fs-theme='dusk'][data-ds-dark-theme='dark'] {
   --dsw-specific-sidebar-nav-item-hover: #352b30;
 
   --fs-shadow-tint: 10, 6, 12;
+  --fs-shadow-subtle: 0 1px 3px rgba(var(--fs-shadow-tint), 0.34);
   --fs-shadow-soft: 0 2px 6px rgba(var(--fs-shadow-tint), 0.3), 0 8px 20px rgba(var(--fs-shadow-tint), 0.36);
   --fs-shadow-float: 0 4px 12px rgba(var(--fs-shadow-tint), 0.36), 0 16px 36px rgba(var(--fs-shadow-tint), 0.44);
   --fs-shadow-press: 0 1px 2px rgba(var(--fs-shadow-tint), 0.5);
+  --fs-dark-edge: inset 0 1px 0 rgba(255, 218, 194, 0.07);
 
   /* 形状：屋瓦 —— 上方两角尖，下方两角圆 */
   --fs-shape-btn: 8px 8px 24px 24px;
@@ -526,9 +533,11 @@ body[data-fs-theme='firefly'][data-ds-dark-theme='dark'] {
   --dsw-specific-sidebar-nav-item-hover: #1a2420;
 
   --fs-shadow-tint: 4, 10, 8;
+  --fs-shadow-subtle: 0 1px 3px rgba(var(--fs-shadow-tint), 0.42);
   --fs-shadow-soft: 0 2px 6px rgba(var(--fs-shadow-tint), 0.4), 0 8px 20px rgba(var(--fs-shadow-tint), 0.46);
   --fs-shadow-float: 0 4px 12px rgba(var(--fs-shadow-tint), 0.46), 0 16px 36px rgba(var(--fs-shadow-tint), 0.54);
   --fs-shadow-press: 0 1px 2px rgba(var(--fs-shadow-tint), 0.6);
+  --fs-dark-edge: inset 0 1px 0 rgba(217, 211, 106, 0.07);
 
   /* 形状：叶形 —— 对角圆角（26px / 8px），像叶片或水滴 */
   --fs-shape-btn: 26px 8px 26px 8px;

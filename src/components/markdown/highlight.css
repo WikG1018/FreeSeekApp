@@ -185,8 +185,8 @@ body.dark .md-code-block {
   }
 
   .line-numbers.line-numbers .line-numbers-rows {
-    border-right: 1px solid #0b121b;
-    background: #0b121b7a;
+    border-inline-end: 1px solid var(--dsw-alias-border-l2);
+    background: var(--dsw-alias-markdown-code-block-banner);
   }
 
   .line-numbers .line-numbers-rows > span:before {
@@ -228,7 +228,7 @@ body.dark .md-code-block {
   }
 
   .command-line .command-line-prompt {
-    border-right: 1px solid #0b121b;
+    border-inline-end: 1px solid var(--dsw-alias-border-l2);
   }
 
   .command-line .command-line-prompt > span:before {

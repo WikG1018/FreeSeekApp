@@ -20,6 +20,16 @@ window.addEventListener('message', function receive(event) {
   port.onmessage = ({data}) => render(port, data);
   port.postMessage('ready');
 });
+let activeRender = null;
+addEventListener('message', event => {
+  if (!activeRender || event.source !== activeRender.frame.contentWindow || !event.data) return;
+  if (typeof event.data.previewError === 'string') {
+    activeRender.failed = true;
+    activeRender.port.postMessage({status:'error', detail:event.data.previewError.slice(0,240)});
+  } else if (!activeRender.failed && activeRender.token && event.data.token === activeRender.token) {
+    activeRender.port.postMessage({status:'opened', observed:event.data.observed});
+  }
+});
 function render(port, data) {
   if (!Array.isArray(data.files)) return;
   const files = new Map(data.files.map(file => [file.path, file.text]));
@@ -44,19 +54,14 @@ function render(port, data) {
       JSON.stringify(token) + ',observed},"*")),250),{once:true})})()';
     page.head.prepend(probe);
   }
-  let failed = false;
-  addEventListener('message', event => {
-    if (event.source === frame.contentWindow && event.data && typeof event.data.previewError === 'string') {
-      failed = true;
-      port.postMessage({status:'error', detail:event.data.previewError.slice(0,240)});
-    }
-    if (!failed && token && event.source === frame.contentWindow && event.data && event.data.token === token) {
-      port.postMessage({status:'opened', observed:event.data.observed});
-    }
-  });
-  frame.onload = () => setTimeout(() => {
-    if (!failed) port.postMessage({status:'opened'});
-  }, token ? 2400 : 250);
+  if (activeRender && activeRender.timer) clearTimeout(activeRender.timer);
+  const current = { port, frame, token, failed: false, timer: 0 };
+  activeRender = current;
+  frame.onload = () => {
+    current.timer = setTimeout(() => {
+      if (activeRender === current && !current.failed) port.postMessage({status:'opened'});
+    }, token ? 2400 : 250);
+  };
   const base = new URL(entry, 'https://project.invalid/');
   for (const node of page.querySelectorAll('script[src],link[rel~="stylesheet"][href],img[src],image[href]')) {
     const key = node.hasAttribute('src') ? 'src' : 'href';

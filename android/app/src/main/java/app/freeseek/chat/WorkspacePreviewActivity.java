@@ -77,7 +77,8 @@ public final class WorkspacePreviewActivity extends Activity {
         // 对比度强制开关是 API 29 才有的；低版本保持系统默认。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getWindow().setStatusBarContrastEnforced(false);
-            getWindow().setNavigationBarContrastEnforced(false);
+            // Keep the platform contrast protection for button navigation, matching WindowEdges.
+            getWindow().setNavigationBarContrastEnforced(true);
         }
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         bars.setAppearanceLightStatusBars(!dark);
@@ -87,23 +88,32 @@ public final class WorkspacePreviewActivity extends Activity {
         column.setBackgroundColor(background);
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
+        int direction = getIntent().getIntExtra("layoutDirection", getResources().getConfiguration().getLayoutDirection());
+        bar.setLayoutDirection(direction);
         TextView back = new TextView(this);
-        back.setText("‹");
+        boolean rtl = direction == android.view.View.LAYOUT_DIRECTION_RTL;
+        back.setTextDirection(android.view.View.TEXT_DIRECTION_LTR);
+        back.setText(rtl ? "›" : "‹");
         back.setContentDescription(getIntent().getStringExtra("back"));
         back.setTextColor(foreground);
         back.setTextSize(31);
         back.setGravity(Gravity.CENTER);
+        back.setFocusable(true);
+        back.setClickable(true);
         back.setOnClickListener(view -> finish());
         bar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView label = new TextView(this);
         label.setText(getIntent().getStringExtra("label"));
         label.setTextColor(foreground);
         label.setTextSize(17);
-        label.setGravity(Gravity.CENTER_VERTICAL);
+        label.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        label.setSingleLine(true);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
         bar.addView(label, new LinearLayout.LayoutParams(0, dp(32), 1));
         column.addView(bar, new LinearLayout.LayoutParams(-1, dp(52)));
         FrameLayout viewport = new FrameLayout(this);
         TextView status = new TextView(this);
+        status.setLayoutDirection(direction);
         status.setText(getIntent().getStringExtra("loading"));
         status.setTextColor(foreground);
         status.setBackgroundColor(background);

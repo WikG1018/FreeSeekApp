@@ -1,4 +1,5 @@
 import { memo, useRef, type RefObject } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useTranslate } from '../../i18n/index.js'
 import { supportsOfficialChatExtensions } from '../../services/api/types.js'
 import {
@@ -47,8 +48,29 @@ export const ComposerToolbar = memo(function ComposerToolbar({
   planLocked: boolean
 }) {
   const t = useTranslate()
-  const state = useProviders()
-  const settings = useSettings()
+  const state = useProviders(
+    useShallow((s) => ({
+      selection: s.selection,
+      profiles: s.profiles,
+      officialDefaults: s.officialDefaults,
+      reasoningOverride: s.reasoningOverride,
+    }))
+  )
+  const settings = useSettings(
+    useShallow((s) => ({
+      thinking: s.thinking,
+      hasLegacyThinking: s.hasLegacyThinking,
+      showModelSwitcher: s.showModelSwitcher,
+      showReasoningPicker: s.showReasoningPicker,
+      agentSearchTool: s.agentTools.search,
+      hasThirdPartySearchKey: Boolean(thirdPartySearchKey(s)),
+      search: s.search,
+      proSearchOn: s.proSearchOn,
+      thirdPartySearchOn: s.thirdPartySearchOn,
+      locale: s.locale,
+      fontScale: s.fontScale,
+    }))
+  )
   const agent = useSessionAgent(sessionId)
   const taskMode = useChatMode(sessionId) === 'agent'
   const selection = agent?.model ?? state.selection
@@ -63,15 +85,15 @@ export const ComposerToolbar = memo(function ComposerToolbar({
   )
   const officialFlash = official && supportsOfficialChatExtensions(selection.model)
   const embeddedSearch = officialFlash && !taskMode
-  const searchAllowed = agent?.search !== false && (!taskMode || settings.agentTools.search)
-  const searchReady = searchAllowed && (embeddedSearch || Boolean(thirdPartySearchKey(settings)))
+  const searchAllowed = agent?.search !== false && (!taskMode || settings.agentSearchTool)
+  const searchReady = searchAllowed && (embeddedSearch || settings.hasThirdPartySearchKey)
   const searchOn = officialFlash
     ? settings.search
     : official
       ? settings.proSearchOn
       : settings.thirdPartySearchOn
   const searchHint = !searchAllowed
-    ? taskMode && !settings.agentTools.search
+    ? taskMode && !settings.agentSearchTool
       ? 'agentSearchToolDisabled'
       : 'assistantSearchDisabled'
     : !searchReady

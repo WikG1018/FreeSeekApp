@@ -14,20 +14,45 @@
   background: linear-gradient(var(--fs-isle-sky-1), var(--fs-isle-sky-2) 58%, var(--fs-isle-sky-3));
 }
 
+@media (max-width: 767px) {
+  /* 锁住完整物理屏幕高度（并兼容字号缩放），键盘弹起时天空与浮岛留在原地呼吸淡出，不被顶起跳动 */
+  .isle {
+    bottom: auto;
+    height: calc(var(--fs-native-window-height, 100svh) / var(--fs-ui-scale, 1));
+    min-height: 100%;
+  }
+}
+
+:global([data-android-window]) .isle {
+  bottom: auto;
+  height: calc(var(--fs-native-window-height, 100svh) / var(--fs-ui-scale, 1));
+  min-height: 100%;
+}
+
 .isle svg {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  --isle-ime-transform: none;
+  opacity: 1;
+  visibility: visible;
+  transform: var(--isle-ime-transform);
+  transform-origin: 50% 65%;
+  transition:
+    opacity 320ms var(--fs-ease-emphasized),
+    transform 340ms var(--fs-ease-emphasized),
+    visibility 0s linear 0s;
 }
 
-/* Keep the cabin, bridge and windmill together above the phone's composer. */
-@media (max-width: 767px) and (orientation: portrait) {
+/* Keep the cabin, bridge and windmill together above the phone's composer,
+   even when a tall portrait keyboard temporarily makes height < width. */
+@media (max-width: 520px), (max-width: 767px) and (orientation: portrait) {
   .isle svg {
     inset: auto auto clamp(84px, 19%, 180px) 50%;
     width: 154%;
     height: auto;
-    transform: translateX(-50%);
+    --isle-ime-transform: translateX(-50%);
     -webkit-mask-image: linear-gradient(transparent, #000 22%, #000 90%, transparent);
     mask-image: linear-gradient(transparent, #000 22%, #000 90%, transparent);
   }
@@ -44,7 +69,13 @@
 
 :global([data-ime-open]) .isle svg,
 :global([data-ime-compact]) .isle svg {
+  opacity: 0;
   visibility: hidden;
+  transform: var(--isle-ime-transform) scale(0.986);
+  transition:
+    opacity 180ms var(--fs-ease-emphasized),
+    transform 190ms var(--fs-ease-emphasized),
+    visibility 0s linear 180ms;
 }
 
 @keyframes drift {
@@ -179,6 +210,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .isle svg,
+  :global([data-ime-open]) .isle svg,
+  :global([data-ime-compact]) .isle svg {
+    transition: none;
+    transform: var(--isle-ime-transform);
+  }
   .cloud,
   .tree,
   .blade,

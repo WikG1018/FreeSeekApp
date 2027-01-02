@@ -352,13 +352,13 @@ export const runThemeCases = async ({ run }) => {
     async (page) => {
       await page.evaluate(() => window.__audit.settingsDialog.openSettings('appearance'))
       const appearance = page.getByRole('radiogroup', { name: '外观', exact: true })
-      const chooser = page.getByRole('button', { name: '主题风格', exact: true })
+      const stylesGroup = page.getByRole('radiogroup', { name: '主题风格', exact: true })
       const art = page.getByRole('switch', { name: '欢迎页背景插画' })
       const choose = async (name) => {
-        await chooser.click()
-        assert.equal(await page.getByRole('option').count(), 4)
-        await page.getByRole('option', { name, exact: true }).click()
+        assert.equal(await stylesGroup.getByRole('radio').count(), 4)
+        await stylesGroup.getByRole('radio', { name, exact: true }).click()
       }
+      await appearance.waitFor()
       assert.equal(await appearance.getByRole('radio').count(), 3)
       assert.equal(await art.count(), 0)
       await appearance.getByRole('radio', { name: '浅色' }).check()
@@ -500,6 +500,7 @@ export const runThemeCases = async ({ run }) => {
           const animation = () => getComputedStyle(cloud).animationPlayState
           out.beforeKeyboard = animation()
           frame.setAttribute('data-ime-open', '')
+          await wait(240)
           out.duringKeyboard = [getComputedStyle(svg).visibility, animation()]
           frame.removeAttribute('data-ime-open')
           out.afterKeyboard = animation()

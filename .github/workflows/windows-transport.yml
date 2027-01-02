@@ -7,8 +7,28 @@ on:
     paths:
       - 'desktop/**'
       - 'src/services/api/**'
+      - 'src/services/assistants/**'
+      - 'src/services/sync/**'
+      - 'src/services/tasks/**'
       - 'src/services/update.ts'
       - 'scripts/test/windows-*'
+      - 'scripts/test/*.test.*'
+      - 'scripts/test/goal-*'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/windows-transport.yml'
+  pull_request:
+    branches: [master, main]
+    paths:
+      - 'desktop/**'
+      - 'src/services/api/**'
+      - 'src/services/assistants/**'
+      - 'src/services/sync/**'
+      - 'src/services/tasks/**'
+      - 'src/services/update.ts'
+      - 'scripts/test/windows-*'
+      - 'scripts/test/*.test.*'
+      - 'scripts/test/goal-*'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - '.github/workflows/windows-transport.yml'
@@ -30,6 +50,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:desktop
       - run: pnpm build
+      - name: Install Chromium for native appearance tests
+        run: pnpm exec playwright install chromium
       - run: pnpm test:desktop
-      - run: node --test scripts/test/windows-update.test.cjs
+      - run: node scripts/test/goal-runtime-cases.mjs
+      - run: node scripts/test/goal-host-cases.mjs
+      - run: node --test scripts/test/windows-update.test.cjs scripts/test/windows-close.test.cjs scripts/test/sync-transport.test.cjs scripts/test/native-appearance.test.mjs scripts/test/tool-protocols.test.mjs scripts/test/memory-i18n.test.mjs scripts/test/nearby-replay.test.mjs

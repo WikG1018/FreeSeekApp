@@ -4,11 +4,11 @@
 
 Votre histoire s’est arrêtée en plein chapitre ? Retrouvez les personnages et les indices dans la discussion importée. Ajoutez votre clé API, écrivez la suite et choisissez une voix pour chaque personnage, narration comprise.
 
-**[Essayer en ligne](https://wikg1018.github.io/FreeSeekApp/) · [Pour Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Pour Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[Essayer en ligne](https://wikg1018.github.io/FreeSeekApp/) · [Pour Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Pour Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 Logiciel libre et gratuit. Aucune clé requise pour relire vos échanges. Le fournisseur facture les appels à son API.
 
-> La version web propose 13 langues. Les programmes d’installation v3.5.6 pour Android et Windows proposent le chinois simplifié et l’anglais.
+> FreeSeek propose 13 langues sur Android, Windows et le Web. Vous pouvez utiliser la langue du système ou en choisir une autre dans l’application.
 
 ## FreeSeek en pratique
 

@@ -1,4 +1,5 @@
-import { useMemo, useId, useState, type RefObject } from 'react'
+import { memo, useMemo, useId, useState, type RefObject } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { modelInputLabel } from '../../i18n/modelInputs.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
@@ -22,7 +23,7 @@ import styles from './ChatInput.module.css'
 
 type Context = { sessionId: string | null; draftImage: boolean }
 
-export const ModelPicker = ({
+export const ModelPicker = memo(function ModelPicker({
   disabled,
   editorRef,
   sessionId,
@@ -32,7 +33,7 @@ export const ModelPicker = ({
   disabled: boolean
   editorRef: RefObject<HTMLTextAreaElement>
   fixed?: ModelSelection
-}) => {
+}) {
   const t = useTranslate()
   const selection = useProviders((state) => fixed ?? state.selection)
   const profile = useProviders((state) =>
@@ -84,7 +85,7 @@ export const ModelPicker = ({
       )}
     </>
   )
-}
+})
 
 const PAGE_SIZE = 40
 
@@ -94,7 +95,9 @@ const ModelChoices = ({
   onSelected,
 }: Context & { onSelected: () => void }) => {
   const t = useTranslate()
-  const { profiles, selection } = useProviders()
+  const { profiles, selection } = useProviders(
+    useShallow((s) => ({ profiles: s.profiles, selection: s.selection }))
+  )
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(PAGE_SIZE)
   const session = useChatStore((s) => (sessionId === null ? undefined : s.sessionCache[sessionId]))

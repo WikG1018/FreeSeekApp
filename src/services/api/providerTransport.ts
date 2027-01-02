@@ -20,7 +20,14 @@ const Native = registerPlugin<{
     chunks?: number
     waitForJson?: boolean
     extendedStreamIdle?: boolean
-  }): Promise<{ status: number; contentType: string; mcpSessionId?: string; retryAfter?: string }>
+  }): Promise<{
+    status: number
+    contentType: string
+    mcpSessionId?: string
+    retryAfter?: string
+    requestId?: string
+    dsRequestId?: string
+  }>
   read(options: { id: string }): Promise<{ data: string } | { done: true }>
   cancel(options: { id: string }): Promise<void>
   requestLocalNetwork(): Promise<{ granted: boolean }>
@@ -151,6 +158,8 @@ export const providerFetch = async (
         'Content-Type': response.contentType,
         ...(response.mcpSessionId && { 'Mcp-Session-Id': response.mcpSessionId }),
         ...(response.retryAfter && { 'Retry-After': response.retryAfter }),
+        ...(response.requestId && { 'x-request-id': response.requestId }),
+        ...(response.dsRequestId && { 'x-ds-request-id': response.dsRequestId }),
       },
     })
     if (noBody) {

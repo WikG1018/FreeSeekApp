@@ -30,7 +30,7 @@ import { Button } from '../base/Button.js'
 import { Modal, closeTopModal } from '../base/Modal.js'
 import { closeMobileSider } from '../sider/mobileSiderState.js'
 import { showToast } from '../base/toastState.js'
-import { onInterruptedImport, releaseBackupImportSource, saveBackup, type InterruptedImport } from '../../services/saveBackup.js'
+import { releaseBackupImportSource, saveBackup, type InterruptedImport } from '../../services/saveBackup.js'
 import { formatSize } from '../../services/attachments.js'
 import { diagnosticError, logEvent } from '../../services/diagnostics/log.js'
 import { saveNativeDiagnostics } from '../../services/diagnostics/native.js'
@@ -105,11 +105,16 @@ import {
   type AgentDraft,
 } from './AssistantSettings.js'
 
-export const SettingsDialog = ({ onVaultResult }: VaultResultProps) => {
+export const SettingsDialog = ({
+  onVaultResult,
+  interrupted,
+  onDismissInterrupted,
+}: VaultResultProps & {
+  interrupted?: InterruptedImport
+  onDismissInterrupted: () => void
+}) => {
   const open = useSettingsDialog((state) => state.open)
   const historyImport = useHistoryImport()
-  const [interrupted, setInterrupted] = useState<InterruptedImport>()
-  useEffect(() => onInterruptedImport(setInterrupted), [])
   return (
     <>
       {open && <SettingsRoot onVaultResult={onVaultResult} historyImport={historyImport} />}
@@ -133,7 +138,7 @@ export const SettingsDialog = ({ onVaultResult }: VaultResultProps) => {
       {interrupted && !historyImport.busy && !historyImport.file && (
         <ResumeSelection
           selection={interrupted}
-          dismiss={() => setInterrupted(undefined)}
+          dismiss={onDismissInterrupted}
           resume={historyImport.openPicker}
         />
       )}

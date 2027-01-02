@@ -1,16 +1,28 @@
 import { bindAutomaticSync } from '../services/sync/automatic.js'
 import { useStorageHeadroom, watchStorageHeadroom } from '../services/storageHeadroom.js'
 import { useHistoryMigration } from '../services/chat/historyMigration.js'
-import { ImageViewer } from '../components/messages/ImageViewer.js'
-import { useImageViewer } from '../components/messages/imageViewerState.js'
-import { AuthorNote } from '../components/onboarding/AuthorNote.js'
-import { Onboarding } from '../components/onboarding/Onboarding.js'
-import { ThemeIntro } from '../components/onboarding/ThemeIntro.js'
-import { RoleVoiceIntro } from '../components/onboarding/RoleVoiceIntro.js'
-import { SettingsDialog } from '../components/settings/SettingsDialog.js'
+import { closeImageViewer, useImageViewer } from '../components/messages/imageViewerState.js'
 import { MemoryDialogs } from '../components/settings/MemoryDialogs.js'
+import { CustomCompressionHost } from '../components/messages/CustomCompressionModal.js'
+import { LazyBoundary } from '../components/base/LazyBoundary.js'
+import {
+  AgentGoalDialog,
+  AuthorNote,
+  DonateDialog,
+  ImageViewer,
+  Onboarding,
+  RoleVoiceIntro,
+  SearchPanel,
+  SettingsDialog,
+  ThemeIntro,
+  UsageMilestoneDialog,
+  preloadSearchPanel,
+  preloadSettingsDialog,
+} from './dialogs.js'
+import { onInterruptedImport, releaseBackupImportSource, type InterruptedImport } from '../services/saveBackup.js'
 import { refreshAssistantLibrary } from '../services/assistants/library.js'
 import {
+  handleSettingsBack,
   hasSettingsOpen,
   openSettings,
   useSettingsDialog,
@@ -47,6 +59,7 @@ import { logEvent } from '../services/diagnostics/log.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
 import {
   bindChatPersistence,
+  dismissAgentGoal,
   historyMissingMessage,
   initChat,
   removeSession,
@@ -55,13 +68,11 @@ import {
   selectSession,
   useChatStore,
 } from '../services/chat/store.js'
-import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
-import { closeTopModal, hasOpenModal, Modal } from '../components/base/Modal.js'
+import { closeTopModal, Modal } from '../components/base/Modal.js'
 import { closeTransientPanel } from '../components/base/transientPanel.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { ChatModeDialog } from '../components/session/ChatModeDialog.js'
-import { AgentGoalDialog } from '../components/session/AgentGoalDialog.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
 import { onUploadNotice } from '../services/attachments.js'
@@ -72,8 +83,6 @@ import { closeMobileSider, useMobileSider } from '../components/sider/mobileSide
 import { Sider, type SiderListPosition } from '../components/sider/Sider.js'
 import { MobileSider } from '../components/sider/MobileSider.js'
 import { useSiderGesture } from '../components/sider/useSiderGesture.js'
-import { DonateDialog } from '../components/donate/DonateDialog.js'
-import { UsageMilestoneDialog } from '../components/milestones/UsageMilestone.js'
 import styles from './App.module.css'
 import { bindEdgeFeedback } from './edgeFeedback.js'
 import { ChatSaveNotice } from './ChatSaveNotice.js'
@@ -92,12 +101,12 @@ const FontScale = registerPlugin<{ setFontScale(options: { scale: number }): Pro
 )
 
 const StableSider = memo(Sider)
-const ActiveConversation = ({ id, streaming, siderCollapsed }: {
+const ActiveConversation = memo(function ActiveConversation({ id, streaming, siderCollapsed }: {
   id: string; streaming: boolean; siderCollapsed: boolean
-}) => {
+}) {
   const session = useChatStore((state) => state.sessionCache[id])
   return session ? <SessionView session={session} streaming={streaming} siderCollapsed={siderCollapsed} /> : null
-}
+})
 
 export const App = () => {
   const t = useTranslate()
@@ -158,7 +167,23 @@ export const App = () => {
   const frameRef = useMobileViewport(true, Capacitor.getPlatform() === 'android' ? 1 : fontScale)
   const siderOpen = useMobileSider((state) => state.open) && isMobile
   const settingsOpen = useSettingsDialog((state) => state.open)
+  const [interruptedImport, setInterruptedImport] = useState<InterruptedImport>()
+  const [settingsMounted, setSettingsMounted] = useState(false)
+  useEffect(
+    () =>
+      onInterruptedImport((value) => {
+        setInterruptedImport(value)
+        setSettingsMounted(true)
+      }),
+    []
+  )
+  useEffect(() => {
+    if (settingsOpen) {
+      setSettingsMounted(true)
+    }
+  }, [settingsOpen])
   const searchOpen = useSearchPanel((state) => state.entry !== null)
+  const agentGoalOpen = useChatStore((state) => state.agentGoalPrompt !== null)
   const previewImage = useImageViewer((state) => state.image)
   useSiderGesture(frameRef, isMobile && !storageBusy)
   const streaming = useChatStore((state) =>
@@ -265,6 +290,28 @@ export const App = () => {
     void refreshAssistantLibrary()
   }, [])
 
+  // 首屏就绪后利用浏览器空闲时间预热高频弹窗代码块，消除首次点击设置/搜索时的等待延迟。
+  useEffect(() => {
+    if (!ready || storageBusy) {
+      return
+    }
+    const warm = () => {
+      preloadSettingsDialog()
+      preloadSearchPanel()
+    }
+    const ric = (window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }).requestIdleCallback
+    const cic = (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback
+    if (ric && cic) {
+      const id = ric(warm, { timeout: 600 })
+      return () => cic(id)
+    }
+    const timer = window.setTimeout(warm, 220)
+    return () => window.clearTimeout(timer)
+  }, [ready, storageBusy])
+
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
   useEffect(() => {
@@ -297,8 +344,9 @@ export const App = () => {
       return
     }
     let stale = false
-    void (async () => {
-      if (Capacitor.getPlatform() === 'android') {
+    const android = Capacitor.getPlatform() === 'android'
+    const syncBars = async () => {
+      if (android) {
         const key = themeStyle + ':' + appDark + ':' + followSystem
         await prepareNativeAppearance(nativeTheme, key, () =>
           Appearance.setTheme({ dark: appDark, style: themeStyle, followSystem })
@@ -318,9 +366,35 @@ export const App = () => {
         style: darkNavigation ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
         bar: SystemBarType.NavigationBar,
       })
-    })().catch(() => {})
+    }
+    void syncBars().catch(() => {})
+    // A configuration change or IME transition can restore the activity theme,
+    // while a preview or other overlay still owns the current bar appearance.
+    let scheduled = 0
+    const refresh = () => {
+      if (scheduled || document.hidden || stale) { return }
+      scheduled = requestAnimationFrame(() => {
+        scheduled = 0
+        if (!stale && !document.hidden) { void syncBars().catch(() => {}) }
+      })
+    }
+    const root = document.documentElement
+    const ime = android ? new MutationObserver(() => {
+      if (!root.hasAttribute('data-ime-open')) { refresh() }
+    }) : undefined
+    if (android) {
+      ime?.observe(root, { attributes: true, attributeFilter: ['data-ime-open'] })
+      window.addEventListener('freeseek:native-foreground', refresh)
+      screen.orientation?.addEventListener('change', refresh)
+    }
     return () => {
       stale = true
+      ime?.disconnect()
+      cancelAnimationFrame(scheduled)
+      if (android) {
+        window.removeEventListener('freeseek:native-foreground', refresh)
+        screen.orientation?.removeEventListener('change', refresh)
+      }
     }
   }, [appDark, darkStatus, darkNavigation, themeStyle, followSystem])
 
@@ -328,13 +402,10 @@ export const App = () => {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) {
       return
-    }    let lastBack = 0
+    }
+    let lastBack = 0
     const subscription = CapacitorApp.addListener('backButton', () => {
-      // 1. 设置页打开时交由其内部返回（二级页 → 一级 → 关闭），绝不直接退出
-      if (hasSettingsOpen()) {
-        return // SettingsDialog 自己监听 Escape/返回关闭层级
-      }
-      if (closeTransientPanel() || (hasOpenModal() && closeTopModal())) {
+      if (closeTransientPanel() || closeTopModal() || handleSettingsBack()) {
         return
       }
       if (useSearchPanel.getState().entry !== null) {
@@ -390,7 +461,7 @@ export const App = () => {
         search: useSearchPanel.getState().entry !== null,
         session: useChatStore.getState().activeId !== null,
       })
-      if (closeTransientPanel() || (hasOpenModal() && closeTopModal())) {
+      if (closeTransientPanel() || closeTopModal() || handleSettingsBack()) {
         return true
       }
       if (useSearchPanel.getState().entry !== null) {
@@ -468,7 +539,7 @@ export const App = () => {
                         {t(canUseVault ? 'historyVaultDeleteUnreadable' : 'sessionLoadDelete')}
                       </button>
                     </>
-                  ) : <span role="status">{t('sessionLoading')}</span>}
+                  ) : <span role="status" className={styles.loadingHint}>{t('sessionLoading')}</span>}
                 </div>
               </div>
             ) : loadedChatId !== null ? (
@@ -487,42 +558,81 @@ export const App = () => {
             )}
           </div>
         </main>
-        <SearchPanel />
+        {searchOpen && (
+          <LazyBoundary name="search" onDismiss={closeSearchPanel}>
+            <SearchPanel />
+          </LazyBoundary>
+        )}
       </div>
       {authorNoteAtStartup && (
-        <AuthorNote
-          covered={donationOpen}
-          onClose={() => guidance.finishIntro('author-note')}
-          onDonate={openDonation}
-        />
+        <LazyBoundary name="author-note" onDismiss={guidance.deferIntro}>
+          <AuthorNote
+            covered={donationOpen}
+            onClose={() => guidance.finishIntro('author-note')}
+            onDonate={openDonation}
+          />
+        </LazyBoundary>
       )}
       {milestone !== null && (
-        <UsageMilestoneDialog hours={milestone} covered={donationOpen} onDonate={openDonation} />
+        <LazyBoundary
+          name="milestone"
+          onDismiss={() => useScreenTimeMilestones.setState({ playing: null })}
+        >
+          <UsageMilestoneDialog hours={milestone} covered={donationOpen} onDonate={openDonation} />
+        </LazyBoundary>
       )}
       {donationOpen && (
-        <DonateDialog
-          onAuthorNote={() => {
-            if (authorNoteAtStartup) {
-              closeTopModal()
-            } else {
-              logEvent('app', 'onboarding.author-note.opened', { source: 'donation' })
-              setAuthorNoteFromDonation(true)
-            }
-          }}
-          onFullscreenChange={setDonationFullscreen}
-          onClose={() => {
+        <LazyBoundary
+          name="donate"
+          onDismiss={() => {
             setDonationFullscreen(false)
             setDonationOpen(false)
           }}
-        />
+        >
+          <DonateDialog
+            onAuthorNote={() => {
+              if (authorNoteAtStartup) {
+                closeTopModal()
+              } else {
+                logEvent('app', 'onboarding.author-note.opened', { source: 'donation' })
+                setAuthorNoteFromDonation(true)
+              }
+            }}
+            onFullscreenChange={setDonationFullscreen}
+            onClose={() => {
+              setDonationFullscreen(false)
+              setDonationOpen(false)
+            }}
+          />
+        </LazyBoundary>
       )}
       {authorNoteFromDonation && (
-        <AuthorNote onClose={() => {
-          setAuthorNoteFromDonation(false)
-          guidance.finishIntro('author-note')
-        }} />
+        <LazyBoundary name="author-note" onDismiss={() => setAuthorNoteFromDonation(false)}>
+          <AuthorNote onClose={() => {
+            setAuthorNoteFromDonation(false)
+            guidance.finishIntro('author-note')
+          }} />
+        </LazyBoundary>
       )}
-      <SettingsDialog onVaultResult={setVaultResult} />
+      {(settingsOpen || settingsMounted) && (
+        <LazyBoundary
+          name="settings"
+          onDismiss={() => {
+            setSettingsMounted(false)
+            useSettingsDialog.setState({ open: false, closing: false })
+            if (interruptedImport) {
+              releaseBackupImportSource(interruptedImport.selection)
+            }
+            setInterruptedImport(undefined)
+          }}
+        >
+          <SettingsDialog
+            onVaultResult={setVaultResult}
+            interrupted={interruptedImport}
+            onDismissInterrupted={() => setInterruptedImport(undefined)}
+          />
+        </LazyBoundary>
+      )}
       {vaultResult && <HistoryVaultOutcome result={vaultResult} close={() => setVaultResult(undefined)} />}
       {unreadableDelete !== null && unreadableDelete === activeId && sessionLoadError && (
         <Modal centered title={t('deleteSessionModalContentTitle')} onClose={() => setUnreadableDelete(null)}
@@ -540,19 +650,39 @@ export const App = () => {
           {t(canUseVault ? 'historyVaultDeleteSession' : 'deleteSessionWithFilesDescription')}
         </Modal>
       )}
+      {/* Memory consent must remain available even if an optional chunk fails. */}
       <MemoryDialogs />
+      <CustomCompressionHost />
       <ChatModeDialog />
-      <AgentGoalDialog />
+      {agentGoalOpen && (
+        <LazyBoundary name="agent-goal" onDismiss={dismissAgentGoal}>
+          <AgentGoalDialog />
+        </LazyBoundary>
+      )}
       {onboarding ? (
-        <Onboarding
-          initial={onboarding}
-          hasExistingContent={guidance.hasExistingContent}
-          onDone={guidance.finishOnboarding}
-        />
+        <LazyBoundary name="onboarding" onDismiss={guidance.finishOnboarding}>
+          <Onboarding
+            initial={onboarding}
+            hasExistingContent={guidance.hasExistingContent}
+            onDone={guidance.finishOnboarding}
+          />
+        </LazyBoundary>
       ) : null}
-      {intro === 'themes' && <ThemeIntro onDone={() => guidance.finishIntro('themes')} />}
-      {intro === 'role-voice' && <RoleVoiceIntro onDone={() => guidance.finishIntro('role-voice')} />}
-      {previewImage && <ImageViewer image={previewImage} />}
+      {intro === 'themes' && (
+        <LazyBoundary name="theme-intro" onDismiss={guidance.deferIntro}>
+          <ThemeIntro onDone={() => guidance.finishIntro('themes')} />
+        </LazyBoundary>
+      )}
+      {intro === 'role-voice' && (
+        <LazyBoundary name="role-voice-intro" onDismiss={guidance.deferIntro}>
+          <RoleVoiceIntro onDone={() => guidance.finishIntro('role-voice')} />
+        </LazyBoundary>
+      )}
+      {previewImage && (
+        <LazyBoundary name="image-viewer" onDismiss={closeImageViewer}>
+          <ImageViewer image={previewImage} />
+        </LazyBoundary>
+      )}
       <Toast />
     </>
   )

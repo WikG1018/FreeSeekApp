@@ -187,6 +187,11 @@ public class CustomHttpPlugin extends Plugin {
                 if (mcp != null && mcp.matches("[!-~]{1,256}")) result.put("mcpSessionId", mcp);
                 String retryAfter = connection.getHeaderField("Retry-After");
                 if (retryAfter != null && retryAfter.matches("[ -~]{1,96}")) result.put("retryAfter", retryAfter);
+                String upstreamId = connection.getHeaderField("x-request-id");
+                if (upstreamId == null) upstreamId = connection.getHeaderField("request-id");
+                if (upstreamId != null && upstreamId.matches("[!-~]{1,256}")) result.put("requestId", upstreamId);
+                String dsRequestId = connection.getHeaderField("x-ds-request-id");
+                if (dsRequestId != null && dsRequestId.matches("[!-~]{1,256}")) result.put("dsRequestId", dsRequestId);
                 call.resolve(result); started = true;
                 JSObject meta = new JSObject().put("status", status).put("method", method)
                     .put("bodyBytes", staged != null ? stagedBytes : body.length).put("chunks", chunks)

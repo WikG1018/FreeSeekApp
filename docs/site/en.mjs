@@ -54,7 +54,7 @@ export const en = {
   guideHeading: 'What would you like to do?',
   instructions: 'See the steps',
   availability:
-    'The web app supports 13 languages. The Android and Windows v3.5.6 installers include Simplified Chinese and English.',
+    'FreeSeek supports 13 languages on Android, Windows, and the web. Follow your system language or choose a different one in the app.',
   handbook: 'Full user guide',
   downloads: 'Get FreeSeek',
   next: 'Read next',

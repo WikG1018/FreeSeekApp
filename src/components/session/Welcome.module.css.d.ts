@@ -1,8 +1,23 @@
 declare const styles: {
   readonly "container": string;
   readonly "welcome": string;
+  readonly "intro": string;
+  readonly "brand": string;
+  readonly "whales": string;
+  readonly "whaleButton": string;
+  readonly "whaleArt": string;
+  readonly "whaleFallback": string;
+  readonly "whaleLeader": string;
+  readonly "whaleFollower": string;
   readonly "greeting": string;
+  readonly "greetingTrigger": string;
+  readonly "greetingPart": string;
+  readonly "greetingGlyph": string;
+  readonly "inheritCard": string;
+  readonly "inheritText": string;
+  readonly "inheritRemove": string;
+  readonly "inputArea": string;
+  readonly "apiKeyCta": string;
   readonly "caveat": string;
 };
 export = styles;
-

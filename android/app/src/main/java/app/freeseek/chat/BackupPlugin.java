@@ -31,6 +31,10 @@ public class BackupPlugin extends Plugin {
     }
     @PluginMethod public void releaseImportSource(PluginCall call) {
         Activity activity = getActivity();
+        if (activity == null) {
+            call.resolve();
+            return;
+        }
         String id = call.getString("selection", "");
         activity.runOnUiThread(() -> {
             if (activity instanceof MainActivity) ((MainActivity) activity).releaseBackupSource(id);

@@ -1509,20 +1509,24 @@ export const runCompressionCases = async (run) => {
           ]).flat(),
         ] })])
       }, id)
-      const send = (question) => page.evaluate(async ({ id, question }) => {
-        const a = window.__audit
-        await a.store.selectSession(id)
-        a.drafts.setDraftText(id, question)
-        a.store.sendMessage(id)
-        await a.waitIdle()
-        const stored = await a.db.loadSession(id)
-        const reply = stored.messages.at(-1)
-        return {
-          status: reply.status,
-          error: reply.error?.localMessage?.key,
-          keptRanges: stored.contextSummary?.retainedRanges,
-        }
-      }, { id, question })
+      const send = async (question) => {
+        // selectSession only starts the read. Like the composer, wait for the body after reload.
+        await page.evaluate((id) => window.__audit.store.selectSession(id), id)
+        await page.waitForFunction((id) => Boolean(window.__audit.store.useChatStore.getState().sessionCache[id]), id)
+        return page.evaluate(async ({ id, question }) => {
+          const a = window.__audit
+          a.drafts.setDraftText(id, question)
+          if (!a.store.sendMessage(id)) throw new Error('Question not accepted: ' + question)
+          await a.waitIdle()
+          const stored = await a.db.loadSession(id)
+          const reply = stored.messages.at(-1)
+          return {
+            status: reply.status,
+            error: reply.error?.localMessage?.key,
+            keptRanges: stored.contextSummary?.retainedRanges,
+          }
+        }, { id, question })
+      }
       const first = await send('QUESTION_ONE')
       const second = await send('QUESTION_TWO')
       await page.reload()

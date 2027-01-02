@@ -4,11 +4,11 @@
 
 Bạn đang viết dở một chương truyện? Chuyển cuộc trò chuyện sang FreeSeek để giữ lại tên nhân vật và những manh mối đã cài cắm. Thêm khóa API của bạn, viết tiếp rồi chọn giọng riêng cho người kể và từng nhân vật.
 
-**[Dùng trên web](https://wikg1018.github.io/FreeSeekApp/) · [Cho Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Cho Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[Dùng trên web](https://wikg1018.github.io/FreeSeekApp/) · [Cho Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Cho Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 Ứng dụng miễn phí và có mã nguồn mở. Bạn không cần khóa để đọc lại lịch sử. Nhà cung cấp thu phí sử dụng API.
 
-> Bản web hỗ trợ 13 ngôn ngữ. Bộ cài v3.5.6 cho Android và Windows vẫn chỉ có tiếng Trung giản thể và tiếng Anh.
+> FreeSeek hỗ trợ 13 ngôn ngữ trên Android, Windows và web. Bạn có thể dùng ngôn ngữ hệ thống hoặc chọn ngôn ngữ khác cho ứng dụng.
 
 ## FreeSeek hoạt động ra sao?
 

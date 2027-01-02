@@ -4,11 +4,11 @@
 
 힘들게 만든 인물 설정과 복선을 다시 설명할 필요가 없어요. 쓰던 대화를 FreeSeek로 옮기고 다음 장면을 이어 쓰세요. 대사와 해설에 목소리를 입히면 듣는 재미까지 더해져요.
 
-**[웹에서 열기](https://wikg1018.github.io/FreeSeekApp/) · [Android용](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Windows용](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[웹에서 열기](https://wikg1018.github.io/FreeSeekApp/) · [Android용](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Windows용](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 앱은 무료 오픈 소스입니다. 이전 대화는 키 없이도 읽을 수 있어요. API 요금은 이용하는 서비스에서 청구합니다.
 
-> 웹에서는 13개 언어를 선택할 수 있습니다. Android와 Windows용 v3.5.6 설치판에는 중국어 간체와 영어가 제공됩니다.
+> Android, Windows, 웹에서 모두 13개 언어를 지원합니다. 시스템 언어를 따르거나 FreeSeek에서 사용할 언어를 따로 선택할 수 있습니다.
 
 ## 직접 살펴보기
 

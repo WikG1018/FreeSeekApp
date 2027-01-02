@@ -45,6 +45,7 @@ try {
       files: [
         'desktop/**/*', 'dist/**/*', '!**/node_modules/**/*',
         '!desktop/agentHost.cjs', '!desktop/agentWorker.cjs',
+        '!dist/agent-kernel.js',
       ],
       win: {
         signExecutable: signing,

@@ -185,6 +185,17 @@ export const createConfig = ({
               const worker = !dev && compilation.getAsset('sw.js')
               if (worker) {
                 const source = readFileSync(path.resolve(root, 'src/pwa/sw.js'), 'utf8')
+                // Keep dialogs usable offline without executing them on the initial render.
+                // Include their shared chunks and styles, but not optional languages.
+                const dialogs = new Set<string>()
+                for (const [name, group] of compilation.namedChunkGroups) {
+                  if (name.startsWith('dialog-')) {
+                    for (const file of group.getFiles()) {
+                      if (/\.(?:js|css)$/.test(file) && !files.includes(file)) {dialogs.add(file)}
+                    }
+                  }
+                }
+                const dialogFiles = [...dialogs].sort()
                 const languageFiles = Object.fromEntries(
                   [...compilation.namedChunkGroups]
                     .filter(([name]) => name.startsWith('locale-'))
@@ -194,7 +205,7 @@ export const createConfig = ({
                     ])
                 )
                 const build = createHash('sha256')
-                  .update(JSON.stringify({ version, files, source, languageFiles }))
+                  .update(JSON.stringify({ version, files, source, languageFiles, dialogFiles }))
                   .update(compilation.getAsset('index.html')?.source.source().toString() ?? '')
                   .digest('hex')
                   .slice(0, 16)
@@ -204,6 +215,7 @@ export const createConfig = ({
                     source
                       .replace("'__FREESEEK_WEB_BUILD__'", JSON.stringify(build))
                       .replace('/* FreeSeek startup assets */ []', JSON.stringify(files))
+                      .replace('/* FreeSeek dialog assets */ []', JSON.stringify(dialogFiles))
                       .replace('/* FreeSeek language packs */ {}', JSON.stringify(languageFiles))
                   )
                 )
@@ -258,6 +270,10 @@ export const createConfig = ({
           from: path.resolve(root, 'node_modules/pdfjs-dist', name),
           to: 'static/pdfjs/' + path.basename(name),
           toType: name.endsWith('.mjs') ? ('file' as const) : ('dir' as const),
+          // XFA rendering is disabled (enableXfa: false), so quickjs-eval (~478 KB) is unused.
+          ...(name === 'wasm' && {
+            globOptions: { ignore: ['**/quickjs-eval.*', '**/LICENSE_*QUICKJS'] },
+          }),
         })),
         {
           from: path.resolve(root, 'src/services/tasks/pdfRuntime.mjs'),

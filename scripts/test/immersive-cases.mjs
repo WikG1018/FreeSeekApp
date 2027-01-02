@@ -276,7 +276,9 @@ export const runImmersiveCases = async ({ run }) => {
     assert.equal(await expandedText.locator('[data-reply-reveal]').count(), 0)
     await expandedText.evaluate(async node => {
       const disclosure = node.closest('[data-expanded-thought]')
-      await Promise.all(disclosure.getAnimations().map(animation => animation.finished))
+      while (disclosure.getAnimations().length) {
+        await Promise.allSettled(disclosure.getAnimations().map(animation => animation.finished))
+      }
       // Wait for the animation's clip to clear before sending text into the visible tail.
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     })
@@ -1036,6 +1038,38 @@ export const runImmersiveCases = async ({ run }) => {
       )
       await page.keyboard.press('Escape')
       assert.ok(await plus().evaluate((el) => el === document.activeElement))
+
+      // Selecting a model option via touch when the textarea still holds stale DOM focus
+      // must not call textarea.focus() again (which pops up the Android WebView IME).
+      await page.evaluate(() => window.__audit.settings.setShowModelSwitcher(true))
+      await page.setViewportSize({ width: 390, height: 844 })
+      const cdp2 = await page.context().newCDPSession(page)
+      await cdp2.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+      const tap2 = async (locator) => {
+        const r = await locator.boundingBox()
+        await cdp2.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: r.x + r.width / 2, y: r.y + r.height / 2, id: 1 }],
+        })
+        await cdp2.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      }
+      await draft.focus()
+      await draft.evaluate((t) => {
+        const orig = t.focus.bind(t)
+        t.dataset.refocusCount = '0'
+        t.focus = (...args) => {
+          t.dataset.refocusCount = String(Number(t.dataset.refocusCount) + 1)
+          return orig(...args)
+        }
+      })
+      const modelBtn = root.getByTestId('composer-model')
+      await modelBtn.waitFor()
+      await tap2(modelBtn)
+      await panel.waitFor()
+      await tap2(panel.getByRole('option').nth(1))
+      await panel.waitFor({ state: 'detached' })
+      assert.equal(await draft.evaluate((t) => t.dataset.refocusCount), '0')
+      await cdp2.detach()
     }
   )
 }

@@ -15,7 +15,7 @@
   font-size: 12px;
   line-height: 1.5;
   pointer-events: none;
-  animation: tooltipIn var(--fs-duration-fast) var(--fs-ease-out) both;
+  animation: tooltipIn 140ms var(--fs-ease-emphasized) both;
 
   [data-ds-dark-theme] & {
     color: var(--dsw-alias-label-primary);
@@ -29,6 +29,12 @@
 @keyframes tooltipIn {
   from {
     opacity: 0;
-    transform: translateY(2px);
+    transform: translateY(3px) scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tooltip {
+    animation: none;
   }
 }

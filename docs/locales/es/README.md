@@ -4,11 +4,11 @@
 
 ¿Dejaste una novela a medias? Trae la conversación a FreeSeek para recuperar los personajes y las pistas del último capítulo. Continúa con tu clave de API y elige una voz para el narrador y otra para cada protagonista.
 
-**[Abrir en la web](https://wikg1018.github.io/FreeSeekApp/) · [Para Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk) · [Para Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe)**
+**[Abrir en la web](https://wikg1018.github.io/FreeSeekApp/) · [Para Android](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk) · [Para Windows](https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe)**
 
 La aplicación es gratuita y de código abierto. Puedes leer chats sin una clave. El proveedor te cobra por usar su API.
 
-> La aplicación web ofrece 13 idiomas. Los instaladores v3.5.6 de Android y Windows incluyen chino simplificado e inglés.
+> FreeSeek está disponible en 13 idiomas en Android, Windows y la web. Puedes usar el idioma del sistema o elegir otro en la aplicación.
 
 ## Así funciona FreeSeek
 

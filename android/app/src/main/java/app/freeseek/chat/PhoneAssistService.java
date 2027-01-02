@@ -40,7 +40,12 @@ public final class PhoneAssistService extends AccessibilityService {
     private LinearLayout receipt;
     private static final String[] PERMISSIONS = {
         "com.android.permissioncontroller", "com.google.android.permissioncontroller",
-        "com.android.packageinstaller", "com.google.android.packageinstaller", "com.lbe.security.miui"
+        "com.samsung.android.permissioncontroller",
+        "com.android.packageinstaller", "com.google.android.packageinstaller",
+        "com.lbe.security.miui",
+        "com.huawei.systemmanager", "com.hihonor.systemmanager",
+        "com.coloros.securitypermission", "com.oplus.securitypermission",
+        "com.vivo.permissionmanager", "com.meizu.safe"
     };
     public static final class StopReceiver extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
@@ -196,7 +201,9 @@ public final class PhoneAssistService extends AccessibilityService {
         if (!s.owner.equals(owner)) {
             for (String controller : PERMISSIONS) if (controller.equals(owner)) {
                 String name = String.valueOf(event.getClassName()).toLowerCase(java.util.Locale.ROOT);
-                if (owner.endsWith("permissioncontroller") || name.contains("permission")) {
+                if (owner.endsWith("permissioncontroller") || owner.endsWith("permissionmanager") ||
+                        owner.endsWith("securitypermission") || name.contains("permission") ||
+                        name.contains("grant")) {
                     // A protected system window may have no accessible id. Suspend
                     // immediately, even if its window list update has not arrived.
                     s.permissionAt = SystemClock.elapsedRealtime();

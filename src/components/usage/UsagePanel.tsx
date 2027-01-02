@@ -1,11 +1,13 @@
 import { displayLocale, decimalText } from '../../i18n/numbers.js'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { getUsageDataVersion, watchUsageData } from '../../services/chat/db.js'
 import { useTranslate } from '../../i18n/index.js'
 import { beginDiagnosticOperation, diagnosticError } from '../../services/diagnostics/log.js'
 import {
   collectUsage,
   formatCacheHitRate,
   hasUsageEstimate,
+  peekUsageStats,
   totalCacheCounts,
   recentDays,
   todayKey,
@@ -129,15 +131,27 @@ export const UsageContent = ({
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
   const pricing = usePricing()
-  const [stats, setStats] = useState<Stats | null>(null)
-  const [loading, setLoading] = useState(true)
+  const version = useSyncExternalStore(watchUsageData, getUsageDataVersion)
+  const initial = peekUsageStats()
+  const [stats, setStats] = useState<Stats | null>(() => initial?.stats ?? null)
+  const [loading, setLoading] = useState(() => !initial)
   const [failed, setFailed] = useState(false),
     [retry, setRetry] = useState(0)
 
   useEffect(() => {
+    const cached = peekUsageStats()
+    if (cached?.fresh) {
+      setStats(cached.stats)
+      setLoading(false)
+      setFailed(false)
+      return
+    }
     const controller = new AbortController()
     const finish = beginDiagnosticOperation('usage', 'totals.read')
-    setLoading(true)
+    if (!cached) {
+      setStats(null)
+      setLoading(true)
+    }
     setFailed(false)
     void collectUsage(controller.signal)
       .then((result) => {
@@ -158,10 +172,13 @@ export const UsageContent = ({
         }
       })
     return () => controller.abort()
-  }, [pricing, retry])
+  }, [pricing, retry, version])
 
-  const days = stats ? recentDays(stats, 14) : []
-  const today = stats?.days.find((day) => day.date === todayKey())
+  const days = useMemo(() => (stats ? recentDays(stats, 14) : []), [stats])
+  const today = useMemo(() => {
+    const key = todayKey()
+    return stats?.days.find((day) => day.date === key)
+  }, [stats])
   const modelLink = onOpenModels ? (
     <button
       type="button"

@@ -19,7 +19,6 @@ import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { markNotificationPermissionHandled } from '../../services/notifications.js'
 import {
   setFontScale,
-  setAutoCompress,
   setComposerEnter,
   setFsTheme,
   setLocale,
@@ -46,6 +45,7 @@ import { IconCheckOutline16 } from '../base/icons.js'
 import { Select } from '../base/Select.js'
 import { Row, Section, SwitchRow } from './SettingsRows.js'
 import { SettingsDisclosure } from './SettingsDisclosure.js'
+import { CompressionPreferencesSection } from './CompressionPreferences.js'
 import { themeModeLabels, themeStyleLabels } from './appearanceOptions.js'
 import { ThemeSwatch } from './ThemeSwatch.js'
 import styles from './Settings.module.css'
@@ -125,18 +125,33 @@ export const AppearancePage = () => {
   return (
     <>
       <Section title={t('avatarMenuSettingsDialogThemeItemLabel')}>
-        <Select
-          ariaLabel={t('settingsThemeStyle')}
-          value={fsTheme}
-          settingRow="value"
-          compactMenu
-          options={themeStyles.map((value) => ({
-            value,
-            label: t(themeStyleLabels[value]),
-            swatch: <ThemeSwatch theme={value} />,
-          }))}
-          onChange={(chosen) => setThemeSaveFailed(!setFsTheme(chosen))}
-        />
+        <div className={styles.themeStyleHeading} aria-hidden="true">
+          {t('settingsThemeStyle')}
+        </div>
+        <div
+          className={styles.themeStyleGrid}
+          role="radiogroup"
+          aria-label={t('settingsThemeStyle')}
+        >
+          {themeStyles.map((value) => (
+            <label
+              key={value}
+              className={styles.themeChoice}
+              data-theme-style-choice={value}
+              data-selected={fsTheme === value}
+            >
+              <input
+                type="radio"
+                name={name + '-style'}
+                checked={fsTheme === value}
+                onChange={() => setThemeSaveFailed(!setFsTheme(value))}
+              />
+              <ThemeSwatch theme={value} preview />
+              <span>{t(themeStyleLabels[value])}</span>
+              {fsTheme === value && <IconCheckOutline16 aria-hidden />}
+            </label>
+          ))}
+        </div>
         {themeSaveFailed && (
           <p className={styles.errorNote} role="alert">
             {t('settingsThemeSaveFailed')}
@@ -380,7 +395,6 @@ export const ChatPreferencesPage = ({ openSpeech, openPlain }: SpeechNavigation)
   const [composerSaveFailed, setComposerSaveFailed] = useState(false)
   const showModelSwitcher = useSettings((s) => s.showModelSwitcher),
     showReasoningPicker = useSettings((s) => s.showReasoningPicker),
-    autoCompress = useSettings((s) => s.autoCompress),
     showUsage = useSettings((s) => s.showUsage)
   return (
     <>
@@ -436,10 +450,7 @@ export const ChatPreferencesPage = ({ openSpeech, openPlain }: SpeechNavigation)
         <PreferenceSwitch label={t('settingsShowUsage')} checked={showUsage} change={setShowUsage} />
       </Section>
       <ReadAloudPreferences openSpeech={openSpeech} openPlain={openPlain} />
-      <Section title={t('longChats')}>
-        <PreferenceSwitch label={t('autoCompress')} checked={autoCompress} change={setAutoCompress} />
-        <div className={styles.rowNote}>{t('autoCompressHint')}</div>
-      </Section>
+      <CompressionPreferencesSection />
       {hasAndroidBackgroundWork() && <BackgroundNotifications />}
     </>
   )

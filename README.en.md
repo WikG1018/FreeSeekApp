@@ -15,7 +15,7 @@ FreeSeek is free and open source. Import and read old chats without a key. [Xiao
 - **Switch devices mid-conversation.** Sync Android and Windows through your own WebDAV drive or directly over a local network. Both options are off by default.
 - **Turn research into something you can share.** Search the web for images and sources. Ask Agent on your phone to prepare a page, document, or spreadsheet, then review and save the files.
 
-You can also connect an OpenAI-compatible provider, switch models, and adjust reasoning effort. The web app supports [13 languages](docs/guides/user-guide.en.md#change-the-app-language). It can follow your system language or use your choice. The v3.5.6 Android and Windows installers still offer Simplified Chinese and English. [Check platform support](docs/guides/user-guide.en.md)
+You can also connect an OpenAI-compatible provider, switch models, and adjust reasoning effort. FreeSeek supports [13 languages](docs/guides/user-guide.en.md#change-the-app-language) on Android, Windows, and the web. You can follow the system language or pick one in the app. [Check platform support](docs/guides/user-guide.en.md)
 
 ## Screenshots
 
@@ -54,5 +54,5 @@ Install updates over your existing copy. Before switching devices, uninstalling,
 
 FreeSeek is an independent client based on [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo), released under the [MIT license](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.md) and [MiSans font license](docs/fonts/MiSans-License.pdf).
 
-[android-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-release.apk
-[windows-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.6/freeseek-v3.5.6-windows-x64-setup.exe
+[android-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-release.apk
+[windows-download]: https://github.com/WikG1018/FreeSeekApp/releases/download/v3.5.11/freeseek-v3.5.11-windows-x64-setup.exe

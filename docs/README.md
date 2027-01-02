@@ -4,7 +4,7 @@
 
 [产品介绍与五篇图文教程](https://wikg1018.github.io/FreeSeekApp/about/) · [English overview and guides](https://wikg1018.github.io/FreeSeekApp/en/)
 
-网页版和本页文档提供 13 种语言，Android 和 Windows 安装包 v3.5.6 仍提供简体中文和英文。产品介绍页右上角的地球图标可以切换语言。看教程时切换，会保留当前文章。应用的语言可在[外观与语言](guides/user-guide.md#切换界面语言)里单独选择。
+安卓、Windows、网页版和使用指南均提供 13 种语言。产品介绍页右上角的地球图标可以切换语言。看教程时切换，会保留当前文章。应用的语言可在[外观与语言](guides/user-guide.md#切换界面语言)里单独选择。
 
 ## Languages
 

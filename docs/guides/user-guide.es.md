@@ -8,7 +8,7 @@ Elige el APK para Android o el instalador x64 para Windows. La versión web requ
 
 En un iPhone o iPad, abre la versión web en Safari y elige Añadir a pantalla de inicio en el menú Compartir. Usa el mismo acceso en adelante y exporta un ZIP antes de cambiar de navegador.
 
-> La aplicación web ofrece 13 idiomas. Los instaladores v3.5.6 de Android y Windows incluyen chino simplificado e inglés.
+> FreeSeek está disponible en 13 idiomas en Android, Windows y la web. Puedes usar el idioma del sistema o elegir otro en la aplicación.
 
 ## Idioma de la aplicación
 

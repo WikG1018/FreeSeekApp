@@ -663,6 +663,37 @@ export const runAssistantCases = async (run) => {
     }
   )
 
+  await run('changing a DeepSeek key clears only its pending hints, including origin-qualified grants', async page => {
+    const result = await page.evaluate(async () => {
+      const { settings, client, assistantLibrary: library } = window.__audit
+      settings.setApiKey('synthetic-first')
+      await library.setAutomaticMemory(true)
+      await library.setAutomaticMemoryProvider('custom-fixture', true, 'revision')
+      const enqueue = (id, connection, kind) => library.addMemoryJob({
+        id, messageId: id, sessionId: 'fixture', round: 1, kind, model: 'deepseek-flash',
+        connection, createdAt: Date.now(),
+      }, () => true)
+      const official = 'deepseek:' + client.API_ORIGIN
+      const ids = async () => (await library.readAssistantLibrary()).jobs.map(j => j.id).sort()
+      await enqueue('official', official, 'hint')
+      await enqueue('other', 'custom-fixture:revision', 'hint')
+      await enqueue('decision', official, 'decision')
+      const before = await ids()
+      settings.setApiKey('synthetic-first')
+      const unchanged = await ids()
+      settings.setApiKey('synthetic-second')
+      const after = await ids()
+      await enqueue('another', official, 'hint')
+      settings.setApiKey(null)
+      const removed = await ids()
+      return { before, unchanged, after, removed }
+    })
+    assert.deepEqual(result.before, ['decision', 'official', 'other'])
+    assert.deepEqual(result.unchanged, result.before)
+    assert.deepEqual(result.after, ['decision', 'other'])
+    assert.deepEqual(result.removed, result.after)
+  })
+
   await run('automatic memory resumes once after returning from the background and respects the shared request cooldown', async (page) => {
     const waitForDiagnostic = (name) => page.evaluate(async (name) => {
       const timeout = Date.now() + 25000
@@ -1815,6 +1846,63 @@ export const runAssistantCases = async (run) => {
         restored: 0,
         grants: 0,
         unrelated: 0,
+      })
+    }
+  )
+
+  await run(
+    'memory recalls mixed-case technical decisions, handles multi-decision queries and blocks cloud API tokens',
+    async (page) => {
+      const result = await page.evaluate(async () => {
+        const a = window.__audit,
+          l = a.assistantLibrary
+        // Exercise recognizable formats without checking in realistic credentials or personal data.
+        const fill = (prefix, size) => prefix + 'X'.repeat(size)
+        const credSamples = [
+          fill('AIza', 35),
+          fill('AKIA', 16),
+          [fill('eyJ', 14), fill('eyJ', 14), fill('', 14)].join('.'),
+          fill('xoxb-', 32),
+          fill('hf_', 34),
+          '9'.repeat(6) + '20000101' + '000X',
+          '138' + '0'.repeat(8),
+        ]
+        const allBlocked = credSamples.every((sample) => l.containsCredential(sample))
+
+        await a.seed([
+          a.fixtures.session({ id: 'dec-1' }),
+          a.fixtures.session({ id: 'dec-2' }),
+          a.fixtures.session({ id: 'dec-ask' }),
+        ])
+        a.settings.setApiKey('fixture-decision-case')
+        a.settings.setSearch(false)
+        await l.setAutomaticMemory(true)
+        const systems = []
+        window.fetch = async (_, request) => {
+          systems.push(JSON.parse(request.body).system ?? '')
+          return a.response('收到')
+        }
+        for (const [id, text] of [
+          ['dec-1', '我们最终决定用 PostgreSQL 和 TypeScript 来写导出服务'],
+          ['dec-2', '我决定缓存方案采用 Redis 集群'],
+          ['dec-ask', '之前我们选的 PostgreSQL 方案是什么？'],
+          ['dec-ask', '之前我们定的方案是什么？'],
+        ]) {
+          a.drafts.setDraftText(id, text)
+          a.store.sendMessage(id)
+          await a.waitIdle()
+        }
+        return {
+          allBlocked,
+          recalledPostgres: String(systems[2]).includes('PostgreSQL'),
+          recalledWhenMultiWithoutLastTime:
+            String(systems[3]).includes('Redis') || String(systems[3]).includes('PostgreSQL'),
+        }
+      })
+      assert.deepEqual(result, {
+        allBlocked: true,
+        recalledPostgres: true,
+        recalledWhenMultiWithoutLastTime: true,
       })
     }
   )

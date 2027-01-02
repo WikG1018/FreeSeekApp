@@ -13,12 +13,12 @@
 .name {
   flex: 1 1 0%;
   min-width: 0;
-  margin-left: 10px;
+  margin-inline-start: 10px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--fs-secondary-text);
-  font-weight: 550;
+  font-weight: 500;
   font-family: var(--ds-font-family-code);
   font-size: 12px;
   line-height: 18px;
@@ -41,8 +41,10 @@
   line-height: 20px;
   cursor: pointer;
   user-select: none;
-  transition: color var(--fs-duration-quick) var(--fs-ease-out),
-    background-color var(--fs-duration-quick) var(--fs-ease-out);
+  transition:
+    color var(--fs-duration-quick) var(--fs-ease-out),
+    background-color var(--fs-duration-quick) var(--fs-ease-out),
+    transform var(--fs-duration-fast) var(--fs-ease-out);
 
   &:focus-visible {
     outline: 2px solid var(--fs-focus);
@@ -55,6 +57,7 @@
 
   &:active {
     background-color: var(--dsw-alias-interactive-bg-hover);
+    transform: scale(0.96);
   }
 
   @media (hover: hover) {
@@ -66,6 +69,28 @@
   svg {
     width: 14px;
     height: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .button[data-copied] svg {
+    animation: copyCheckPop 240ms var(--fs-ease-spring) both;
+  }
+}
+
+@keyframes copyCheckPop {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+  .button:active {
+    transform: none;
   }
 }
 

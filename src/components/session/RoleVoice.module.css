@@ -98,7 +98,7 @@
   flex: 1;
   min-width: 0;
   font-size: 0.875rem;
-  font-weight: 550;
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -162,13 +162,17 @@
   border-radius: 50%;
   color: var(--fs-accent-text);
 }
-.preview:hover,
 .preview:focus-visible,
-.editRole:hover,
-.editRole:focus-visible,
-.foldRow:hover,
-.configuration:hover {
+.editRole:focus-visible {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+@media (hover: hover) {
+  .preview:hover,
+  .editRole:hover,
+  .foldRow:hover,
+  .configuration:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .editRole {

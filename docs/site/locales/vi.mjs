@@ -26,7 +26,7 @@ export default {
   instructions: 'Xem các bước',
   handbook: 'Hướng dẫn sử dụng',
   availability:
-    'Bản web hỗ trợ 13 ngôn ngữ. Bộ cài v3.5.6 cho Android và Windows vẫn chỉ có tiếng Trung giản thể và tiếng Anh.',
+    'FreeSeek hỗ trợ 13 ngôn ngữ trên Android, Windows và web. Bạn có thể dùng ngôn ngữ hệ thống hoặc chọn ngôn ngữ khác cho ứng dụng.',
   manual: {
     custom:
       'Để dùng dịch vụ tương thích với API của OpenAI, hãy mở {customPath}, nhập địa chỉ dịch vụ, khóa và mã mô hình rồi chọn {providerTestModel}. Nếu chỉ bản web gặp lỗi, hãy kiểm tra xem nhà cung cấp có cho phép yêu cầu từ trang này qua trình duyệt hay không.',
